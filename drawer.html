@@ -1,0 +1,2342 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muse Assistente</title>
+  <style>
+    :root {
+      --bg: rgba(16, 18, 24, 0.92);
+      --surface: rgba(255, 255, 255, 0.055);
+      --surface-hover: rgba(255, 255, 255, 0.1);
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #35c759;
+      --accent-soft: rgba(53, 199, 89, 0.18);
+      --danger: #ef4444;
+      --gold: #f59e0b;
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: transparent;
+      color: var(--text);
+    }
+
+    body {
+      padding: 10px;
+    }
+
+    .panel {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      border-radius: 20px;
+      background: var(--bg);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+
+    /* Cabeçalho */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .cloud-pill {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 140ms ease;
+    }
+    .cloud-pill:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .cloud-pill.online {
+      border-color: rgba(53, 199, 89, 0.5);
+      background: rgba(53, 199, 89, 0.16);
+      color: #86efac;
+    }
+    .cloud-popover {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      margin: 8px 12px 0;
+      padding: 10px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.36);
+      border: 1px solid var(--border);
+      max-height: 410px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+    .cloud-popover.open {
+      display: flex;
+    }
+    .cloud-popover input {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      font: inherit;
+      font-size: 11.5px;
+      outline: none;
+    }
+    .cloud-popover input:focus {
+      border-color: rgba(53, 199, 89, 0.55);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+    }
+    .brand-title {
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .kbd {
+      font-size: 10px;
+      color: var(--muted);
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+    }
+    .close-btn {
+      width: 24px;
+      height: 24px;
+      border: 1px solid var(--border);
+      border-radius: 50%;
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .close-btn:hover {
+      background: rgba(239, 68, 68, 0.22);
+      color: #fff;
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+
+    /* Abas */
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 3px;
+      padding: 10px 10px 8px;
+    }
+    .tab {
+      height: 30px;
+      padding: 0 2px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      background: var(--surface);
+      color: var(--muted);
+      font: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      white-space: nowrap;
+      transition: all 150ms ease;
+    }
+    .tab-badge {
+      padding: 0 4px;
+      min-width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #052e16;
+      font-size: 9px;
+      font-weight: 800;
+      display: inline-grid;
+      place-items: center;
+    }
+    .tab-badge:empty { display: none; }
+    .tab:hover {
+      color: var(--text);
+      background: var(--surface-hover);
+    }
+    .tab.active {
+      color: #fff;
+      background: var(--accent-soft);
+      border-color: rgba(53, 199, 89, 0.45);
+    }
+
+    /* Conteúdo das abas */
+    .views {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+    }
+    .view {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      padding: 4px 12px 12px;
+      gap: 8px;
+    }
+    .view.active {
+      display: flex;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .search {
+      flex: 1;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(0, 0, 0, 0.28);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+    .search:focus {
+      border-color: rgba(53, 199, 89, 0.55);
+    }
+    .search::placeholder {
+      color: var(--muted);
+    }
+
+    .btn {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .btn:hover {
+      background: var(--surface-hover);
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+    .btn.primary {
+      background: var(--accent-soft);
+      border-color: rgba(53, 199, 89, 0.5);
+      color: #dcfce7;
+    }
+    .btn.primary:hover {
+      background: rgba(53, 199, 89, 0.3);
+    }
+    .btn.danger:hover {
+      background: rgba(239, 68, 68, 0.24);
+      border-color: rgba(239, 68, 68, 0.5);
+    }
+    select.btn option {
+      background: #14171f;
+      color: #f3f4f6;
+    }
+
+    .list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 2px;
+    }
+    .list::-webkit-scrollbar {
+      width: 5px;
+    }
+    .list::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+    }
+
+    .item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .item:hover {
+      background: var(--surface-hover);
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .item.pinned {
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
+    .item-main {
+      flex: 1;
+      min-width: 0;
+    }
+    .item-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-preview {
+      font-size: 11.5px;
+      color: var(--text);
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .item-sub {
+      margin-top: 2px;
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tag {
+      display: inline-block;
+      padding: 1px 5px;
+      margin-right: 5px;
+      border-radius: 5px;
+      font-size: 9.5px;
+      font-weight: 650;
+      background: rgba(255, 255, 255, 0.08);
+      color: #d1d5db;
+    }
+
+    .item-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+    .mini-btn {
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .mini-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
+    .mini-btn.star.on {
+      color: var(--gold);
+    }
+    .mini-btn.del:hover {
+      background: rgba(239, 68, 68, 0.25);
+      color: #fca5a5;
+    }
+
+    .empty {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+      padding: 24px 16px;
+    }
+
+    /* Drop hint na aba Documentos */
+    .view.drop-hover .list {
+      outline: 2px dashed #38bdf8;
+      outline-offset: -2px;
+      border-radius: 12px;
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    /* Tela de PIN / Formulário do Cofre */
+    .lock-box {
+      margin: auto;
+      width: 100%;
+      max-width: 268px;
+      padding: 18px 16px;
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      text-align: center;
+    }
+    .lock-icon {
+      font-size: 28px;
+      line-height: 1;
+    }
+    .lock-title {
+      font-size: 13.5px;
+      font-weight: 650;
+    }
+    .lock-desc {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+      margin: 0;
+    }
+    .pin-input {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(0, 0, 0, 0.35);
+      color: #fff;
+      font: inherit;
+      font-size: 14px;
+      text-align: center;
+      letter-spacing: 0.2em;
+      outline: none;
+    }
+    .pin-input:focus {
+      border-color: rgba(53, 199, 89, 0.6);
+    }
+    .error-msg {
+      font-size: 11px;
+      color: #fca5a5;
+      min-height: 14px;
+    }
+
+    .vault-form {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--border);
+    }
+    .vault-form.open {
+      display: flex;
+    }
+    .vault-form input {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      font: inherit;
+      font-size: 11.5px;
+      outline: none;
+    }
+    .vault-form input:focus {
+      border-color: rgba(53, 199, 89, 0.55);
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+    }
+    .row > * {
+      flex: 1;
+    }
+
+    .secret-reveal {
+      margin-top: 3px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      color: #86efac;
+      background: rgba(53, 199, 89, 0.12);
+      padding: 2px 6px;
+      border-radius: 6px;
+      display: inline-block;
+    }
+
+    /* Assistente IA (Chat + Voz) */
+    .ai-chips {
+      display: flex;
+      gap: 5px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .ai-chips::-webkit-scrollbar { display: none; }
+    .chip {
+      flex-shrink: 0;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #d1d5db;
+      font: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .chip:hover {
+      background: var(--accent-soft);
+      border-color: rgba(53, 199, 89, 0.45);
+      color: #fff;
+    }
+
+    .chat-feed {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-right: 2px;
+    }
+    .chat-feed::-webkit-scrollbar { width: 5px; }
+    .chat-feed::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+    }
+
+    .msg {
+      max-width: 92%;
+      padding: 8px 10px;
+      border-radius: 12px;
+      font-size: 12px;
+      line-height: 1.42;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: rgba(53, 199, 89, 0.2);
+      border: 1px solid rgba(53, 199, 89, 0.35);
+      color: #ecfdf5;
+    }
+    .msg.model {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .msg-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 6px;
+      padding-top: 5px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .msg-sources {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .src-link {
+      font-size: 10px;
+      color: #93c5fd;
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      border-radius: 999px;
+      padding: 2px 7px;
+      cursor: pointer;
+      max-width: 150px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .src-link:hover {
+      background: rgba(59, 130, 246, 0.28);
+      color: #fff;
+    }
+
+    .composer {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+      padding-top: 2px;
+    }
+    .mic-btn {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      transition: all 140ms ease;
+    }
+    .mic-btn:hover { background: var(--surface-hover); }
+    .mic-btn.recording {
+      background: rgba(239, 68, 68, 0.32);
+      border-color: rgba(239, 68, 68, 0.8);
+      animation: recPulse 1s ease-in-out infinite;
+    }
+    @keyframes recPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+      50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+    }
+
+    /* Tarefas (To-Do) */
+    .task-check {
+      width: 18px;
+      height: 18px;
+      border-radius: 6px;
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
+      background: transparent;
+      color: #052e16;
+      font-size: 11px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .item.done .task-check {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .item.done .item-title {
+      text-decoration: line-through;
+      color: var(--muted);
+    }
+    .prio-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+    .prio-high { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.6); }
+    .prio-medium { background: #f59e0b; }
+    .prio-low { background: #35c759; }
+    .task-update-pill {
+      margin-top: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(53, 199, 89, 0.16);
+      border: 1px solid rgba(53, 199, 89, 0.42);
+      color: #86efac;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .task-update-pill:hover {
+      background: rgba(53, 199, 89, 0.28);
+      color: #fff;
+    }
+
+    /* Cartões de rascunho de e-mail */
+    .draft-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .draft-card.sent {
+      opacity: 0.72;
+      border-color: rgba(53, 199, 89, 0.28);
+    }
+    .draft-card input,
+    .draft-card textarea {
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(0, 0, 0, 0.28);
+      color: var(--text);
+      font: inherit;
+      font-size: 11px;
+      outline: none;
+    }
+    .draft-card input:focus,
+    .draft-card textarea:focus {
+      border-color: rgba(53, 199, 89, 0.55);
+    }
+    .draft-card textarea {
+      min-height: 76px;
+      resize: vertical;
+      line-height: 1.38;
+    }
+    .draft-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .draft-actions {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .draft-actions .btn {
+      height: 27px;
+      padding: 0 8px;
+      font-size: 10.5px;
+    }
+
+    /* Toast discreto */
+    .toast {
+      position: absolute;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%) translateY(10px);
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid rgba(53, 199, 89, 0.45);
+      color: #dcfce7;
+      font-size: 11px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 180ms ease;
+      white-space: nowrap;
+      z-index: 20;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-title">Muse Assistente</span>
+        <span class="kbd">Ctrl+Shift+M</span>
+      </div>
+      <div class="header-right">
+        <button class="cloud-pill" id="cloudPill" title="Sincronizar com Supabase / WhatsApp">☁️ Offline</button>
+        <button class="close-btn" id="closeBtn" title="Fechar (Esc)">×</button>
+      </div>
+    </header>
+
+    <div class="cloud-popover" id="cloudPopover">
+      <div id="cloudLoggedOut">
+        <div class="row" style="gap:4px; margin-bottom:6px;">
+          <button type="button" class="btn primary" id="cloudModeIn" style="flex:1; height:26px; font-size:11px; justify-content:center;">Entrar</button>
+          <button type="button" class="btn" id="cloudModeUp" style="flex:1; height:26px; font-size:11px; justify-content:center;">Criar conta</button>
+        </div>
+        <div style="font-size:10.5px; color:var(--muted); margin-bottom:6px;">🔒 Dados salvos com <b>criptografia AES-256-GCM</b> (só você lê) para sincronizar com o WhatsApp.</div>
+        <form id="cloudLoginForm" style="display:flex; flex-direction:column; gap:6px;">
+          <input id="cloudEmail" type="email" placeholder="Seu e-mail" required>
+          <input id="cloudPass" type="password" placeholder="Sua senha (mín. 6 caracteres)" required>
+          <div id="cloudAdvWrap" style="display:none; flex-direction:column; gap:5px; padding-top:2px;">
+            <input id="cloudUrl" type="url" placeholder="URL customizada (opcional)">
+            <input id="cloudKey" type="password" placeholder="Publishable Key (opcional)">
+          </div>
+          <div class="error-msg" id="cloudError"></div>
+          <button type="submit" class="btn primary" id="cloudSubmitBtn" style="justify-content:center;">Entrar na Nuvem</button>
+          <button type="button" id="cloudAdvToggle" style="background:none; border:0; color:var(--muted); font-size:10px; cursor:pointer; text-align:left; padding:0;">⚙️ Usar servidor próprio (opcional)</button>
+        </form>
+      </div>
+      <div id="cloudLoggedIn" style="display:none; flex-direction:column; gap:7px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+          <div style="font-size:11px; color:#86efac; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">☁️ <b id="cloudUserEmail"></b></div>
+          <span style="font-size:9.5px; color:var(--muted); flex-shrink:0;">🔒 E2EE</span>
+        </div>
+        <div id="cloudPairedBadge" style="display:none; align-items:center; justify-content:space-between; font-size:10.5px; color:#86efac; padding:5px 8px; border-radius:8px; background:rgba(53,199,89,0.1); border:1px solid rgba(53,199,89,0.28);">
+          <span>✅ WhatsApp conectado</span>
+          <button type="button" id="cloudRepairLink" style="background:none; border:0; color:var(--muted); font-size:10px; cursor:pointer; text-decoration:underline; padding:0;">QR Code</button>
+        </div>
+        <button type="button" class="btn primary" id="cloudQrToggleBtn" style="justify-content:center;">📱 Parear WhatsApp (QR Code)</button>
+        <div id="cloudQrBox" style="display:none; flex-direction:column; align-items:center; gap:6px; padding:8px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1);">
+          <img id="cloudQrImg" alt="QR Code WhatsApp Muse" style="width:168px; height:168px; border-radius:8px; background:#fff; padding:4px;">
+          <div style="font-size:10px; color:var(--muted); text-align:center; line-height:1.35;">1. Aponte a câmera do celular para o QR Code<br>2. Escolha o contato <b>Muse</b> no WhatsApp<br>3. Envie a mensagem pronta!</div>
+          <div style="width:100%; padding:6px 7px; border-radius:8px; background:rgba(0,0,0,0.38); border:1px solid rgba(53,199,89,0.32); display:flex; flex-direction:column; gap:4px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+              <span style="font-size:9.5px; color:#86efac; font-weight:650;">🔑 SEU TOKEN (x-muse-sync-token)</span>
+              <button type="button" class="btn primary" id="cloudCopyTokenBtn" style="height:21px; padding:0 7px; font-size:10px;">Copiar token</button>
+            </div>
+            <code id="cloudTokenDisplay" style="font-size:10px; color:#f3f4f6; word-break:break-all; user-select:all; line-height:1.25;"></code>
+          </div>
+          <div class="row" style="width:100%;">
+            <button type="button" class="btn" id="cloudCopyPromptBtn" style="flex:1; height:26px; font-size:10.5px; justify-content:center;">📋 Copiar mensagem</button>
+            <button type="button" class="btn" id="cloudRotateTokenBtn" style="flex:1; height:26px; font-size:10.5px; justify-content:center;" title="Gera novo token secreto">🔄 Novo token</button>
+          </div>
+          <button type="button" class="btn primary" id="cloudDonePairBtn" style="width:100%; height:26px; font-size:10.5px; justify-content:center;">✅ Já pareei meu WhatsApp</button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" id="cloudSyncBtn" style="justify-content:center;">🔄 Sincronizar</button>
+          <button type="button" class="btn danger" id="cloudLogoutBtn" style="justify-content:center;">Sair</button>
+        </div>
+      </div>
+    </div>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="ai">✨ IA</button>
+      <button class="tab" data-tab="mail">✉️ Mail <span class="tab-badge" id="mailBadge"></span></button>
+      <button class="tab" data-tab="tasks">✅ To-Do <span class="tab-badge" id="tasksBadge"></span></button>
+      <button class="tab" data-tab="clipboard">📋 Ctrl+C</button>
+      <button class="tab" data-tab="docs">📁 Docs</button>
+      <button class="tab" data-tab="vault">🔐 Cofre</button>
+    </nav>
+
+    <div class="views">
+      <!-- ABA 0: ASSISTENTE IA (GEMINI FLASH - TEXTO + ÁUDIO) -->
+      <section class="view active" id="view-ai">
+        <div id="aiSetupUI" class="lock-box" style="display:none;">
+          <div class="lock-icon">✨</div>
+          <div class="lock-title">Configurar Muse IA</div>
+          <p class="lock-desc">Informe seu nome e sua chave gratuita do Google AI Studio (salva criptografada no seu Windows).</p>
+          <input class="pin-input" id="aiNameInput" type="text" placeholder="Seu nome (para assinar e-mails)" style="letter-spacing:0; font-size:12px;">
+          <input class="pin-input" id="aiKeyInput" type="password" placeholder="Cole sua Gemini API Key..." style="letter-spacing:0; font-size:12px;">
+          <div class="error-msg" id="aiKeyError"></div>
+          <button class="btn primary" id="aiSaveKeyBtn" style="justify-content:center;">Salvar e Começar</button>
+          <button type="button" class="btn" id="aiOpenStudioBtn" style="justify-content:center; font-size:11px;">🔑 Criar chave grátis no Google AI Studio</button>
+        </div>
+
+        <div id="aiMainUI" style="display:flex; flex:1; min-height:0; flex-direction:column; gap:7px;">
+          <div class="toolbar">
+            <select class="btn" id="aiModelSelect" title="Modelo preferido (com fallback automático)" style="padding:0 8px; background:rgba(0,0,0,0.35);">
+              <option value="auto">Auto (Estável)</option>
+              <option value="gemini-4-hydrogen">Hydrogen</option>
+              <option value="gemini-3.6-flash">3.6 Flash</option>
+              <option value="gemini-3.5-flash-lite">3.5 Flash Lite</option>
+              <option value="gemini-3.1-flash-lite">3.1 Flash Lite</option>
+            </select>
+            <button class="btn" id="aiWebToggle" title="Usar busca na web (Google Search)">🌐 Web: OFF</button>
+            <div style="flex:1;"></div>
+            <button class="btn" id="aiClearBtn" title="Limpar conversa">🧹</button>
+            <button class="btn" id="aiKeyCfgBtn" title="Trocar chave API">⚙️</button>
+          </div>
+
+          <div class="ai-chips">
+            <button class="chip" id="aiBriefingChip">☀️ Briefing do Dia</button>
+            <button class="chip" id="aiOrganizeTasksChip">✅ Organizar tarefas</button>
+            <button class="chip" data-clip-action="improve">✨ Melhorar Ctrl+C</button>
+            <button class="chip" data-clip-action="summarize">📝 Resumir Ctrl+C</button>
+            <button class="chip" data-clip-action="translate">🌐 Traduzir Ctrl+C</button>
+            <button class="chip" data-clip-action="fix">✅ Corrigir Ctrl+C</button>
+          </div>
+
+          <div class="chat-feed" id="chatFeed">
+            <div class="empty">Pergunte qualquer coisa por <b>texto</b> ou clique no <b>🎙️ microfone</b> para falar.<br>Você também pode usar os botões acima no seu último Ctrl+C.</div>
+          </div>
+
+          <div class="composer">
+            <input class="search" id="aiInput" placeholder="Pergunte ao Muse ou clique no 🎙️...">
+            <button class="mic-btn" id="aiMicBtn" title="Gravar áudio (clique para iniciar/enviar)">🎙️</button>
+            <button class="btn primary" id="aiSendBtn" title="Enviar">➤</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA E-MAIL (OUTLOOK / MICROSOFT 365 + CONTATOS) -->
+      <section class="view" id="view-mail">
+        <div class="toolbar">
+          <button class="btn primary" id="mailSubDrafts">✉️ Rascunhos</button>
+          <button class="btn" id="mailSubContacts">👥 Contatos</button>
+          <div style="flex:1;"></div>
+          <button class="btn" id="mailDictateBtn" title="Ditar e-mail por voz na aba IA">🎙️ Ditar</button>
+        </div>
+
+        <div id="mailDraftsPane" style="display:flex; flex:1; min-height:0; flex-direction:column; gap:8px;">
+          <div class="list" id="draftList"></div>
+        </div>
+
+        <div id="mailContactsPane" style="display:none; flex:1; min-height:0; flex-direction:column; gap:8px;">
+          <form class="vault-form open" id="contactAddForm">
+            <div class="row">
+              <input id="cfName" placeholder="Nome (ex: João Silva)" required>
+              <input id="cfRole" placeholder="Área/Cargo (opcional)">
+            </div>
+            <div class="row">
+              <input id="cfEmail" type="email" placeholder="joao@empresa.com" required>
+              <button type="submit" class="btn primary" style="flex:0 0 auto;">+ Salvar</button>
+            </div>
+          </form>
+          <div class="list" id="contactList"></div>
+        </div>
+      </section>
+
+      <!-- ABA 1: TO-DO LIST INTELIGENTE + LEMBRETES -->
+      <section class="view" id="view-tasks">
+        <div class="toolbar">
+          <button class="btn primary" id="taskFilterPending">Pendentes</button>
+          <button class="btn" id="taskFilterDone">Concluídas</button>
+          <button class="btn" id="taskFilterReminders">⏰ Lembretes</button>
+          <div style="flex:1;"></div>
+          <button class="btn danger" id="taskClearDoneBtn" title="Limpar concluídas/disparados">Limpar</button>
+        </div>
+
+        <form class="toolbar" id="taskAddForm">
+          <input class="search" id="taskInput" placeholder="Nova tarefa (ou peça no chat IA)...">
+          <select class="btn" id="taskPrioSelect" title="Prioridade" style="padding:0 6px; background:rgba(0,0,0,0.35);">
+            <option value="high">🔴 Alta</option>
+            <option value="medium" selected>🟡 Média</option>
+            <option value="low">🟢 Baixa</option>
+          </select>
+          <button type="submit" class="btn primary" title="Adicionar tarefa">+</button>
+        </form>
+
+        <form class="toolbar" id="reminderAddForm" style="display:none;">
+          <input class="search" id="remTitleInput" placeholder="Lembrar de... (ou fale na aba IA)">
+          <input class="search" id="remTimeInput" type="time" style="flex:0 0 82px; padding:0 6px;" title="Horário (opcional)">
+          <select class="btn" id="remPresetSelect" title="Ou em quantos minutos" style="padding:0 5px; background:rgba(0,0,0,0.35);">
+            <option value="15">+15m</option>
+            <option value="30">+30m</option>
+            <option value="60">+1h</option>
+            <option value="120">+2h</option>
+          </select>
+          <button type="submit" class="btn primary" title="Agendar lembrete">+</button>
+        </form>
+
+        <div class="list" id="taskList"></div>
+      </section>
+
+      <!-- ABA 2: HISTÓRICO CTRL+C -->
+      <section class="view" id="view-clipboard">
+        <div class="toolbar">
+          <input class="search" id="clipSearch" placeholder="Buscar no histórico de Ctrl+C...">
+          <button class="btn danger" id="clipClearBtn" title="Limpar itens não fixados">Limpar</button>
+        </div>
+        <div class="list" id="clipList"></div>
+      </section>
+
+      <!-- ABA 2: HUB DE DOCUMENTOS & PASTAS -->
+      <section class="view" id="view-docs">
+        <div class="toolbar">
+          <input class="search" id="docSearch" placeholder="Buscar documento ou pasta...">
+          <button class="btn primary" id="addFileBtn" title="Adicionar arquivo">+ Arq</button>
+          <button class="btn" id="addFolderBtn" title="Adicionar pasta">+ Pasta</button>
+        </div>
+        <div class="list" id="docList"></div>
+      </section>
+
+      <!-- ABA 3: COFRE DE SENHAS CRIPTOGRAFADO -->
+      <section class="view" id="view-vault">
+        <div id="vaultLockedUI" class="lock-box">
+          <div class="lock-icon">🔐</div>
+          <div class="lock-title" id="vaultLockTitle">Cofre de Senhas</div>
+          <p class="lock-desc" id="vaultLockDesc">Criptografado localmente com DPAPI do Windows.</p>
+          <input class="pin-input" id="vaultPinInput" type="password" placeholder="PIN (4+ caracteres)" maxlength="32">
+          <div class="error-msg" id="vaultError"></div>
+          <button class="btn primary" id="vaultUnlockBtn" style="justify-content:center;">Destravar Cofre</button>
+        </div>
+
+        <div id="vaultUnlockedUI" style="display:none; flex:1; min-height:0; flex-direction:column; gap:8px;">
+          <div class="toolbar">
+            <input class="search" id="vaultSearch" placeholder="Buscar serviço ou login...">
+            <button class="btn primary" id="vaultNewBtn">+ Nova</button>
+            <button class="btn" id="vaultLockBtn" title="Trancar cofre">🔒</button>
+          </div>
+
+          <form class="vault-form" id="vaultForm">
+            <input id="vfTitle" placeholder="Serviço / Site (ex: Gmail, Banco, VPN)" required>
+            <input id="vfUser" placeholder="Usuário / E-mail">
+            <div class="row">
+              <input id="vfPass" type="text" placeholder="Senha" required>
+              <button type="button" class="btn" id="vfGenBtn" style="flex:0 0 auto;">🎲 Gerar</button>
+            </div>
+            <input id="vfNote" placeholder="Nota opcional">
+            <div class="row">
+              <button type="submit" class="btn primary" style="justify-content:center;">Salvar</button>
+              <button type="button" class="btn" id="vfCancelBtn" style="justify-content:center;">Cancelar</button>
+            </div>
+          </form>
+
+          <div class="list" id="vaultList"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="toast" id="toast">Copiado!</div>
+  </div>
+
+  <script>
+    (() => {
+      let activeTab = 'ai';
+      let clipboardItems = [];
+      let docs = [];
+      let tasks = [];
+      let reminders = [];
+      let taskFilter = 'pending';
+      let contacts = [];
+      let emailDrafts = [];
+      let mailSubTab = 'drafts';
+      let cloudStatus = { connected: false, email: '' };
+      let vaultStatus = { configured: false, unlocked: false };
+      let vaultEntries = [];
+      let revealedSecrets = new Map();
+      let toastTimer = null;
+
+      // Estado IA
+      let aiHasKey = false;
+      let aiUseSearch = false;
+      let aiBusy = false;
+      let chatHistory = [];
+      let mediaRecorder = null;
+      let recordedChunks = [];
+      let recStream = null;
+      let recStartAt = 0;
+      let recTimer = null;
+
+      const aiSetupUI = document.getElementById('aiSetupUI');
+      const aiMainUI = document.getElementById('aiMainUI');
+      const aiKeyInput = document.getElementById('aiKeyInput');
+      const aiKeyError = document.getElementById('aiKeyError');
+      const aiSaveKeyBtn = document.getElementById('aiSaveKeyBtn');
+      const aiModelSelect = document.getElementById('aiModelSelect');
+      const aiWebToggle = document.getElementById('aiWebToggle');
+      const aiClearBtn = document.getElementById('aiClearBtn');
+      const aiKeyCfgBtn = document.getElementById('aiKeyCfgBtn');
+      const chatFeed = document.getElementById('chatFeed');
+      const aiInput = document.getElementById('aiInput');
+      const aiMicBtn = document.getElementById('aiMicBtn');
+      const aiSendBtn = document.getElementById('aiSendBtn');
+
+      const tasksBadge = document.getElementById('tasksBadge');
+      const taskAddForm = document.getElementById('taskAddForm');
+      const taskInput = document.getElementById('taskInput');
+      const taskPrioSelect = document.getElementById('taskPrioSelect');
+      const taskFilterPending = document.getElementById('taskFilterPending');
+      const taskFilterDone = document.getElementById('taskFilterDone');
+      const taskFilterReminders = document.getElementById('taskFilterReminders');
+      const reminderAddForm = document.getElementById('reminderAddForm');
+      const remTitleInput = document.getElementById('remTitleInput');
+      const remTimeInput = document.getElementById('remTimeInput');
+      const remPresetSelect = document.getElementById('remPresetSelect');
+      const taskClearDoneBtn = document.getElementById('taskClearDoneBtn');
+      const taskList = document.getElementById('taskList');
+
+      const mailBadge = document.getElementById('mailBadge');
+      const mailSubDrafts = document.getElementById('mailSubDrafts');
+      const mailSubContacts = document.getElementById('mailSubContacts');
+      const mailDraftsPane = document.getElementById('mailDraftsPane');
+      const mailContactsPane = document.getElementById('mailContactsPane');
+      const draftList = document.getElementById('draftList');
+      const contactAddForm = document.getElementById('contactAddForm');
+      const contactList = document.getElementById('contactList');
+
+      const cloudPill = document.getElementById('cloudPill');
+      const cloudPopover = document.getElementById('cloudPopover');
+      const cloudLoggedOut = document.getElementById('cloudLoggedOut');
+      const cloudLoggedIn = document.getElementById('cloudLoggedIn');
+      const cloudLoginForm = document.getElementById('cloudLoginForm');
+      const cloudModeIn = document.getElementById('cloudModeIn');
+      const cloudModeUp = document.getElementById('cloudModeUp');
+      const cloudSubmitBtn = document.getElementById('cloudSubmitBtn');
+      const cloudAdvToggle = document.getElementById('cloudAdvToggle');
+      const cloudAdvWrap = document.getElementById('cloudAdvWrap');
+      const cloudUrl = document.getElementById('cloudUrl');
+      const cloudKey = document.getElementById('cloudKey');
+      const cloudEmail = document.getElementById('cloudEmail');
+      const cloudPass = document.getElementById('cloudPass');
+      const cloudError = document.getElementById('cloudError');
+      const cloudUserEmail = document.getElementById('cloudUserEmail');
+      const cloudQrToggleBtn = document.getElementById('cloudQrToggleBtn');
+      const cloudPairedBadge = document.getElementById('cloudPairedBadge');
+      const cloudRepairLink = document.getElementById('cloudRepairLink');
+      const cloudDonePairBtn = document.getElementById('cloudDonePairBtn');
+      const cloudQrBox = document.getElementById('cloudQrBox');
+      const cloudQrImg = document.getElementById('cloudQrImg');
+      const cloudTokenDisplay = document.getElementById('cloudTokenDisplay');
+      const cloudCopyTokenBtn = document.getElementById('cloudCopyTokenBtn');
+      const cloudCopyPromptBtn = document.getElementById('cloudCopyPromptBtn');
+      const cloudRotateTokenBtn = document.getElementById('cloudRotateTokenBtn');
+      const cloudSyncBtn = document.getElementById('cloudSyncBtn');
+      const cloudLogoutBtn = document.getElementById('cloudLogoutBtn');
+      const aiNameInput = document.getElementById('aiNameInput');
+      const aiOpenStudioBtn = document.getElementById('aiOpenStudioBtn');
+      let userProfile = { name: '' };
+      let hadKeyBefore = false;
+      let cloudAuthMode = 'signin';
+      let lastPairingPrompt = '';
+      let lastPairingToken = '';
+
+      function setCloudAuthMode(mode) {
+        cloudAuthMode = mode === 'signup' ? 'signup' : 'signin';
+        cloudModeIn.classList.toggle('primary', cloudAuthMode === 'signin');
+        cloudModeUp.classList.toggle('primary', cloudAuthMode === 'signup');
+        cloudSubmitBtn.textContent = cloudAuthMode === 'signup' ? 'Criar Conta Segura' : 'Entrar na Nuvem';
+        cloudError.textContent = '';
+      }
+
+      function renderCloudStatus() {
+        const on = Boolean(cloudStatus && cloudStatus.connected);
+        const paired = Boolean(cloudStatus && cloudStatus.whatsappPaired);
+        cloudPill.classList.toggle('online', on);
+        cloudPill.textContent = on ? '☁️ Sync ON' : '☁️ Offline';
+        cloudLoggedOut.style.display = on ? 'none' : 'block';
+        cloudLoggedIn.style.display = on ? 'flex' : 'none';
+        cloudUserEmail.textContent = (cloudStatus && cloudStatus.email) || '';
+        cloudPairedBadge.style.display = on && paired ? 'flex' : 'none';
+        cloudQrToggleBtn.style.display = on && !paired ? 'inline-flex' : 'none';
+        if (!on) {
+          cloudQrBox.style.display = 'none';
+          if (cloudStatus && cloudStatus.isCustomServer) {
+            if (cloudStatus.url && !cloudUrl.value) cloudUrl.value = cloudStatus.url;
+            if (cloudStatus.publishableKey && !cloudKey.value) cloudKey.value = cloudStatus.publishableKey;
+          }
+        }
+      }
+
+      const toastEl = document.getElementById('toast');
+      const clipList = document.getElementById('clipList');
+      const clipSearch = document.getElementById('clipSearch');
+      const docList = document.getElementById('docList');
+      const docSearch = document.getElementById('docSearch');
+      const viewDocs = document.getElementById('view-docs');
+
+      const vaultLockedUI = document.getElementById('vaultLockedUI');
+      const vaultUnlockedUI = document.getElementById('vaultUnlockedUI');
+      const vaultLockTitle = document.getElementById('vaultLockTitle');
+      const vaultLockDesc = document.getElementById('vaultLockDesc');
+      const vaultPinInput = document.getElementById('vaultPinInput');
+      const vaultUnlockBtn = document.getElementById('vaultUnlockBtn');
+      const vaultError = document.getElementById('vaultError');
+      const vaultSearch = document.getElementById('vaultSearch');
+      const vaultForm = document.getElementById('vaultForm');
+      const vaultList = document.getElementById('vaultList');
+
+      function showToast(msg, duration = 2200) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
+      }
+
+      function relativeTime(ts) {
+        const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (diff < 60) return 'agora';
+        if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+        if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+        return `${Math.floor(diff / 86400)}d`;
+      }
+
+      function switchTab(tab) {
+        if (!['ai', 'mail', 'tasks', 'clipboard', 'docs', 'vault'].includes(tab)) return;
+        activeTab = tab;
+        document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+        document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
+        if (tab === 'ai') {
+          if (aiHasKey) aiInput.focus();
+          else aiKeyInput.focus();
+        } else if (tab === 'tasks') taskInput.focus();
+        else if (tab === 'clipboard') clipSearch.focus();
+        else if (tab === 'docs') docSearch.focus();
+        else if (tab === 'vault' && !vaultStatus.unlocked) vaultPinInput.focus();
+      }
+
+      // ==================== RENDER E-MAIL (RASCUNHOS & CONTATOS) ====================
+      function renderMail() {
+        const pendingDrafts = emailDrafts.filter((d) => d.status === 'draft').length;
+        mailBadge.textContent = pendingDrafts > 0 ? String(pendingDrafts) : '';
+        mailSubDrafts.textContent = `✉️ Rascunhos (${emailDrafts.length})`;
+        mailSubContacts.textContent = `👥 Contatos (${contacts.length})`;
+        mailSubDrafts.classList.toggle('primary', mailSubTab === 'drafts');
+        mailSubContacts.classList.toggle('primary', mailSubTab === 'contacts');
+        mailDraftsPane.style.display = mailSubTab === 'drafts' ? 'flex' : 'none';
+        mailContactsPane.style.display = mailSubTab === 'contacts' ? 'flex' : 'none';
+
+        draftList.innerHTML = '';
+        if (emailDrafts.length === 0) {
+          draftList.innerHTML = '<div class="empty">Nenhum rascunho ainda.<br>Peça por <b>texto ou áudio 🎙️</b> na aba ✨ IA (ou pelo WhatsApp):<br><i>"Manda um e-mail para João avisando sobre o relatório"</i></div>';
+        } else {
+          for (const d of emailDrafts) {
+            const card = document.createElement('div');
+            card.className = `draft-card${d.status === 'sent' ? ' sent' : ''}`;
+            const statusText = d.status === 'sent' ? '✅ Enviado' : '📝 Rascunho pronto';
+            const srcBadge = d.source === 'whatsapp' || d.source === 'muse' ? ' · WhatsApp' : '';
+            card.innerHTML = `
+              <div class="draft-meta">
+                <span>${statusText}${srcBadge}${d.toName ? ` · ${d.toName}` : ''}</span>
+                <button class="mini-btn del" title="Excluir rascunho">×</button>
+              </div>
+              <input class="df-to" type="email" placeholder="Destinatário (ex: nome@empresa.com)">
+              <input class="df-subj" type="text" placeholder="Assunto">
+              <textarea class="df-body" placeholder="Corpo do e-mail"></textarea>
+              <div class="draft-actions">
+                <button type="button" class="btn primary df-send">🚀 Abrir no Outlook 365</button>
+                <button type="button" class="btn df-web" title="Abrir no Outlook Web (Microsoft 365)">🌐 Web</button>
+                <button type="button" class="btn df-copy" title="Copiar texto do e-mail">📋 Copiar</button>
+              </div>
+            `;
+            const toInput = card.querySelector('.df-to');
+            const subjInput = card.querySelector('.df-subj');
+            const bodyInput = card.querySelector('.df-body');
+            toInput.value = d.toEmail || '';
+            subjInput.value = d.subject || '';
+            bodyInput.value = d.body || '';
+
+            const saveEdits = async () => {
+              emailDrafts = await window.museDrawer.updateEmailDraft(d.id, {
+                toEmail: toInput.value,
+                subject: subjInput.value,
+                body: bodyInput.value
+              });
+            };
+            toInput.addEventListener('change', saveEdits);
+            subjInput.addEventListener('change', saveEdits);
+            bodyInput.addEventListener('change', saveEdits);
+
+            card.querySelector('.df-send').addEventListener('click', async () => {
+              await saveEdits();
+              const res = await window.museDrawer.sendViaOutlook(d.id, 'send');
+              if (res && res.ok) {
+                emailDrafts = res.drafts || emailDrafts;
+                renderMail();
+                showToast('Aberto no Outlook 365! Só clicar em Enviar.', 3200);
+              } else {
+                showToast((res && res.error) || 'Não foi possível abrir o Outlook 365.', 3500);
+              }
+            });
+
+            card.querySelector('.df-copy').addEventListener('click', async () => {
+              await saveEdits();
+              await window.museDrawer.copyClip(`Assunto: ${subjInput.value}\n\n${bodyInput.value}`);
+              showToast('E-mail copiado!');
+            });
+
+            card.querySelector('.df-web').addEventListener('click', async () => {
+              await saveEdits();
+              await window.museDrawer.openOutlookWeb(d.id);
+              showToast('Aberto no Outlook Web!');
+            });
+
+            card.querySelector('.del').addEventListener('click', async () => {
+              emailDrafts = await window.museDrawer.delEmailDraft(d.id);
+              renderMail();
+            });
+
+            draftList.appendChild(card);
+          }
+        }
+
+        contactList.innerHTML = '';
+        if (contacts.length === 0) {
+          contactList.innerHTML = '<div class="empty">Cadastre seus colegas/clientes acima para só falar o primeiro nome no áudio!</div>';
+        } else {
+          for (const c of contacts) {
+            const row = document.createElement('div');
+            row.className = 'item';
+            row.innerHTML = `
+              <div class="item-main">
+                <div class="item-title"></div>
+                <div class="item-sub"></div>
+              </div>
+              <div class="item-actions">
+                <button class="mini-btn del" title="Remover contato">×</button>
+              </div>
+            `;
+            row.querySelector('.item-title').textContent = c.name;
+            row.querySelector('.item-sub').textContent = [c.email, c.roleNote].filter(Boolean).join(' · ');
+            row.addEventListener('click', async () => {
+              await window.museDrawer.copyClip(c.email);
+              showToast(`E-mail de ${c.name} copiado!`);
+            });
+            row.querySelector('.del').addEventListener('click', async (e) => {
+              e.stopPropagation();
+              contacts = await window.museDrawer.delContact(c.id);
+              renderMail();
+            });
+            contactList.appendChild(row);
+          }
+        }
+      }
+
+      // ==================== RENDER TAREFAS (TO-DO) & LEMBRETES ====================
+      function formatReminderWhen(ts) {
+        const d = new Date(ts);
+        const hhmm = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const diffMin = Math.round((ts - Date.now()) / 60_000);
+        if (diffMin <= 0) return `${hhmm} · disparado`;
+        if (diffMin < 60) return `${hhmm} · em ${diffMin} min`;
+        const h = Math.floor(diffMin / 60);
+        const m = diffMin % 60;
+        return `${hhmm} · em ${h}h${m ? `${m}m` : ''}`;
+      }
+
+      function renderTasks() {
+        const pendingCount = tasks.filter((t) => !t.done).length;
+        const doneCount = tasks.length - pendingCount;
+        const activeRemCount = reminders.filter((r) => !r.fired).length;
+        const totalBadge = pendingCount + activeRemCount;
+        tasksBadge.textContent = totalBadge > 0 ? String(totalBadge) : '';
+        taskFilterPending.textContent = `Pendentes (${pendingCount})`;
+        taskFilterDone.textContent = `Feitas (${doneCount})`;
+        taskFilterReminders.textContent = `⏰ (${activeRemCount})`;
+        taskFilterPending.classList.toggle('primary', taskFilter === 'pending');
+        taskFilterDone.classList.toggle('primary', taskFilter === 'done');
+        taskFilterReminders.classList.toggle('primary', taskFilter === 'reminders');
+
+        taskAddForm.style.display = taskFilter === 'reminders' ? 'none' : 'flex';
+        reminderAddForm.style.display = taskFilter === 'reminders' ? 'flex' : 'none';
+
+        taskList.innerHTML = '';
+
+        if (taskFilter === 'reminders') {
+          if (reminders.length === 0) {
+            taskList.innerHTML = '<div class="empty">Nenhum lembrete agendado.<br>Adicione acima ou peça por voz/texto na aba <b>✨ IA</b>:<br><i>"Me lembra às 16h30 de ligar pro financeiro"</i></div>';
+            return;
+          }
+          for (const rem of reminders) {
+            const row = document.createElement('div');
+            row.className = `item${rem.fired ? ' done' : ''}`;
+            row.innerHTML = `
+              <div style="font-size:15px;">${rem.fired ? '✅' : '⏰'}</div>
+              <div class="item-main">
+                <div class="item-title"></div>
+                <div class="item-sub"></div>
+              </div>
+              <div class="item-actions">
+                <button class="mini-btn del" title="Remover lembrete">×</button>
+              </div>
+            `;
+            row.querySelector('.item-title').textContent = rem.title;
+            row.querySelector('.item-sub').textContent = formatReminderWhen(rem.remindAt);
+            row.querySelector('.del').addEventListener('click', async (e) => {
+              e.stopPropagation();
+              reminders = await window.museDrawer.delReminder(rem.id);
+              renderTasks();
+            });
+            taskList.appendChild(row);
+          }
+          return;
+        }
+
+        const filtered = tasks.filter((t) => (taskFilter === 'pending' ? !t.done : t.done));
+        taskList.innerHTML = '';
+
+        if (filtered.length === 0) {
+          taskList.innerHTML = `<div class="empty">${
+            taskFilter === 'pending'
+              ? 'Nenhuma tarefa pendente!<br>Adicione acima ou peça pelo chat <b>✨ IA</b> (texto ou voz).'
+              : 'Nenhuma tarefa concluída ainda.'
+          }</div>`;
+          return;
+        }
+
+        const prioLabels = { high: 'Alta', medium: 'Média', low: 'Baixa' };
+        for (const task of filtered) {
+          const row = document.createElement('div');
+          row.className = `item${task.done ? ' done' : ''}`;
+          row.innerHTML = `
+            <button type="button" class="task-check" title="${task.done ? 'Reabrir' : 'Concluir'}">${task.done ? '✓' : ''}</button>
+            <div class="item-main">
+              <div class="item-title"><span class="prio-dot prio-${task.priority || 'medium'}"></span><span class="t-txt"></span></div>
+              <div class="item-sub">${prioLabels[task.priority] || 'Média'}${task.due ? ` · ${task.due}` : ''}</div>
+            </div>
+            <div class="item-actions">
+              <button class="mini-btn del" title="Remover tarefa">×</button>
+            </div>
+          `;
+          row.querySelector('.t-txt').textContent = task.title;
+
+          const toggleHandler = async (e) => {
+            e.stopPropagation();
+            const res = await window.museDrawer.toggleTask(task.id);
+            tasks = (res && res.tasks) || tasks;
+            renderTasks();
+            if (res && res.completedNow) showToast('Tarefa concluída!');
+          };
+          row.addEventListener('click', toggleHandler);
+          row.querySelector('.task-check').addEventListener('click', toggleHandler);
+          row.querySelector('.del').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            tasks = await window.museDrawer.delTask(task.id);
+            renderTasks();
+          });
+          taskList.appendChild(row);
+        }
+      }
+
+      // ==================== RENDER ASSISTENTE IA ====================
+      function renderAiView() {
+        aiSetupUI.style.display = aiHasKey ? 'none' : 'flex';
+        aiMainUI.style.display = aiHasKey ? 'flex' : 'none';
+      }
+
+      function renderChat() {
+        chatFeed.innerHTML = '';
+        if (chatHistory.length === 0) {
+          chatFeed.innerHTML = '<div class="empty">Pergunte qualquer coisa por <b>texto</b> ou clique no <b>🎙️ microfone</b> para falar.<br>Você também pode usar os botões acima no seu último Ctrl+C.</div>';
+          return;
+        }
+        for (const msg of chatHistory) {
+          const el = document.createElement('div');
+          el.className = `msg ${msg.role}`;
+          const textDiv = document.createElement('div');
+          textDiv.textContent = msg.text;
+          el.appendChild(textDiv);
+
+          if (msg.reminderAdded && msg.reminderAdded > 0) {
+            const remPill = document.createElement('button');
+            remPill.className = 'task-update-pill';
+            remPill.textContent = `⏰ ${msg.reminderAdded} lembrete(s) agendado(s) · Ver`;
+            remPill.addEventListener('click', () => {
+              taskFilter = 'reminders';
+              renderTasks();
+              switchTab('tasks');
+            });
+            el.appendChild(remPill);
+          }
+
+          if (msg.draftCreated) {
+            const mailPill = document.createElement('button');
+            mailPill.className = 'task-update-pill';
+            mailPill.textContent = '✉️ Rascunho pronto · Revisar e Enviar no Outlook';
+            mailPill.addEventListener('click', () => {
+              mailSubTab = 'drafts';
+              renderMail();
+              switchTab('mail');
+            });
+            el.appendChild(mailPill);
+          }
+
+          if (msg.taskChanges && msg.taskChanges > 0) {
+            const pill = document.createElement('button');
+            pill.className = 'task-update-pill';
+            pill.textContent = `✅ ${msg.taskChanges} tarefa(s) atualizada(s) · Ver To-Do`;
+            pill.addEventListener('click', () => switchTab('tasks'));
+            el.appendChild(pill);
+          }
+
+          if (msg.sources && msg.sources.length > 0) {
+            const srcWrap = document.createElement('div');
+            srcWrap.className = 'msg-sources';
+            for (const src of msg.sources) {
+              const btn = document.createElement('button');
+              btn.className = 'src-link';
+              btn.textContent = `🔗 ${src.title}`;
+              btn.title = src.uri;
+              btn.addEventListener('click', () => window.museDrawer.openExternal(src.uri));
+              srcWrap.appendChild(btn);
+            }
+            el.appendChild(srcWrap);
+          }
+
+          if (msg.role === 'model' && !msg.pending) {
+            const footer = document.createElement('div');
+            footer.className = 'msg-footer';
+            footer.innerHTML = `<span>${msg.model || 'Gemini Flash'}</span><button class="mini-btn" title="Copiar resposta">📋</button>`;
+            footer.querySelector('button').addEventListener('click', async () => {
+              await window.museDrawer.copyClip(msg.text);
+              showToast('Resposta copiada!');
+            });
+            el.appendChild(footer);
+          }
+          chatFeed.appendChild(el);
+        }
+        chatFeed.scrollTop = chatFeed.scrollHeight;
+      }
+
+      async function sendAiRequest({ text = '', displayUserText = '', audioBase64 = '', audioMime = '' }) {
+        if (aiBusy) return;
+        if (!aiHasKey) {
+          renderAiView();
+          return;
+        }
+        aiBusy = true;
+        aiSendBtn.disabled = true;
+
+        const userLabel = displayUserText || text || '🎙️ Mensagem de voz';
+        const historyToSend = chatHistory.filter((m) => !m.pending).map(({ role, text }) => ({ role, text }));
+        chatHistory.push({ role: 'user', text: userLabel });
+        const pendingMsg = { role: 'model', text: audioBase64 ? 'Ouvindo e pensando...' : 'Pensando...', pending: true };
+        chatHistory.push(pendingMsg);
+        renderChat();
+
+        try {
+          const res = await window.museDrawer.aiAsk({
+            text,
+            audioBase64,
+            audioMime,
+            history: historyToSend,
+            useSearch: aiUseSearch,
+            preferredModel: aiModelSelect ? aiModelSelect.value : 'auto'
+          });
+          chatHistory.pop();
+          if (res && res.ok) {
+            chatHistory.push({
+              role: 'model',
+              text: res.text,
+              model: res.model,
+              sources: res.sources || [],
+              taskChanges: res.taskChanges || 0,
+              draftCreated: Boolean(res.draftCreated),
+              reminderAdded: res.reminderAdded || 0
+            });
+          } else {
+            chatHistory.push({ role: 'model', text: `⚠️ ${res && res.error ? res.error : 'Não foi possível responder.'}` });
+          }
+        } catch (err) {
+          chatHistory.pop();
+          chatHistory.push({ role: 'model', text: `⚠️ Erro: ${err.message}` });
+        } finally {
+          aiBusy = false;
+          aiSendBtn.disabled = false;
+          if (chatHistory.length > 30) {
+            chatHistory = chatHistory.slice(-30);
+          }
+          renderChat();
+        }
+      }
+
+      async function toggleVoiceRecording() {
+        if (aiBusy) return;
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          mediaRecorder.stop();
+          return;
+        }
+        try {
+          recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          recordedChunks = [];
+          const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+          mediaRecorder = new MediaRecorder(recStream, { mimeType });
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+          };
+          mediaRecorder.onstop = async () => {
+            clearInterval(recTimer);
+            aiMicBtn.classList.remove('recording');
+            aiMicBtn.textContent = '🎙️';
+            aiInput.placeholder = 'Pergunte ao Muse ou clique no 🎙️...';
+            if (recStream) {
+              recStream.getTracks().forEach((t) => t.stop());
+              recStream = null;
+            }
+            const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+            if (blob.size < 400) return;
+            const secs = Math.max(1, Math.round((Date.now() - recStartAt) / 1000));
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const dataUrl = String(reader.result || '');
+              const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+              if (base64) {
+                sendAiRequest({
+                  audioBase64: base64,
+                  audioMime: 'audio/webm',
+                  displayUserText: `🎙️ Áudio (${secs}s)`
+                });
+              }
+            };
+            reader.readAsDataURL(blob);
+          };
+
+          recStartAt = Date.now();
+          mediaRecorder.start();
+          aiMicBtn.classList.add('recording');
+          aiMicBtn.textContent = '⏹';
+          aiInput.placeholder = '🔴 Gravando 0s... (clique em ⏹ para enviar)';
+          recTimer = setInterval(() => {
+            const s = Math.floor((Date.now() - recStartAt) / 1000);
+            aiInput.placeholder = `🔴 Gravando ${s}s... (clique em ⏹ para enviar)`;
+          }, 500);
+        } catch (err) {
+          showToast('Microfone não disponível ou bloqueado.');
+        }
+      }
+
+      // ==================== RENDER CLIPBOARD ====================
+      function renderClipboard() {
+        const q = clipSearch.value.trim().toLowerCase();
+        const filtered = clipboardItems.filter((item) => !q || item.text.toLowerCase().includes(q));
+        clipList.innerHTML = '';
+
+        if (filtered.length === 0) {
+          clipList.innerHTML = `<div class="empty">${q ? 'Nenhum item encontrado.' : 'Tudo o que você copiar com Ctrl+C aparecerá aqui automaticamente.'}</div>`;
+          return;
+        }
+
+        for (const item of filtered) {
+          const row = document.createElement('div');
+          row.className = `item${item.pinned ? ' pinned' : ''}`;
+          row.innerHTML = `
+            <div class="item-main">
+              <div class="item-preview"></div>
+              <div class="item-sub">${item.pinned ? '★ Fixado · ' : ''}${relativeTime(item.updatedAt)} · ${item.text.length} chars</div>
+            </div>
+            <div class="item-actions">
+              <button class="mini-btn star ${item.pinned ? 'on' : ''}" title="${item.pinned ? 'Desafixar' : 'Fixar'}">★</button>
+              <button class="mini-btn del" title="Remover">×</button>
+            </div>
+          `;
+          row.querySelector('.item-preview').textContent = item.text;
+
+          row.addEventListener('click', async () => {
+            await window.museDrawer.copyClip(item.text);
+            showToast('Copiado! Pronto para Ctrl+V');
+          });
+          row.querySelector('.star').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            clipboardItems = await window.museDrawer.pinClip(item.id);
+            renderClipboard();
+          });
+          row.querySelector('.del').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            clipboardItems = await window.museDrawer.delClip(item.id);
+            renderClipboard();
+          });
+          clipList.appendChild(row);
+        }
+      }
+
+      // ==================== RENDER DOCUMENTOS ====================
+      function renderDocs() {
+        const q = docSearch.value.trim().toLowerCase();
+        const filtered = docs.filter((d) =>
+          !q || d.name.toLowerCase().includes(q) || d.path.toLowerCase().includes(q) || (d.tag || '').toLowerCase().includes(q)
+        );
+        docList.innerHTML = '';
+
+        if (filtered.length === 0) {
+          docList.innerHTML = `<div class="empty">${q ? 'Nenhum documento encontrado.' : 'Arraste arquivos ou pastas para cá (ou use + Arq / + Pasta) para abrir com 1 clique.'}</div>`;
+          return;
+        }
+
+        for (const doc of filtered) {
+          const row = document.createElement('div');
+          row.className = `item${doc.pinned ? ' pinned' : ''}`;
+          const icon = doc.isDir ? '📁' : '📄';
+          row.innerHTML = `
+            <div class="item-main">
+              <div class="item-title"></div>
+              <div class="item-sub"><span class="tag"></span><span class="path-txt"></span></div>
+            </div>
+            <div class="item-actions">
+              <button class="mini-btn reveal" title="Mostrar no Explorador">📂</button>
+              <button class="mini-btn copy" title="Copiar caminho">📋</button>
+              <button class="mini-btn star ${doc.pinned ? 'on' : ''}" title="${doc.pinned ? 'Desafixar' : 'Fixar'}">★</button>
+              <button class="mini-btn del" title="Remover da lista">×</button>
+            </div>
+          `;
+          row.querySelector('.item-title').textContent = `${icon} ${doc.name}`;
+          row.querySelector('.tag').textContent = doc.tag || (doc.isDir ? 'Pasta' : 'Arq');
+          row.querySelector('.path-txt').textContent = doc.path;
+
+          row.addEventListener('click', async () => {
+            const res = await window.museDrawer.openDoc(doc.path);
+            if (res && res.ok) showToast(`Abrindo ${doc.name}...`);
+            else showToast(res && res.error ? res.error : 'Não foi possível abrir.');
+          });
+          row.querySelector('.reveal').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            await window.museDrawer.revealDoc(doc.path);
+          });
+          row.querySelector('.copy').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            await window.museDrawer.copyDocPath(doc.path);
+            showToast('Caminho copiado!');
+          });
+          row.querySelector('.star').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            docs = await window.museDrawer.pinDoc(doc.id);
+            renderDocs();
+          });
+          row.querySelector('.del').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            docs = await window.museDrawer.delDoc(doc.id);
+            renderDocs();
+          });
+          docList.appendChild(row);
+        }
+      }
+
+      // ==================== RENDER COFRE DE SENHAS ====================
+      function renderVault() {
+        vaultError.textContent = '';
+        if (!vaultStatus.unlocked) {
+          vaultLockedUI.style.display = 'flex';
+          vaultUnlockedUI.style.display = 'none';
+          if (!vaultStatus.configured) {
+            vaultLockTitle.textContent = 'Criar PIN do Cofre';
+            vaultLockDesc.textContent = 'Suas senhas ficam criptografadas localmente pelo Windows (DPAPI). Crie um PIN de 4+ caracteres:';
+            vaultUnlockBtn.textContent = 'Criar Cofre Seguro';
+          } else {
+            vaultLockTitle.textContent = 'Cofre Trancado';
+            vaultLockDesc.textContent = 'Digite seu PIN para acessar e copiar suas senhas com segurança.';
+            vaultUnlockBtn.textContent = 'Destravar Cofre';
+          }
+          return;
+        }
+
+        vaultLockedUI.style.display = 'none';
+        vaultUnlockedUI.style.display = 'flex';
+
+        const q = vaultSearch.value.trim().toLowerCase();
+        const filtered = vaultEntries.filter((e) =>
+          !q || e.title.toLowerCase().includes(q) || (e.username || '').toLowerCase().includes(q) || (e.note || '').toLowerCase().includes(q)
+        );
+        vaultList.innerHTML = '';
+
+        if (filtered.length === 0) {
+          vaultList.innerHTML = `<div class="empty">${q ? 'Nenhuma senha encontrada.' : 'Nenhuma senha salva ainda. Clique em + Nova para adicionar.'}</div>`;
+          return;
+        }
+
+        for (const entry of filtered) {
+          const row = document.createElement('div');
+          row.className = 'item';
+          const revealed = revealedSecrets.get(entry.id);
+          row.innerHTML = `
+            <div class="item-main">
+              <div class="item-title"></div>
+              <div class="item-sub"></div>
+              ${revealed ? '<div class="secret-reveal"></div>' : ''}
+            </div>
+            <div class="item-actions">
+              ${entry.username ? '<button class="mini-btn copy-user" title="Copiar usuário">👤</button>' : ''}
+              <button class="mini-btn copy-pass" title="Copiar senha (limpa em 20s)">🔑</button>
+              <button class="mini-btn eye" title="Visualizar senha por 5s">👁</button>
+              <button class="mini-btn del" title="Excluir">×</button>
+            </div>
+          `;
+          row.querySelector('.item-title').textContent = entry.title;
+          row.querySelector('.item-sub').textContent = [entry.username || 'Sem login', entry.note].filter(Boolean).join(' · ');
+          if (revealed) {
+            row.querySelector('.secret-reveal').textContent = revealed;
+          }
+
+          row.addEventListener('click', async () => {
+            const res = await window.museDrawer.vaultCopySecret(entry.id);
+            if (res && res.ok) showToast(`Senha copiada! Limpando Ctrl+C em ${res.clearInSec}s`, 3000);
+          });
+          const copyUserBtn = row.querySelector('.copy-user');
+          if (copyUserBtn) {
+            copyUserBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              await window.museDrawer.vaultCopyUser(entry.username);
+              showToast('Usuário copiado!');
+            });
+          }
+          row.querySelector('.copy-pass').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const res = await window.museDrawer.vaultCopySecret(entry.id);
+            if (res && res.ok) showToast(`Senha copiada! Limpando Ctrl+C em ${res.clearInSec}s`, 3000);
+          });
+          row.querySelector('.eye').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (revealedSecrets.has(entry.id)) {
+              revealedSecrets.delete(entry.id);
+              renderVault();
+              return;
+            }
+            const secret = await window.museDrawer.vaultRevealSecret(entry.id);
+            if (secret) {
+              revealedSecrets.set(entry.id, secret);
+              renderVault();
+              setTimeout(() => {
+                revealedSecrets.delete(entry.id);
+                renderVault();
+              }, 5000);
+            }
+          });
+          row.querySelector('.del').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const res = await window.museDrawer.vaultDelete(entry.id);
+            if (res && res.ok) {
+              vaultEntries = res.entries;
+              renderVault();
+              showToast('Senha removida.');
+            }
+          });
+          vaultList.appendChild(row);
+        }
+      }
+
+      function generateStrongPassword(len = 16) {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*-_';
+        const arr = new Uint32Array(len);
+        crypto.getRandomValues(arr);
+        return Array.from(arr, (n) => chars[n % chars.length]).join('');
+      }
+
+      // ==================== EVENTOS ====================
+      document.getElementById('closeBtn').addEventListener('click', () => window.museDrawer.close());
+      document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.museDrawer.close();
+      });
+
+      clipSearch.addEventListener('input', renderClipboard);
+      document.getElementById('clipClearBtn').addEventListener('click', async () => {
+        clipboardItems = await window.museDrawer.clearClip();
+        renderClipboard();
+        showToast('Histórico não fixado limpo.');
+      });
+
+      docSearch.addEventListener('input', renderDocs);
+      document.getElementById('addFileBtn').addEventListener('click', async () => {
+        docs = await window.museDrawer.pickFiles();
+        renderDocs();
+      });
+      document.getElementById('addFolderBtn').addEventListener('click', async () => {
+        docs = await window.museDrawer.pickFolder();
+        renderDocs();
+      });
+
+      // Drag-and-drop direto na aba Documentos
+      viewDocs.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        viewDocs.classList.add('drop-hover');
+      });
+      viewDocs.addEventListener('dragleave', (e) => {
+        if (e.relatedTarget && viewDocs.contains(e.relatedTarget)) return;
+        viewDocs.classList.remove('drop-hover');
+      });
+      viewDocs.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        viewDocs.classList.remove('drop-hover');
+        const files = Array.from(e.dataTransfer.files || []);
+        const paths = files.map((f) => window.museDrawer.getFilePath(f)).filter(Boolean);
+        if (paths.length > 0) {
+          docs = await window.museDrawer.addDocPaths(paths);
+          renderDocs();
+          showToast(`${paths.length} item(ns) adicionado(s) aos Docs!`);
+        }
+      });
+
+      // Cofre PIN
+      async function submitPin() {
+        const pin = vaultPinInput.value;
+        vaultError.textContent = '';
+        if (!vaultStatus.configured) {
+          const res = await window.museDrawer.vaultSetup(pin);
+          if (!res.ok) {
+            vaultError.textContent = res.error || 'PIN inválido.';
+            return;
+          }
+          vaultStatus = res.status;
+          vaultEntries = [];
+          vaultPinInput.value = '';
+          renderVault();
+          showToast('Cofre criptografado criado!');
+        } else {
+          const res = await window.museDrawer.vaultUnlock(pin);
+          if (!res.ok) {
+            vaultError.textContent = res.error || 'PIN incorreto.';
+            return;
+          }
+          vaultStatus = res.status;
+          vaultEntries = res.entries || [];
+          vaultPinInput.value = '';
+          renderVault();
+        }
+      }
+
+      vaultUnlockBtn.addEventListener('click', submitPin);
+      vaultPinInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') submitPin();
+      });
+
+      document.getElementById('vaultLockBtn').addEventListener('click', async () => {
+        vaultStatus = await window.museDrawer.vaultLock();
+        vaultEntries = [];
+        revealedSecrets.clear();
+        vaultForm.classList.remove('open');
+        renderVault();
+        showToast('Cofre trancado.');
+      });
+
+      vaultSearch.addEventListener('input', renderVault);
+      document.getElementById('vaultNewBtn').addEventListener('click', () => {
+        vaultForm.classList.toggle('open');
+        if (vaultForm.classList.contains('open')) document.getElementById('vfTitle').focus();
+      });
+      document.getElementById('vfCancelBtn').addEventListener('click', () => {
+        vaultForm.reset();
+        vaultForm.classList.remove('open');
+      });
+      document.getElementById('vfGenBtn').addEventListener('click', () => {
+        document.getElementById('vfPass').value = generateStrongPassword(16);
+      });
+      vaultForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await window.museDrawer.vaultSave({
+          title: document.getElementById('vfTitle').value,
+          username: document.getElementById('vfUser').value,
+          password: document.getElementById('vfPass').value,
+          note: document.getElementById('vfNote').value
+        });
+        if (res && res.ok) {
+          vaultEntries = res.entries;
+          vaultForm.reset();
+          vaultForm.classList.remove('open');
+          renderVault();
+          showToast('Senha salva e criptografada!');
+        } else {
+          showToast(res && res.error ? res.error : 'Erro ao salvar.');
+        }
+      });
+
+      // Eventos da aba IA
+      aiOpenStudioBtn.addEventListener('click', () => {
+        window.museDrawer.openExternal('https://aistudio.google.com/api-keys');
+      });
+
+      aiSaveKeyBtn.addEventListener('click', async () => {
+        const name = aiNameInput.value.trim();
+        const key = aiKeyInput.value.trim();
+        if (name) {
+          userProfile = await window.museDrawer.setProfile({ name });
+        }
+        if (!key && hadKeyBefore) {
+          aiHasKey = true;
+          aiKeyError.textContent = '';
+          renderAiView();
+          showToast('Perfil atualizado!');
+          aiInput.focus();
+          return;
+        }
+        if (key.length < 10) {
+          aiKeyError.textContent = 'Cole uma chave Gemini API válida.';
+          return;
+        }
+        const res = await window.museDrawer.aiSetKey(key);
+        if (res && res.ok) {
+          aiHasKey = true;
+          hadKeyBefore = true;
+          aiKeyInput.value = '';
+          aiKeyError.textContent = '';
+          renderAiView();
+          showToast('Configuração salva criptografada!');
+          aiInput.focus();
+        } else {
+          aiKeyError.textContent = (res && res.error) || 'Erro ao salvar chave.';
+        }
+      });
+
+      aiKeyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') aiSaveKeyBtn.click();
+      });
+
+      aiKeyCfgBtn.addEventListener('click', () => {
+        hadKeyBefore = aiHasKey;
+        aiHasKey = false;
+        aiNameInput.value = (userProfile && userProfile.name) || '';
+        aiKeyInput.placeholder = hadKeyBefore ? 'Nova chave (ou deixe vazio p/ manter)' : 'Cole sua Gemini API Key...';
+        renderAiView();
+        aiNameInput.focus();
+      });
+
+      aiWebToggle.addEventListener('click', () => {
+        aiUseSearch = !aiUseSearch;
+        aiWebToggle.textContent = aiUseSearch ? '🌐 Web: ON' : '🌐 Web: OFF';
+        aiWebToggle.classList.toggle('primary', aiUseSearch);
+      });
+
+      aiClearBtn.addEventListener('click', () => {
+        chatHistory = [];
+        renderChat();
+      });
+
+      aiSendBtn.addEventListener('click', () => {
+        const txt = aiInput.value.trim();
+        if (!txt) return;
+        aiInput.value = '';
+        sendAiRequest({ text: txt });
+      });
+
+      aiInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') aiSendBtn.click();
+      });
+
+      aiMicBtn.addEventListener('click', toggleVoiceRecording);
+
+      const CLIP_PROMPTS = {
+        improve: { label: '✨ Melhorar último Ctrl+C', prefix: 'Melhore a clareza e o tom profissional deste texto em português, retornando apenas a versão pronta:\n\n' },
+        summarize: { label: '📝 Resumir último Ctrl+C', prefix: 'Resuma este conteúdo em tópicos curtos e diretos em português:\n\n' },
+        translate: { label: '🌐 Traduzir último Ctrl+C', prefix: 'Se o texto abaixo estiver em inglês (ou outro idioma), traduza para português natural; se estiver em português, traduza para inglês natural. Retorne apenas a tradução:\n\n' },
+        fix: { label: '✅ Corrigir português do Ctrl+C', prefix: 'Corrija ortografia, acentuação e concordância deste texto mantendo o sentido original. Retorne apenas o texto corrigido:\n\n' }
+      };
+
+      document.querySelectorAll('[data-clip-action]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const latest = clipboardItems[0];
+          if (!latest || !latest.text) {
+            showToast('Copie algum texto com Ctrl+C primeiro.');
+            return;
+          }
+          const cfg = CLIP_PROMPTS[btn.dataset.clipAction];
+          if (!cfg) return;
+          sendAiRequest({
+            text: cfg.prefix + latest.text.slice(0, 4000),
+            displayUserText: `${cfg.label}\n"${latest.text.slice(0, 70)}${latest.text.length > 70 ? '...' : ''}"`
+          });
+        });
+      });
+
+      // Eventos da aba Tarefas (To-Do)
+      taskAddForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = taskInput.value.trim();
+        if (!title) return;
+        tasks = await window.museDrawer.addTask({ title, priority: taskPrioSelect.value });
+        taskInput.value = '';
+        taskFilter = 'pending';
+        renderTasks();
+        showToast('Tarefa adicionada!');
+      });
+      taskFilterPending.addEventListener('click', () => {
+        taskFilter = 'pending';
+        renderTasks();
+      });
+      taskFilterDone.addEventListener('click', () => {
+        taskFilter = 'done';
+        renderTasks();
+      });
+      taskFilterReminders.addEventListener('click', () => {
+        taskFilter = 'reminders';
+        renderTasks();
+      });
+      reminderAddForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = remTitleInput.value.trim();
+        if (!title) return;
+        const atTime = remTimeInput.value;
+        const inMinutes = atTime ? 0 : Number(remPresetSelect.value || 15);
+        reminders = await window.museDrawer.addReminder({ title, atTime, inMinutes });
+        remTitleInput.value = '';
+        remTimeInput.value = '';
+        renderTasks();
+        showToast('⏰ Lembrete agendado!');
+      });
+      taskClearDoneBtn.addEventListener('click', async () => {
+        if (taskFilter === 'reminders') {
+          reminders = await window.museDrawer.clearFiredReminders();
+          renderTasks();
+          showToast('Lembretes disparados limpos.');
+          return;
+        }
+        tasks = await window.museDrawer.clearDoneTasks();
+        renderTasks();
+        showToast('Concluídas limpas.');
+      });
+
+      function runDailyBriefing() {
+        switchTab('ai');
+        sendAiRequest({
+          text: 'Faça um Briefing executivo e motivador do meu dia em português (máximo 5 tópicos curtos): destaque o que é mais urgente nas minhas tarefas pendentes, cite se há rascunhos de e-mail aguardando envio no Outlook e quais lembretes tenho agendados, sugerindo a melhor ordem de foco agora.',
+          displayUserText: '☀️ Briefing do Dia'
+        });
+      }
+
+      document.getElementById('aiBriefingChip').addEventListener('click', runDailyBriefing);
+      window.museDrawer.onRunBriefing(runDailyBriefing);
+
+      document.getElementById('aiOrganizeTasksChip').addEventListener('click', () => {
+        if (tasks.filter((t) => !t.done).length === 0) {
+          aiInput.value = 'Adiciona nas minhas tarefas: ';
+          aiInput.focus();
+          return;
+        }
+        sendAiRequest({
+          text: 'Analise minhas tarefas pendentes atuais, sugira a melhor ordem de execução e ajuste as prioridades (alta/média/baixa) automaticamente.',
+          displayUserText: '✅ Organizar minhas tarefas por prioridade'
+        });
+      });
+
+      // Eventos da aba E-mail (Rascunhos & Contatos)
+      mailSubDrafts.addEventListener('click', () => {
+        mailSubTab = 'drafts';
+        renderMail();
+      });
+      mailSubContacts.addEventListener('click', () => {
+        mailSubTab = 'contacts';
+        renderMail();
+      });
+      document.getElementById('mailDictateBtn').addEventListener('click', () => {
+        switchTab('ai');
+        toggleVoiceRecording();
+      });
+      contactAddForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        contacts = await window.museDrawer.addContact({
+          name: document.getElementById('cfName').value,
+          email: document.getElementById('cfEmail').value,
+          roleNote: document.getElementById('cfRole').value
+        });
+        contactAddForm.reset();
+        renderMail();
+        showToast('Contato salvo!');
+      });
+
+      // Eventos Sync Nuvem (Supabase + QR Code WhatsApp)
+      cloudModeIn.addEventListener('click', () => setCloudAuthMode('signin'));
+      cloudModeUp.addEventListener('click', () => setCloudAuthMode('signup'));
+      cloudAdvToggle.addEventListener('click', () => {
+        const open = cloudAdvWrap.style.display === 'flex';
+        cloudAdvWrap.style.display = open ? 'none' : 'flex';
+      });
+
+      cloudPill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        cloudPopover.classList.toggle('open');
+        if (cloudPopover.classList.contains('open') && !(cloudStatus && cloudStatus.connected)) {
+          cloudEmail.focus();
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (cloudPopover.classList.contains('open') && !cloudPopover.contains(e.target) && e.target !== cloudPill) {
+          cloudPopover.classList.remove('open');
+        }
+      });
+
+      cloudRepairLink.addEventListener('click', async () => {
+        if (cloudQrBox.style.display === 'flex') {
+          cloudQrBox.style.display = 'none';
+          return;
+        }
+        await loadWhatsAppQr(false);
+      });
+
+      cloudDonePairBtn.addEventListener('click', async () => {
+        cloudStatus = await window.museDrawer.cloudSetPaired(true);
+        cloudQrBox.style.display = 'none';
+        cloudPopover.classList.remove('open');
+        renderCloudStatus();
+        showToast('✅ WhatsApp pareado!');
+      });
+
+      async function loadWhatsAppQr(forceRotate = false) {
+        cloudQrToggleBtn.textContent = '⏳ Gerando QR Code...';
+        const res = await window.museDrawer.cloudGetPairing(forceRotate);
+        cloudQrToggleBtn.textContent = '📱 Parear WhatsApp (QR Code)';
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Erro ao gerar QR Code.', 3000);
+          return false;
+        }
+        cloudQrImg.src = res.qrDataUrl;
+        lastPairingPrompt = res.promptText || '';
+        lastPairingToken = res.token || '';
+        cloudTokenDisplay.textContent = lastPairingToken;
+        cloudQrBox.style.display = 'flex';
+        return true;
+      }
+
+      cloudQrToggleBtn.addEventListener('click', async () => {
+        if (cloudQrBox.style.display === 'flex') {
+          cloudQrBox.style.display = 'none';
+          return;
+        }
+        await loadWhatsAppQr(false);
+      });
+
+      cloudCopyTokenBtn.addEventListener('click', async () => {
+        if (!lastPairingToken) return;
+        await window.museDrawer.copyClip(lastPairingToken);
+        showToast('🔑 Token copiado!', 2400);
+      });
+
+      cloudCopyPromptBtn.addEventListener('click', async () => {
+        if (!lastPairingPrompt) return;
+        await window.museDrawer.copyClip(lastPairingPrompt);
+        showToast('Mensagem copiada! Cole no chat do Muse no WhatsApp.', 3000);
+      });
+
+      cloudRotateTokenBtn.addEventListener('click', async () => {
+        const ok = await loadWhatsAppQr(true);
+        if (ok) showToast('Novo token E2EE gerado! Escaneie o QR Code novamente.', 3200);
+      });
+
+      cloudLoginForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        cloudError.textContent = '';
+        const payload = {
+          url: cloudUrl.value.trim() || undefined,
+          publishableKey: cloudKey.value.trim() || undefined,
+          email: cloudEmail.value.trim(),
+          password: cloudPass.value
+        };
+        const res = cloudAuthMode === 'signup'
+          ? await window.museDrawer.cloudSignUp(payload)
+          : await window.museDrawer.cloudSignIn(payload);
+        if (!res || !res.ok) {
+          cloudError.textContent = (res && res.error) || 'Não foi possível conectar.';
+          return;
+        }
+        if (res.needsConfirmation) {
+          cloudError.style.color = '#86efac';
+          cloudError.textContent = res.message || 'Conta criada! Confirme o e-mail e clique em Entrar.';
+          setCloudAuthMode('signin');
+          return;
+        }
+        cloudError.style.color = '';
+        cloudStatus = res.status;
+        if (Array.isArray(res.tasks)) tasks = res.tasks;
+        if (Array.isArray(res.reminders)) reminders = res.reminders;
+        if (Array.isArray(res.contacts)) contacts = res.contacts;
+        if (Array.isArray(res.emailDrafts)) emailDrafts = res.emailDrafts;
+        renderTasks();
+        renderMail();
+        cloudPass.value = '';
+        renderCloudStatus();
+        if (cloudStatus && cloudStatus.whatsappPaired) {
+          cloudPopover.classList.remove('open');
+          showToast('☁️ Conectado com criptografia E2EE!');
+        } else {
+          await loadWhatsAppQr(false);
+          showToast('☁️ Conectado! Escaneie o QR Code para parear o WhatsApp.', 3200);
+        }
+      });
+
+      cloudSyncBtn.addEventListener('click', async () => {
+        const res = await window.museDrawer.cloudSyncNow();
+        if (res && Array.isArray(res.tasks)) {
+          tasks = res.tasks;
+          renderTasks();
+          showToast('Tarefas sincronizadas!');
+        }
+      });
+
+      cloudLogoutBtn.addEventListener('click', async () => {
+        cloudStatus = await window.museDrawer.cloudSignOut();
+        renderCloudStatus();
+        cloudPopover.classList.remove('open');
+        showToast('Desconectado da nuvem.');
+      });
+
+      // Atualizações ao vivo do main
+      window.museDrawer.onSwitchTab((tab) => switchTab(tab));
+      window.museDrawer.onClipboardUpdated((list) => {
+        clipboardItems = list || [];
+        renderClipboard();
+      });
+      window.museDrawer.onDocsUpdated((list) => {
+        docs = list || [];
+        renderDocs();
+      });
+      window.museDrawer.onTasksUpdated((list) => {
+        tasks = list || [];
+        renderTasks();
+      });
+      window.museDrawer.onRemindersUpdated((list) => {
+        reminders = list || [];
+        renderTasks();
+      });
+      window.museDrawer.onContactsUpdated((list) => {
+        contacts = list || [];
+        renderMail();
+      });
+      window.museDrawer.onDraftsUpdated((list) => {
+        emailDrafts = list || [];
+        renderMail();
+      });
+      window.museDrawer.onRefresh((data) => {
+        if (!data) return;
+        if (data.clipboard) clipboardItems = data.clipboard;
+        if (data.docs) docs = data.docs;
+        if (data.tasks) tasks = data.tasks;
+        if (data.reminders) reminders = data.reminders;
+        if (data.contacts) contacts = data.contacts;
+        if (data.emailDrafts) emailDrafts = data.emailDrafts;
+        if (data.vaultStatus) vaultStatus = data.vaultStatus;
+        if (data.cloudStatus) cloudStatus = data.cloudStatus;
+        if (data.profile) userProfile = data.profile;
+        renderCloudStatus();
+        renderMail();
+        renderTasks();
+        renderClipboard();
+        renderDocs();
+        renderVault();
+      });
+
+      (async () => {
+        const all = await window.museDrawer.getAll();
+        clipboardItems = all.clipboard || [];
+        docs = all.docs || [];
+        tasks = all.tasks || [];
+        reminders = all.reminders || [];
+        contacts = all.contacts || [];
+        emailDrafts = all.emailDrafts || [];
+        vaultStatus = all.vaultStatus || { configured: false, unlocked: false };
+        vaultEntries = all.vaultEntries || [];
+        cloudStatus = all.cloudStatus || { connected: false };
+        userProfile = all.profile || { name: '' };
+        aiHasKey = Boolean(all.aiHasKey);
+        hadKeyBefore = aiHasKey;
+        aiNameInput.value = userProfile.name || '';
+        renderCloudStatus();
+        renderAiView();
+        renderChat();
+        renderMail();
+        renderTasks();
+        renderClipboard();
+        renderDocs();
+        renderVault();
+      })();
+    })();
+  </script>
+</body>
+</html>

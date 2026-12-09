@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title></title>
+  <style>
+    :root {
+      --accent: #35c759;
+      --accent-soft: rgba(53, 199, 89, 0.28);
+      --tilt: 0deg;
+      --shift-x: 0px;
+      --shift-y: 0px;
+      --stretch-x: 1;
+      --stretch-y: 1;
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: transparent;
+    }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: grid;
+      place-items: center;
+    }
+
+    /* Halo sutil que aparece discretamente quando os ícones orbitam */
+    .orbit-halo {
+      position: absolute;
+      width: 218px;
+      height: 218px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.84);
+      transition: opacity 240ms ease, transform 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
+    }
+    .stage.orbit-open .orbit-halo {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    /* Camada dos ícones orbitais em volta do círculo */
+    .orbit-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 12;
+      pointer-events: none;
+    }
+
+    .orbit-btn {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(16, 18, 24, 0.86);
+      color: rgba(255, 255, 255, 0.9);
+      font-size: 12px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -50%) translate(0px, 0px) scale(0.35);
+      transition:
+        transform 320ms cubic-bezier(0.22, 1.28, 0.36, 1) var(--delay, 0ms),
+        opacity 190ms ease var(--delay, 0ms),
+        background 140ms ease,
+        border-color 140ms ease,
+        box-shadow 180ms ease;
+    }
+
+    .stage.orbit-open .orbit-btn {
+      opacity: 1;
+      pointer-events: auto;
+      backdrop-filter: blur(10px);
+      transform: translate(-50%, -50%) translate(var(--ox), var(--oy)) scale(1);
+    }
+
+    .stage.orbit-open .orbit-btn:hover {
+      background: rgba(34, 38, 48, 0.94);
+      border-color: rgba(255, 255, 255, 0.36);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), 0 0 12px rgba(255, 255, 255, 0.14);
+      transform: translate(-50%, -50%) translate(var(--ox), var(--oy)) scale(1.16);
+      transition-delay: 0ms;
+    }
+
+    .orbit-btn.active,
+    .orbit-btn.selected {
+      background: rgba(53, 199, 89, 0.26);
+      border-color: rgba(126, 231, 135, 0.65);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42), 0 0 12px rgba(53, 199, 89, 0.32);
+    }
+
+    .stage.orbit-open .orbit-btn.close:hover {
+      background: rgba(239, 68, 68, 0.9);
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    /* Badge discreto de notificações na borda do círculo */
+    .orb-badge {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      z-index: 14;
+      min-width: 22px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(15, 17, 23, 0.92);
+      background: linear-gradient(135deg, #35c759, #22c55e);
+      color: #052e16;
+      font-size: 11px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), 0 0 12px rgba(53, 199, 89, 0.45);
+      transform: translate(-50%, -50%) translate(66px, -64px) scale(0.4);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 240ms cubic-bezier(0.22, 1.35, 0.36, 1), opacity 180ms ease;
+    }
+    .orb-badge.visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, -50%) translate(66px, -64px) scale(1);
+    }
+    .stage.orbit-open .orb-badge.visible,
+    .orb.dragging ~ .orb-badge {
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -50%) translate(66px, -64px) scale(0.5);
+    }
+
+    /* Círculo principal do Muse (180x180 fixo) */
+    .orb {
+      position: relative;
+      z-index: 6;
+      width: 180px;
+      height: 180px;
+      border-radius: 50%;
+      overflow: hidden;
+      cursor: grab;
+      background: radial-gradient(circle at 50% 50%, #242830 0%, #1d2027 58%, #15171d 100%);
+      border: 2px solid rgba(255, 255, 255, 0.18);
+      box-shadow:
+        0 10px 24px rgba(0, 0, 0, 0.45),
+        0 0 0 2px rgba(0, 0, 0, 0.2),
+        0 0 18px var(--accent-soft),
+        inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      transform:
+        translate3d(var(--shift-x), var(--shift-y), 0)
+        rotate(var(--tilt))
+        scale(var(--stretch-x), var(--stretch-y));
+      transition: border-color 220ms ease, box-shadow 260ms ease;
+    }
+
+    .orb.vasco {
+      border-color: rgba(255, 255, 255, 0.52);
+      box-shadow:
+        0 10px 26px rgba(0, 0, 0, 0.52),
+        0 0 0 2px rgba(220, 38, 38, 0.5),
+        0 0 20px rgba(255, 255, 255, 0.22);
+    }
+
+    .orb.drop-active {
+      border-color: #38bdf8;
+      box-shadow:
+        0 0 0 3px rgba(56, 189, 248, 0.55),
+        0 0 28px rgba(56, 189, 248, 0.5);
+      animation: dropWiggle 420ms ease-in-out infinite;
+    }
+
+    @keyframes dropWiggle {
+      0%, 100% { transform: scale(1.04) rotate(-1.5deg); }
+      50% { transform: scale(1.07) rotate(1.5deg); }
+    }
+
+    .orb.dragging {
+      cursor: grabbing;
+      will-change: transform;
+      border-color: rgba(255, 255, 255, 0.42);
+      box-shadow:
+        0 16px 34px rgba(0, 0, 0, 0.52),
+        0 0 22px rgba(255, 255, 255, 0.18);
+    }
+
+    .orb.bouncing {
+      animation: landBounce 480ms cubic-bezier(0.22, 1.35, 0.36, 1);
+    }
+
+    @keyframes landBounce {
+      0% { transform: scale(1.08, 0.92); }
+      45% { transform: scale(0.95, 1.06); }
+      75% { transform: scale(1.02, 0.98); }
+      100% { transform: scale(1, 1); }
+    }
+
+    /* Anel de progresso Pomodoro + Portal de Drop Zone */
+    .ring-svg {
+      position: absolute;
+      inset: -1px;
+      width: calc(100% + 2px);
+      height: calc(100% + 2px);
+      z-index: 8;
+      pointer-events: none;
+      transform: rotate(-90deg);
+    }
+    .pomo-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.14);
+      stroke-width: 4;
+      opacity: 0;
+      transition: opacity 220ms ease;
+    }
+    .pomo-fill {
+      fill: none;
+      stroke: #35c759;
+      stroke-width: 4.5;
+      stroke-linecap: round;
+      stroke-dasharray: 540;
+      stroke-dashoffset: 540;
+      opacity: 0;
+      transition: stroke-dashoffset 400ms linear, opacity 220ms ease, stroke 260ms ease;
+    }
+    .orb.pomo-active .pomo-track,
+    .orb.pomo-active .pomo-fill {
+      opacity: 1;
+    }
+    .orb.pomo-break .pomo-fill {
+      stroke: #38bdf8;
+    }
+
+    .drop-ring {
+      fill: none;
+      stroke: #38bdf8;
+      stroke-width: 3.5;
+      stroke-dasharray: 12 10;
+      opacity: 0;
+      transform-origin: center;
+      transition: opacity 150ms ease;
+    }
+    .orb.drop-active .drop-ring {
+      opacity: 1;
+      animation: spinRing 2.6s linear infinite;
+    }
+    @keyframes spinRing {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Rig interno com animações orgânicas sutis */
+    .rig {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      transform-origin: 50% 66%;
+    }
+
+    .orb[data-scene="video:idle"]:not(.dragging) .rig {
+      animation: breatheIdle 4.4s ease-in-out infinite;
+    }
+    .orb[data-scene="video:working"]:not(.dragging) .rig {
+      animation: pulseWorking 2.2s ease-in-out infinite;
+    }
+    .orb[data-scene="video:making"]:not(.dragging) .rig {
+      animation: floatMaking 3.1s ease-in-out infinite;
+    }
+    .orb[data-scene="video:celebrate"]:not(.dragging) .rig {
+      animation: hopCelebrate 1.05s ease-in-out infinite;
+    }
+    .orb[data-scene="scene:music"]:not(.dragging) .rig {
+      animation: pulseWorking 2.4s ease-in-out infinite;
+    }
+    .orb[data-scene="scene:vasco"]:not(.dragging) .rig {
+      animation: pulseWorking 2.0s ease-in-out infinite;
+    }
+    .orb[data-scene="scene:sleepy"]:not(.dragging) .rig {
+      animation: breatheIdle 5.0s ease-in-out infinite;
+    }
+    .orb[data-scene="scene:water"]:not(.dragging) .rig {
+      animation: breatheIdle 3.8s ease-in-out infinite;
+    }
+    .orb[data-scene="scene:inbox"]:not(.dragging) .rig {
+      animation: breatheIdle 3.2s ease-in-out infinite;
+    }
+    .orb.peek-right:not(.dragging) .rig {
+      animation: peekRight 3.4s ease-in-out infinite !important;
+    }
+    .orb.peek-left:not(.dragging) .rig {
+      animation: peekLeft 3.4s ease-in-out infinite !important;
+    }
+    .orb.micro-hop:not(.dragging) .rig {
+      animation: microHop 520ms cubic-bezier(0.22, 1.4, 0.36, 1) !important;
+    }
+
+    @keyframes breatheIdle {
+      0%, 100% { transform: translateY(0px) scale(1.01) rotate(0deg); }
+      50% { transform: translateY(2px) scale(1.03, 1.005) rotate(-1deg); }
+    }
+    @keyframes pulseWorking {
+      0%, 100% { transform: translateY(0px) scale(1.01) rotate(0deg); }
+      25% { transform: translateY(-1.2px) scale(1.02) rotate(0.8deg); }
+      75% { transform: translateY(0.8px) scale(1.01) rotate(-0.8deg); }
+    }
+    @keyframes floatMaking {
+      0%, 100% { transform: translateY(0px) scale(1.015) rotate(-1.2deg); }
+      50% { transform: translateY(-2.5px) scale(1.03) rotate(1.2deg); }
+    }
+    @keyframes hopCelebrate {
+      0%, 100% { transform: translateY(0px) scale(1.02) rotate(0deg); }
+      35% { transform: translateY(-4px) scale(1.04, 1.01) rotate(-2deg); }
+      70% { transform: translateY(-1.5px) scale(1.01, 1.03) rotate(2deg); }
+    }
+    @keyframes peekRight {
+      0%, 100% { transform: translateX(-6px) rotate(-12deg) scale(1.02); }
+      50% { transform: translateX(-10px) rotate(-16deg) scale(1.04); }
+    }
+    @keyframes peekLeft {
+      0%, 100% { transform: translateX(6px) rotate(12deg) scale(1.02); }
+      50% { transform: translateX(10px) rotate(16deg) scale(1.04); }
+    }
+    @keyframes microHop {
+      0% { transform: translateY(0) scale(1.01); }
+      40% { transform: translateY(-6px) scale(1.05, 1.01) rotate(2deg); }
+      75% { transform: translateY(1px) scale(1.005, 1.03) rotate(-1.5deg); }
+      100% { transform: translateY(0) scale(1.01); }
+    }
+
+    video,
+    img.scene-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: 50% 50%;
+      opacity: 0;
+      transition: opacity 280ms ease;
+      pointer-events: none;
+    }
+
+    video.active,
+    img.scene-layer.active {
+      opacity: 1;
+    }
+
+    .wind {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 120ms ease;
+    }
+    .orb.dragging-fast .wind {
+      opacity: 0.7;
+    }
+    .wind span {
+      position: absolute;
+      height: 1.5px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+      animation: windStreak 240ms linear infinite;
+    }
+    .wind span:nth-child(1) { top: 26%; width: 32px; left: 10%; }
+    .wind span:nth-child(2) { top: 52%; width: 38px; left: 6%; animation-delay: 80ms; }
+    .wind span:nth-child(3) { top: 72%; width: 28px; left: 14%; animation-delay: 160ms; }
+    .orb.drag-left .wind { transform: scaleX(-1); }
+
+    @keyframes windStreak {
+      0% { transform: translateX(-14px); opacity: 0; }
+      40% { opacity: 1; }
+      100% { transform: translateX(24px); opacity: 0; }
+    }
+
+    .pomo-badge {
+      position: absolute;
+      bottom: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 6;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(14, 15, 19, 0.82);
+      border: 1px solid rgba(53, 199, 89, 0.5);
+      color: #e6ffed;
+      font-size: 10px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+    }
+    .orb.pomo-active:not(.dragging):not(.peeking) .pomo-badge {
+      opacity: 1;
+    }
+    .stage.orbit-open .pomo-badge {
+      opacity: 0;
+    }
+
+    .led {
+      position: absolute;
+      top: 11px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 4;
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.32), 0 0 10px var(--accent);
+      transition: opacity 160ms ease, background 240ms ease;
+      pointer-events: none;
+    }
+    .stage.orbit-open .led,
+    .orb.dragging .led {
+      opacity: 0;
+    }
+
+    /* Fala discreta dentro da base do círculo (aparece em recados novos ou hover) */
+    .speech-wrap {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 12px;
+      z-index: 9;
+      display: flex;
+      justify-content: center;
+      opacity: 0;
+      transform: translateY(5px);
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .stage.orbit-open .speech-wrap,
+    .orb.peeking:not(.dragging) .speech-wrap {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .speech {
+      margin: 0;
+      max-width: 96%;
+      padding: 4px 9px;
+      border-radius: 12px;
+      background: rgba(14, 15, 19, 0.84);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f4f4f6;
+      font-size: 10px;
+      line-height: 1.28;
+      text-align: center;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body data-day="afternoon">
+  <div class="stage" id="stage">
+    <div class="orbit-halo" aria-hidden="true"></div>
+
+    <!-- Ícones orbitais no arco superior (apenas ações úteis) -->
+    <div class="orbit-layer" data-no-drag="true">
+      <button class="orbit-btn" id="drawerBtn" title="Muse Assistente (Ctrl+Shift+M)" style="--ox:-64px; --oy:-88px; --delay:0ms;">🧰</button>
+      <button class="orbit-btn" id="pomoBtn" title="Iniciar/Parar Pomodoro (25 min)" style="--ox:-23px; --oy:-107px; --delay:30ms;">🍅</button>
+      <button class="orbit-btn active" id="pinBtn" title="Sempre no topo" style="--ox:23px; --oy:-107px; --delay:60ms;">📌</button>
+      <button class="orbit-btn close" id="hideBtn" title="Ocultar na bandeja" style="--ox:64px; --oy:-88px; --delay:90ms;">×</button>
+    </div>
+
+    <main class="orb" id="orb" data-state="idle" data-scene="video:idle">
+      <span class="led" id="led"></span>
+
+      <svg class="ring-svg" viewBox="0 0 180 180" aria-hidden="true">
+        <circle class="pomo-track" cx="90" cy="90" r="86"></circle>
+        <circle class="pomo-fill" id="pomoFill" cx="90" cy="90" r="86"></circle>
+        <circle class="drop-ring" cx="90" cy="90" r="85"></circle>
+      </svg>
+
+      <div class="rig" id="rig">
+        <video id="deckA" muted loop playsinline preload="metadata"></video>
+        <video id="deckB" muted loop playsinline preload="metadata"></video>
+        <img class="scene-layer" id="imgFallback" alt="">
+      </div>
+
+      <div class="wind" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+
+      <div class="pomo-badge" id="pomoBadge">25:00</div>
+
+      <div class="speech-wrap">
+        <p class="speech" id="speech">Estou por aqui. Bora construir alguma coisa?</p>
+      </div>
+    </main>
+
+    <button class="orb-badge" id="orbBadge" data-no-drag="true" title="Novos itens pendentes"></button>
+  </div>
+
+  <script>
+    (() => {
+      const COLORS = {
+        idle: { solid: '#5ac8fa', soft: 'rgba(90, 200, 250, 0.28)' },
+        working: { solid: '#35c759', soft: 'rgba(53, 199, 89, 0.30)' },
+        making: { solid: '#ff9f0a', soft: 'rgba(255, 159, 10, 0.32)' },
+        celebrate: { solid: '#bf5af2', soft: 'rgba(191, 90, 242, 0.34)' }
+      };
+
+      const DEFAULT_PHRASES = {
+        idle: 'Estou por aqui. Bora construir alguma coisa?',
+        working: 'Mãos no teclado. Estou acompanhando o trabalho.',
+        making: 'Ideia saindo do papel...',
+        celebrate: 'Boa! Mais uma etapa concluída.'
+      };
+
+      const stage = document.getElementById('stage');
+      const orb = document.getElementById('orb');
+      const speech = document.getElementById('speech');
+      const pinBtn = document.getElementById('pinBtn');
+      const drawerBtn = document.getElementById('drawerBtn');
+      const pomoBtn = document.getElementById('pomoBtn');
+      const hideBtn = document.getElementById('hideBtn');
+      const pomoFill = document.getElementById('pomoFill');
+      const pomoBadge = document.getElementById('pomoBadge');
+      const orbBadge = document.getElementById('orbBadge');
+      const deckA = document.getElementById('deckA');
+      const deckB = document.getElementById('deckB');
+      const imgFallback = document.getElementById('imgFallback');
+
+      const RING_CIRCUMFERENCE = 2 * Math.PI * 86;
+      pomoFill.style.strokeDasharray = String(RING_CIRCUMFERENCE);
+      pomoFill.style.strokeDashoffset = String(RING_CIRCUMFERENCE);
+
+      let currentState = 'idle';
+      let currentMessage = DEFAULT_PHRASES.idle;
+      let currentContext = { dayPhase: 'afternoon', music: false, track: '', peeking: false, peekSide: 'right' };
+      let mediaMap = {};
+      let sceneAssets = {};
+      let activeLayerKey = '';
+      let activeDeck = deckA;
+      let standbyDeck = deckB;
+      let releaseDeckTimer = null;
+      let isOrbVisible = true;
+      let tempScene = null;
+      let tempSceneTimer = null;
+      let peekTimer = null;
+      let closeOrbitTimer = null;
+      let orbitOpen = false;
+      let ignoringMouse = false;
+      let isDragging = false;
+      let isDropHover = false;
+      let smoothTilt = 0;
+      let smoothShiftX = 0;
+      let smoothShiftY = 0;
+      let pendingMoveEvent = null;
+      let moveRafId = 0;
+
+      function clamp(val, min, max) {
+        return Math.max(min, Math.min(max, val));
+      }
+
+      function setIgnoreMouse(ignore) {
+        if (ignoringMouse === ignore) return;
+        ignoringMouse = ignore;
+        window.museFloating.setIgnoreMouse(ignore);
+      }
+
+      function setOrbitOpen(open) {
+        if (orbitOpen === open) return;
+        orbitOpen = open;
+        stage.classList.toggle('orbit-open', open);
+        if (open) {
+          clearTimeout(closeOrbitTimer);
+          setIgnoreMouse(false);
+          window.museFloating.hoverEnter();
+        } else {
+          setTransform(0, 0, 0, 1, 1);
+          if (!isDragging && !isDropHover) setIgnoreMouse(true);
+        }
+      }
+
+      function setTransform(tiltDeg, shiftX = 0, shiftY = 0, sx = 1, sy = 1) {
+        orb.style.setProperty('--tilt', `${tiltDeg.toFixed(2)}deg`);
+        orb.style.setProperty('--shift-x', `${shiftX.toFixed(1)}px`);
+        orb.style.setProperty('--shift-y', `${shiftY.toFixed(1)}px`);
+        orb.style.setProperty('--stretch-x', sx.toFixed(3));
+        orb.style.setProperty('--stretch-y', sy.toFixed(3));
+      }
+
+      function triggerPeek(messageOverride) {
+        if (messageOverride) speech.textContent = messageOverride;
+        orb.classList.add('peeking');
+        clearTimeout(peekTimer);
+        peekTimer = setTimeout(() => {
+          orb.classList.remove('peeking');
+          speech.textContent = currentMessage || DEFAULT_PHRASES[currentState];
+        }, 3200);
+      }
+
+      function showTempScene(name, durationMs, caption) {
+        tempScene = name;
+        clearTimeout(tempSceneTimer);
+        syncVisualLayer();
+        if (caption) triggerPeek(caption);
+        if (durationMs > 0) {
+          tempSceneTimer = setTimeout(() => {
+            tempScene = null;
+            syncVisualLayer();
+          }, durationMs);
+        }
+      }
+
+      function resolveVisualLayer() {
+        if (isDragging) return 'scene:dragged';
+        if (isDropHover || tempScene === 'inbox') return 'scene:inbox';
+        if (tempScene === 'water') return 'scene:water';
+        if (currentState === 'celebrate') return 'video:celebrate';
+        if (currentContext.music) return 'scene:music';
+        if (currentContext.dayPhase === 'night' && currentState === 'idle') return 'scene:sleepy';
+        return `video:${currentState}`;
+      }
+
+      function releaseVideoDeck(videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.removeAttribute('src');
+          videoEl.load();
+        } catch {}
+      }
+
+      function resolveAsset(layerKey) {
+        if (layerKey.startsWith('video:')) {
+          const stateKey = layerKey.slice(6);
+          const url = mediaMap[stateKey];
+          return url ? { type: 'video', url } : null;
+        }
+        if (layerKey.startsWith('scene:')) {
+          const sceneKey = layerKey.slice(6);
+          return sceneAssets[sceneKey] || null;
+        }
+        return null;
+      }
+
+      // Deck duplo com crossfade: só 1 decodificador de vídeo ativo por vez (economiza RAM/GPU)
+      function syncVisualLayer(force = false) {
+        const nextKey = resolveVisualLayer();
+        orb.dataset.scene = nextKey;
+        if (!force && nextKey === activeLayerKey) return;
+
+        const asset = resolveAsset(nextKey);
+        if (!asset || !asset.url) return;
+        activeLayerKey = nextKey;
+
+        clearTimeout(releaseDeckTimer);
+
+        if (asset.type === 'image') {
+          imgFallback.src = asset.url;
+          imgFallback.classList.add('active');
+          activeDeck.classList.remove('active');
+          standbyDeck.classList.remove('active');
+          releaseDeckTimer = setTimeout(() => {
+            releaseVideoDeck(activeDeck);
+            releaseVideoDeck(standbyDeck);
+          }, 300);
+          return;
+        }
+
+        const nextDeck = standbyDeck;
+        const prevDeck = activeDeck;
+        nextDeck.src = asset.url;
+        nextDeck.currentTime = 0;
+
+        const activateNext = () => {
+          imgFallback.classList.remove('active');
+          nextDeck.classList.add('active');
+          prevDeck.classList.remove('active');
+          activeDeck = nextDeck;
+          standbyDeck = prevDeck;
+          if (isOrbVisible) {
+            nextDeck.play().catch(() => {});
+          }
+          releaseDeckTimer = setTimeout(() => {
+            if (standbyDeck !== activeDeck) releaseVideoDeck(standbyDeck);
+          }, 320);
+        };
+
+        if (nextDeck.readyState >= 2) {
+          activateNext();
+        } else {
+          nextDeck.addEventListener('loadeddata', activateNext, { once: true });
+          nextDeck.load();
+        }
+      }
+
+      function render(state, message, shouldPeek = false) {
+        if (!COLORS[state]) return;
+        currentState = state;
+        currentMessage = (message && message.trim()) || DEFAULT_PHRASES[state];
+        orb.dataset.state = state;
+        document.documentElement.style.setProperty('--accent', COLORS[state].solid);
+        document.documentElement.style.setProperty('--accent-soft', COLORS[state].soft);
+        speech.textContent = currentMessage;
+
+        document.querySelectorAll('[data-set]').forEach((btn) => {
+          btn.classList.toggle('selected', btn.dataset.set === state);
+        });
+
+        syncVisualLayer();
+        if (shouldPeek) triggerPeek();
+      }
+
+      function applyContext(ctx) {
+        if (!ctx) return;
+        currentContext = { ...currentContext, ...ctx };
+        if (ctx.dayPhase) document.body.dataset.day = ctx.dayPhase;
+        orb.classList.toggle('peek-right', Boolean(ctx.peeking && ctx.peekSide === 'right'));
+        orb.classList.toggle('peek-left', Boolean(ctx.peeking && ctx.peekSide === 'left'));
+        if (ctx.music && ctx.track) {
+          currentMessage = `Ouvindo: ${ctx.track}`;
+          speech.textContent = currentMessage;
+        }
+        syncVisualLayer();
+      }
+
+      function applyPomodoro(pomo) {
+        if (!pomo) return;
+        const active = pomo.mode === 'focus' || pomo.mode === 'break';
+        orb.classList.toggle('pomo-active', active);
+        orb.classList.toggle('pomo-break', pomo.mode === 'break');
+        pomoBtn.classList.toggle('active', active);
+        if (active) {
+          const offset = RING_CIRCUMFERENCE * (1 - clamp(pomo.progress || 0, 0, 1));
+          pomoFill.style.strokeDashoffset = String(offset);
+          const mins = String(Math.floor(pomo.remaining / 60)).padStart(2, '0');
+          const secs = String(Math.max(0, pomo.remaining % 60)).padStart(2, '0');
+          pomoBadge.textContent = `${mins}:${secs}`;
+        } else {
+          pomoFill.style.strokeDashoffset = String(RING_CIRCUMFERENCE);
+        }
+      }
+
+      function applyPrefs(prefs) {
+        if (!prefs) return;
+        if (typeof prefs.alwaysOnTop === 'boolean') {
+          pinBtn.classList.toggle('active', prefs.alwaysOnTop);
+          pinBtn.title = prefs.alwaysOnTop ? 'Sempre no topo (ativo)' : 'Sempre no topo (desativado)';
+        }
+      }
+
+      // Controle inteligente de área orbital + click-through com throttle via rAF
+      function processPointerMove() {
+        moveRafId = 0;
+        const e = pendingMoveEvent;
+        pendingMoveEvent = null;
+        if (!e || isDragging) return;
+
+        const cx = window.innerWidth / 2;
+        const cy = window.innerHeight / 2;
+        const dx = e.clientX - cx;
+        const dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy);
+
+        if (!orbitOpen) {
+          if (dist <= 92) {
+            setOrbitOpen(true);
+          } else if (!isDropHover) {
+            setIgnoreMouse(true);
+          }
+        } else {
+          if (dist <= 128) {
+            clearTimeout(closeOrbitTimer);
+            setIgnoreMouse(false);
+            if (dist <= 92) {
+              const nx = clamp(dx / 90, -1, 1);
+              const ny = clamp(dy / 90, -1, 1);
+              setTransform(nx * 4.2, nx * 2, ny * 2, 1.02, 1.02);
+            } else {
+              setTransform(0, 0, 0, 1, 1);
+            }
+          } else {
+            clearTimeout(closeOrbitTimer);
+            closeOrbitTimer = setTimeout(() => setOrbitOpen(false), 140);
+          }
+        }
+      }
+
+      window.addEventListener('pointermove', (e) => {
+        if (isDragging) return;
+        pendingMoveEvent = e;
+        if (!moveRafId) {
+          moveRafId = requestAnimationFrame(processPointerMove);
+        }
+      });
+
+      document.addEventListener('pointerleave', () => {
+        if (isDragging) return;
+        clearTimeout(closeOrbitTimer);
+        closeOrbitTimer = setTimeout(() => setOrbitOpen(false), 160);
+      });
+
+      // Arraste com cena 3D dedicada (dragged.mp4) + física real de inclinação
+      orb.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('[data-no-drag="true"]')) return;
+        isDragging = true;
+        setOrbitOpen(false);
+        setIgnoreMouse(false);
+        try { orb.setPointerCapture(e.pointerId); } catch {}
+        orb.classList.remove('bouncing', 'dragging-fast', 'drag-left');
+        orb.classList.add('dragging');
+        syncVisualLayer();
+        window.museFloating.startDrag();
+      });
+
+      const finishDrag = () => {
+        if (!isDragging) return;
+        window.museFloating.endDrag();
+      };
+      orb.addEventListener('pointerup', finishDrag);
+      orb.addEventListener('pointercancel', finishDrag);
+      window.addEventListener('pointerup', finishDrag);
+
+      window.museFloating.onDrag(({ active, vx, vy }) => {
+        if (active) {
+          const speed = Math.hypot(vx, vy);
+          const targetTilt = clamp(-vx * 1.15, -20, 20);
+          const targetShiftX = clamp(-vx * 0.22, -6, 6);
+          const targetShiftY = clamp(-vy * 0.18, -5, 5);
+          smoothTilt = smoothTilt * 0.68 + targetTilt * 0.32;
+          smoothShiftX = smoothShiftX * 0.7 + targetShiftX * 0.3;
+          smoothShiftY = smoothShiftY * 0.7 + targetShiftY * 0.3;
+
+          const stretch = clamp(speed * 0.004, 0, 0.08);
+          setTransform(smoothTilt, smoothShiftX, smoothShiftY, 1 + stretch, 1 - stretch * 0.6);
+
+          orb.classList.toggle('dragging-fast', speed > 10);
+          orb.classList.toggle('drag-left', vx < -4);
+        } else {
+          isDragging = false;
+          smoothTilt = 0;
+          smoothShiftX = 0;
+          smoothShiftY = 0;
+          orb.classList.remove('dragging', 'dragging-fast', 'drag-left');
+          setTransform(0, 0, 0, 1, 1);
+          orb.classList.add('bouncing');
+          setTimeout(() => orb.classList.remove('bouncing'), 500);
+          syncVisualLayer();
+        }
+      });
+
+      // Drop Zone com cena 3D dedicada (inbox.mp4)
+      stage.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (!isDropHover) {
+          isDropHover = true;
+          setIgnoreMouse(false);
+          setOrbitOpen(false);
+          orb.classList.add('drop-active');
+          syncVisualLayer();
+        }
+      });
+
+      stage.addEventListener('dragleave', (e) => {
+        if (e.relatedTarget && stage.contains(e.relatedTarget)) return;
+        isDropHover = false;
+        orb.classList.remove('drop-active');
+        syncVisualLayer();
+        if (!orbitOpen && !isDragging) setIgnoreMouse(true);
+      });
+
+      stage.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        isDropHover = false;
+        orb.classList.remove('drop-active');
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0) {
+          const paths = files.map((f) => window.museFloating.getFilePath(f)).filter(Boolean);
+          const res = await window.museFloating.dropFiles(paths);
+          if (res && res.ok) {
+            orb.classList.add('bouncing');
+            setTimeout(() => orb.classList.remove('bouncing'), 500);
+            showTempScene('inbox', 3600, `${res.count} arquivo(s) salvo(s) no Inbox e caminho copiado.`);
+            return;
+          }
+        }
+        const text = e.dataTransfer.getData('text/plain');
+        if (text && text.trim()) {
+          const res = await window.museFloating.dropText(text);
+          if (res && res.ok) {
+            orb.classList.add('bouncing');
+            setTimeout(() => orb.classList.remove('bouncing'), 500);
+            showTempScene('inbox', 3400, 'Nota salva no Inbox e caminho copiado.');
+            return;
+          }
+        }
+        syncVisualLayer();
+      });
+
+      // Duplo clique para comemorar
+      orb.addEventListener('dblclick', async (e) => {
+        if (e.target.closest('[data-no-drag="true"]')) return;
+        const next = currentState === 'celebrate' ? 'idle' : 'celebrate';
+        const updated = await window.museFloating.setState(next, DEFAULT_PHRASES[next]);
+        render(updated.state, updated.message, true);
+      });
+
+      // Micro-pulo suave de tempos em tempos
+      setInterval(() => {
+        if (isDragging || orbitOpen || currentContext.peeking) return;
+        if (Math.random() < 0.45) {
+          orb.classList.add('micro-hop');
+          setTimeout(() => orb.classList.remove('micro-hop'), 550);
+        }
+      }, 26000);
+
+      // Botões orbitais
+      document.querySelectorAll('[data-set]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const state = btn.dataset.set;
+          const updated = await window.museFloating.setState(state, DEFAULT_PHRASES[state]);
+          render(updated.state, updated.message, false);
+        });
+      });
+
+      drawerBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await window.museFloating.toggleDrawer();
+      });
+
+      pomoBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await window.museFloating.togglePomodoro();
+      });
+
+      pinBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const pinned = await window.museFloating.togglePin();
+        applyPrefs({ alwaysOnTop: pinned });
+      });
+
+      hideBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setOrbitOpen(false);
+        window.museFloating.hide();
+      });
+
+      // Eventos do processo principal
+      window.museFloating.onState((payload) => {
+        render(payload.state, payload.message, payload.source === 'external' || payload.source === 'auto');
+      });
+      window.museFloating.onPrefs((prefs) => applyPrefs(prefs));
+      window.museFloating.onContext((ctx) => applyContext(ctx));
+      window.museFloating.onPomodoro((pomo) => applyPomodoro(pomo));
+      window.museFloating.onFx((fx) => {
+        if (!fx) return;
+        if (fx.type === 'water') {
+          showTempScene('water', 10000, 'Hora de beber água e alongar!');
+        } else if (fx.type === 'music' && fx.text) {
+          triggerPeek(fx.text.replace(/^🎵\s*/, 'Ouvindo: '));
+        } else if (fx.type === 'vasco-goal' || fx.type === 'confetti' || fx.type === 'day' || fx.text) {
+          triggerPeek(fx.text);
+        }
+      });
+
+      let badgeTargetTab = 'mail';
+      function applyBadge(badge) {
+        if (!badge || !badge.count) {
+          orbBadge.classList.remove('visible');
+          orbBadge.textContent = '';
+          return;
+        }
+        badgeTargetTab = badge.targetTab || 'mail';
+        orbBadge.textContent = badge.count > 9 ? '9+' : String(badge.count);
+        const parts = [];
+        if (badge.pendingDrafts) parts.push(`${badge.pendingDrafts} e-mail(s)`);
+        if (badge.activeReminders) parts.push(`${badge.activeReminders} lembrete(s)`);
+        orbBadge.title = parts.join(' · ') || 'Abrir Assistente';
+        orbBadge.classList.add('visible');
+      }
+
+      orbBadge.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.museFloating.toggleDrawer(badgeTargetTab);
+      });
+
+      window.museFloating.onBadge((badge) => applyBadge(badge));
+
+      window.museFloating.onVisibility((visible) => {
+        isOrbVisible = Boolean(visible);
+        if (isOrbVisible) {
+          if (activeDeck && activeDeck.src) activeDeck.play().catch(() => {});
+        } else {
+          if (activeDeck) activeDeck.pause();
+          if (standbyDeck) standbyDeck.pause();
+        }
+      });
+
+      (async () => {
+        setIgnoreMouse(true);
+        const init = await window.museFloating.getInitial();
+        mediaMap = init.media || {};
+        sceneAssets = init.scenes || {};
+        applyPrefs(init.prefs);
+        applyContext(init.context);
+        applyPomodoro(init.pomodoro);
+        applyBadge(init.badge);
+        render(init.state, init.message, true);
+      })();
+    })();
+  </script>
+</body>
+</html>

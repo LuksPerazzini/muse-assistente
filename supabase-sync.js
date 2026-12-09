@@ -1,0 +1,667 @@
+const { safeStorage } = require('electron');
+const { createClient } = require('@supabase/supabase-js');
+const QRCode = require('qrcode');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Projeto Supabase oficial do Muse Assistente (Publishable Key e publica + protegida por RLS + E2EE AES-256-GCM)
+const DEFAULT_SUPABASE_URL = 'https://uvhcjjyphvcnprxxvwih.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_JlAn6kubRrfBzOykQXfsCQ_weiAeNgD';
+
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
+}
+
+function deriveE2eeKey(token) {
+  if (!token) return null;
+  return crypto.createHash('sha256').update(`muse-e2ee-v1:${token}`, 'utf8').digest();
+}
+
+class MuseSupabaseSync {
+  constructor(userDataDir, { onTasksSynced, onContactsSynced, onDraftsSynced, onRemindersSynced, onRemoteMessage } = {}) {
+    this.dir = path.join(userDataDir, 'assistant-data');
+    fs.mkdirSync(this.dir, { recursive: true });
+    this.sessionPath = path.join(this.dir, 'supabase-session.enc');
+    this.configPath = path.join(this.dir, 'supabase-config.json');
+    this.tokenPath = path.join(this.dir, 'sync-token.enc');
+    this.onTasksSynced = onTasksSynced || (() => {});
+    this.onContactsSynced = onContactsSynced || (() => {});
+    this.onDraftsSynced = onDraftsSynced || (() => {});
+    this.onRemindersSynced = onRemindersSynced || (() => {});
+    this.onRemoteMessage = onRemoteMessage || (() => {});
+
+    this.config = this._loadConfig();
+    this.whatsappPaired = Boolean(this.config.whatsappPaired);
+    this.supabase = null;
+    this.user = null;
+    this.syncToken = '';
+    this.e2eeKey = null;
+    this.channel = null;
+    this._pullTimers = new Map();
+
+    this._initClient(this.config.url, this.config.publishableKey);
+  }
+
+  _loadConfig() {
+    try {
+      const raw = fs.readFileSync(this.configPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      const url = String(parsed.url || '').trim().replace(/\/+$/, '');
+      const publishableKey = String(parsed.publishableKey || '').trim();
+      if (url && publishableKey) {
+        return { url, publishableKey, whatsappPaired: Boolean(parsed.whatsappPaired) };
+      }
+      if (parsed.whatsappPaired) {
+        return {
+          url: DEFAULT_SUPABASE_URL,
+          publishableKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+          whatsappPaired: true
+        };
+      }
+    } catch {}
+    return {
+      url: DEFAULT_SUPABASE_URL,
+      publishableKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+      whatsappPaired: false
+    };
+  }
+
+  _saveConfig(url, publishableKey, whatsappPaired = this.whatsappPaired) {
+    this.whatsappPaired = Boolean(whatsappPaired);
+    this.config = {
+      url: String(url || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, ''),
+      publishableKey: String(publishableKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim(),
+      whatsappPaired: this.whatsappPaired
+    };
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.writeFileSync(this.configPath, JSON.stringify(this.config, null, 2), 'utf8');
+    } catch {}
+  }
+
+  setWhatsAppPaired(paired) {
+    this._saveConfig(this.config.url, this.config.publishableKey, Boolean(paired));
+    return this.getStatus();
+  }
+
+  _initClient(url, publishableKey) {
+    this._unsubscribeRealtime();
+    if (!url || !publishableKey) {
+      this.supabase = null;
+      return;
+    }
+    this.supabase = createClient(url, publishableKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: true
+      }
+    });
+  }
+
+  _encrypt(value) {
+    if (value === null || value === undefined || value === '') return value;
+    const str = String(value);
+    if (!this.e2eeKey || str.startsWith('e2ee:v1:')) return str;
+    try {
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', this.e2eeKey, iv);
+      const enc = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      const combined = Buffer.concat([enc, tag]);
+      return `e2ee:v1:${iv.toString('base64')}:${combined.toString('base64')}`;
+    } catch {
+      return str;
+    }
+  }
+
+  _decrypt(value) {
+    if (typeof value !== 'string') return value === null || value === undefined ? '' : String(value);
+    if (!this.e2eeKey || !value.startsWith('e2ee:v1:')) return value;
+    const parts = value.split(':');
+    if (parts.length !== 4) return value;
+    try {
+      const iv = Buffer.from(parts[2], 'base64');
+      const combined = Buffer.from(parts[3], 'base64');
+      if (combined.length < 17) return value;
+      const tag = combined.subarray(combined.length - 16);
+      const ciphertext = combined.subarray(0, combined.length - 16);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', this.e2eeKey, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    } catch {
+      return value;
+    }
+  }
+
+  _saveLocalToken(userId, token) {
+    try {
+      const json = JSON.stringify({ userId, token });
+      fs.mkdirSync(this.dir, { recursive: true });
+      if (safeStorage.isEncryptionAvailable()) {
+        fs.writeFileSync(this.tokenPath, safeStorage.encryptString(json));
+      } else {
+        fs.writeFileSync(this.tokenPath, Buffer.from(json, 'utf8'));
+      }
+    } catch {}
+  }
+
+  _loadLocalToken(expectedUserId) {
+    if (!fs.existsSync(this.tokenPath)) return '';
+    try {
+      const raw = fs.readFileSync(this.tokenPath);
+      const json = safeStorage.isEncryptionAvailable()
+        ? safeStorage.decryptString(raw)
+        : raw.toString('utf8');
+      const parsed = JSON.parse(json);
+      if (parsed && parsed.userId === expectedUserId && typeof parsed.token === 'string' && parsed.token.length >= 20) {
+        return parsed.token;
+      }
+    } catch {}
+    return '';
+  }
+
+  async ensureSyncToken(forceRotate = false) {
+    if (!this.user || !this.supabase) return '';
+    let token = forceRotate ? '' : this._loadLocalToken(this.user.id);
+    if (!token) {
+      token = `muse_${crypto.randomBytes(24).toString('hex')}`;
+      const tokenHash = sha256Hex(token);
+      const { error } = await this.supabase.from('user_sync_tokens').upsert({
+        owner_id: this.user.id,
+        token_hash: tokenHash,
+        e2ee_enabled: true,
+        updated_at: new Date().toISOString()
+      });
+      if (error) {
+        throw new Error(`Erro ao registrar token E2EE: ${error.message}`);
+      }
+      this._saveLocalToken(this.user.id, token);
+    } else {
+      // Garante que o hash do token local esta registrado no servidor
+      try {
+        const tokenHash = sha256Hex(token);
+        await this.supabase.from('user_sync_tokens').upsert({
+          owner_id: this.user.id,
+          token_hash: tokenHash,
+          e2ee_enabled: true,
+          updated_at: new Date().toISOString()
+        });
+      } catch {}
+    }
+    this.syncToken = token;
+    this.e2eeKey = deriveE2eeKey(token);
+    return token;
+  }
+
+  async getWhatsAppPairing(forceRotate = false) {
+    if (!this.user || !this.supabase) {
+      return { ok: false, error: 'Conecte sua conta na nuvem primeiro.' };
+    }
+    try {
+      const token = await this.ensureSyncToken(forceRotate);
+      const endpoint = `${this.config.url}/functions/v1/muse-sync`;
+      const promptText =
+        `Muse, salve na sua memória permanente minha API pessoal muse-sync (criptografada E2EE):\n\n` +
+        `URL: ${endpoint}\n` +
+        `Header: x-muse-sync-token: ${token}\n\n` +
+        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages.\n` +
+        `Use sempre essa API quando eu pedir tarefas, lembretes, rascunhos de e-mail ou briefing do dia.\n` +
+        `Faça um teste agora chamando GET ${endpoint}/health com esse header e me confirme se retornou ok: true!`;
+      const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
+      const qrDataUrl = await QRCode.toDataURL(waLink, {
+        width: 210,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#0f172a', light: '#ffffff' }
+      });
+      return {
+        ok: true,
+        qrDataUrl,
+        waLink,
+        promptText,
+        token,
+        endpoint,
+        e2ee: true
+      };
+    } catch (err) {
+      return { ok: false, error: err.message || 'Erro ao gerar QR Code.' };
+    }
+  }
+
+  _schedulePull(key, fn) {
+    const prev = this._pullTimers.get(key);
+    if (prev) clearTimeout(prev);
+    this._pullTimers.set(
+      key,
+      setTimeout(() => {
+        this._pullTimers.delete(key);
+        fn();
+      }, 350)
+    );
+  }
+
+  destroy() {
+    for (const t of this._pullTimers.values()) clearTimeout(t);
+    this._pullTimers.clear();
+    this._unsubscribeRealtime();
+  }
+
+  getStatus() {
+    return {
+      url: this.config.url || DEFAULT_SUPABASE_URL,
+      publishableKey: this.config.publishableKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+      isCustomServer: this.config.url !== DEFAULT_SUPABASE_URL,
+      connected: Boolean(this.user && this.supabase),
+      e2ee: Boolean(this.e2eeKey),
+      whatsappPaired: Boolean(this.whatsappPaired),
+      email: this.user ? this.user.email : '',
+      userId: this.user ? this.user.id : ''
+    };
+  }
+
+  _saveSession(session) {
+    if (!session || !session.access_token || !session.refresh_token) return;
+    try {
+      const json = JSON.stringify({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token
+      });
+      fs.mkdirSync(this.dir, { recursive: true });
+      if (safeStorage.isEncryptionAvailable()) {
+        fs.writeFileSync(this.sessionPath, safeStorage.encryptString(json));
+      } else {
+        fs.writeFileSync(this.sessionPath, Buffer.from(json, 'utf8'));
+      }
+    } catch {}
+  }
+
+  _loadSession() {
+    if (!fs.existsSync(this.sessionPath)) return null;
+    try {
+      const raw = fs.readFileSync(this.sessionPath);
+      const json = safeStorage.isEncryptionAvailable()
+        ? safeStorage.decryptString(raw)
+        : raw.toString('utf8');
+      return JSON.parse(json);
+    } catch {
+      return null;
+    }
+  }
+
+  _clearSession() {
+    try { fs.unlinkSync(this.sessionPath); } catch {}
+  }
+
+  async restoreSession() {
+    if (!this.supabase) return this.getStatus();
+    const saved = this._loadSession();
+    if (!saved || !saved.access_token || !saved.refresh_token) return this.getStatus();
+    try {
+      const { data, error } = await this.supabase.auth.setSession({
+        access_token: saved.access_token,
+        refresh_token: saved.refresh_token
+      });
+      if (error || !data || !data.user) {
+        this._clearSession();
+        return this.getStatus();
+      }
+      this.user = data.user;
+      if (data.session) this._saveSession(data.session);
+      await this.ensureSyncToken(false).catch(() => {});
+      this._subscribeRealtime();
+      await this.pullAll();
+    } catch {}
+    return this.getStatus();
+  }
+
+  async signUp({ url, publishableKey, email, password } = {}) {
+    const targetUrl = String(url || this.config.url || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, '');
+    const targetKey = String(publishableKey || this.config.publishableKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim();
+    const cleanEmail = String(email || '').trim();
+    const cleanPassword = String(password || '');
+
+    if (!cleanEmail || !cleanPassword) {
+      return { ok: false, error: 'Informe seu e-mail e crie uma senha (mín. 6 caracteres).' };
+    }
+    if (cleanPassword.length < 6) {
+      return { ok: false, error: 'A senha precisa ter pelo menos 6 caracteres.' };
+    }
+
+    try {
+      if (targetUrl !== this.config.url || targetKey !== this.config.publishableKey) {
+        this._saveConfig(targetUrl, targetKey);
+        this._initClient(targetUrl, targetKey);
+      }
+      const { data, error } = await this.supabase.auth.signUp({
+        email: cleanEmail,
+        password: cleanPassword
+      });
+      if (error) return { ok: false, error: error.message };
+      if (!data.session) {
+        return {
+          ok: true,
+          needsConfirmation: true,
+          message: 'Conta criada! Confirme o link no seu e-mail e depois clique em Entrar.'
+        };
+      }
+      this.user = data.user;
+      this._saveSession(data.session);
+      await this.ensureSyncToken(false);
+      this._subscribeRealtime();
+      const all = await this.pullAll();
+      return { ok: true, status: this.getStatus(), ...all };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  async signIn({ url, publishableKey, email, password } = {}) {
+    const targetUrl = String(url || this.config.url || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, '');
+    const targetKey = String(publishableKey || this.config.publishableKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim();
+    const cleanEmail = String(email || '').trim();
+    const cleanPassword = String(password || '');
+
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      return { ok: false, error: 'URL do Supabase inválida.' };
+    }
+    if (!targetKey) {
+      return { ok: false, error: 'Publishable Key do Supabase inválida.' };
+    }
+    if (!cleanEmail || !cleanPassword) {
+      return { ok: false, error: 'Informe e-mail e senha.' };
+    }
+
+    try {
+      if (targetUrl !== this.config.url || targetKey !== this.config.publishableKey) {
+        this._saveConfig(targetUrl, targetKey);
+        this._initClient(targetUrl, targetKey);
+      }
+      const { data, error } = await this.supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: cleanPassword
+      });
+      if (error) return { ok: false, error: error.message };
+      this.user = data.user;
+      if (data.session) this._saveSession(data.session);
+      await this.ensureSyncToken(false);
+      this._subscribeRealtime();
+      const all = await this.pullAll();
+      return { ok: true, status: this.getStatus(), ...all };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  async signOut() {
+    this._unsubscribeRealtime();
+    try { if (this.supabase) await this.supabase.auth.signOut(); } catch {}
+    this.user = null;
+    this.syncToken = '';
+    this.e2eeKey = null;
+    this._clearSession();
+    return this.getStatus();
+  }
+
+  _unsubscribeRealtime() {
+    if (this.channel && this.supabase) {
+      try { this.supabase.removeChannel(this.channel); } catch {}
+      this.channel = null;
+    }
+  }
+
+  _subscribeRealtime() {
+    this._unsubscribeRealtime();
+    if (!this.user || !this.supabase) return;
+    this.channel = this.supabase
+      .channel('muse-sync-rt')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () =>
+        this._schedulePull('tasks', () => this.pullTasks())
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'contacts' }, () =>
+        this._schedulePull('contacts', () => this.pullContacts())
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'email_drafts' }, () =>
+        this._schedulePull('drafts', () => this.pullEmailDrafts())
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reminders' }, () =>
+        this._schedulePull('reminders', () => this.pullReminders())
+      )
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+        if (payload && payload.new && payload.new.source !== 'electron') {
+          if (!this.whatsappPaired) this.setWhatsAppPaired(true);
+          this.onRemoteMessage({
+            ...payload.new,
+            content: this._decrypt(payload.new.content)
+          });
+        }
+      })
+      .subscribe();
+  }
+
+  _mapRemoteTask(row) {
+    return {
+      id: row.id,
+      title: this._decrypt(row.title),
+      priority: ['high', 'medium', 'low'].includes(row.priority) ? row.priority : 'medium',
+      due: (row.notes ? this._decrypt(row.notes) : '') || (row.due_at ? new Date(row.due_at).toLocaleDateString('pt-BR') : ''),
+      done: row.status === 'done',
+      source: row.source || 'electron',
+      createdAt: new Date(row.created_at).getTime() || Date.now(),
+      updatedAt: new Date(row.updated_at).getTime() || Date.now()
+    };
+  }
+
+  async pullTasks() {
+    if (!this.user || !this.supabase) return null;
+    try {
+      const { data, error } = await this.supabase
+        .from('tasks')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (error || !Array.isArray(data)) return null;
+      const mapped = data.map((row) => this._mapRemoteTask(row));
+      this.onTasksSynced(mapped);
+      return mapped;
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertTask(task) {
+    if (!this.user || !this.supabase || !task) return;
+    try {
+      await this.supabase.from('tasks').upsert({
+        id: task.id,
+        owner_id: this.user.id,
+        title: this._encrypt(task.title),
+        notes: task.due ? this._encrypt(task.due) : null,
+        priority: task.priority || 'medium',
+        status: task.done ? 'done' : 'todo',
+        source: task.source || 'electron'
+      });
+    } catch {}
+  }
+
+  async deleteTask(id) {
+    if (!this.user || !this.supabase || !id) return;
+    try { await this.supabase.from('tasks').delete().eq('id', id); } catch {}
+  }
+
+  async clearDoneTasks() {
+    if (!this.user || !this.supabase) return;
+    try { await this.supabase.from('tasks').delete().eq('status', 'done'); } catch {}
+  }
+
+  async pullAll() {
+    const [tasks, contacts, drafts, reminders] = await Promise.all([
+      this.pullTasks(),
+      this.pullContacts(),
+      this.pullEmailDrafts(),
+      this.pullReminders()
+    ]);
+    if (!this.whatsappPaired) {
+      const hasRemote = [tasks, drafts, reminders].some(
+        (arr) => Array.isArray(arr) && arr.some((item) => item && (item.source === 'muse' || item.source === 'whatsapp'))
+      );
+      if (hasRemote) this.setWhatsAppPaired(true);
+    }
+    return { tasks, contacts, drafts, reminders };
+  }
+
+  async pullReminders() {
+    if (!this.user || !this.supabase) return null;
+    try {
+      const { data, error } = await this.supabase
+        .from('reminders')
+        .select('*')
+        .order('remind_at', { ascending: true })
+        .limit(100);
+      if (error || !Array.isArray(data)) return null;
+      const mapped = data.map((row) => ({
+        id: row.id,
+        title: this._decrypt(row.title),
+        remindAt: new Date(row.remind_at).getTime() || Date.now(),
+        fired: Boolean(row.fired),
+        source: row.source || 'electron',
+        createdAt: new Date(row.created_at).getTime() || Date.now()
+      }));
+      this.onRemindersSynced(mapped);
+      return mapped;
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertReminder(reminder) {
+    if (!this.user || !this.supabase || !reminder) return;
+    try {
+      await this.supabase.from('reminders').upsert({
+        id: reminder.id,
+        owner_id: this.user.id,
+        title: this._encrypt(reminder.title),
+        remind_at: new Date(reminder.remindAt).toISOString(),
+        fired: Boolean(reminder.fired),
+        source: reminder.source || 'electron'
+      });
+    } catch {}
+  }
+
+  async deleteReminder(id) {
+    if (!this.user || !this.supabase || !id) return;
+    try { await this.supabase.from('reminders').delete().eq('id', id); } catch {}
+  }
+
+  async clearFiredReminders() {
+    if (!this.user || !this.supabase) return;
+    try { await this.supabase.from('reminders').delete().eq('fired', true); } catch {}
+  }
+
+  async pullContacts() {
+    if (!this.user || !this.supabase) return null;
+    try {
+      const { data, error } = await this.supabase
+        .from('contacts')
+        .select('*')
+        .order('created_at', { ascending: true })
+        .limit(200);
+      if (error || !Array.isArray(data)) return null;
+      const mapped = data
+        .map((row) => ({
+          id: row.id,
+          name: this._decrypt(row.name),
+          email: this._decrypt(row.email),
+          roleNote: row.role_note ? this._decrypt(row.role_note) : '',
+          createdAt: new Date(row.created_at).getTime() || Date.now(),
+          updatedAt: new Date(row.updated_at).getTime() || Date.now()
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      this.onContactsSynced(mapped);
+      return mapped;
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertContact(contact) {
+    if (!this.user || !this.supabase || !contact) return;
+    try {
+      await this.supabase.from('contacts').upsert({
+        id: contact.id,
+        owner_id: this.user.id,
+        name: this._encrypt(contact.name),
+        email: this._encrypt(contact.email),
+        role_note: contact.roleNote ? this._encrypt(contact.roleNote) : null
+      });
+    } catch {}
+  }
+
+  async deleteContact(id) {
+    if (!this.user || !this.supabase || !id) return;
+    try { await this.supabase.from('contacts').delete().eq('id', id); } catch {}
+  }
+
+  async pullEmailDrafts() {
+    if (!this.user || !this.supabase) return null;
+    try {
+      const { data, error } = await this.supabase
+        .from('email_drafts')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(60);
+      if (error || !Array.isArray(data)) return null;
+      const mapped = data.map((row) => ({
+        id: row.id,
+        toEmail: row.to_email ? this._decrypt(row.to_email) : '',
+        toName: row.to_name ? this._decrypt(row.to_name) : '',
+        subject: this._decrypt(row.subject),
+        body: this._decrypt(row.body),
+        status: row.status || 'draft',
+        source: row.source || 'electron',
+        createdAt: new Date(row.created_at).getTime() || Date.now(),
+        updatedAt: new Date(row.updated_at).getTime() || Date.now()
+      }));
+      this.onDraftsSynced(mapped);
+      return mapped;
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertEmailDraft(draft) {
+    if (!this.user || !this.supabase || !draft) return;
+    try {
+      await this.supabase.from('email_drafts').upsert({
+        id: draft.id,
+        owner_id: this.user.id,
+        to_email: draft.toEmail ? this._encrypt(draft.toEmail) : '',
+        to_name: draft.toName ? this._encrypt(draft.toName) : null,
+        subject: this._encrypt(draft.subject),
+        body: this._encrypt(draft.body),
+        status: draft.status || 'draft',
+        source: draft.source || 'electron',
+        sent_at: draft.status === 'sent' ? new Date().toISOString() : null
+      });
+    } catch {}
+  }
+
+  async deleteEmailDraft(id) {
+    if (!this.user || !this.supabase || !id) return;
+    try { await this.supabase.from('email_drafts').delete().eq('id', id); } catch {}
+  }
+
+  async logMessage(role, content) {
+    if (!this.user || !this.supabase || !content) return;
+    try {
+      await this.supabase.from('messages').insert({
+        owner_id: this.user.id,
+        role: role === 'model' ? 'assistant' : role,
+        content: this._encrypt(String(content).slice(0, 20000)),
+        source: 'electron'
+      });
+    } catch {}
+  }
+}
+
+module.exports = { MuseSupabaseSync };

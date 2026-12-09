@@ -1,0 +1,1989 @@
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, screen, powerMonitor, clipboard, shell, dialog, globalShortcut, session, Notification } = require('electron');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+const { MuseStorage } = require('./storage.js');
+const { MuseSupabaseSync } = require('./supabase-sync.js');
+
+function getUnpackedPath(...parts) {
+  const base = app.isPackaged ? __dirname.replace('app.asar', 'app.asar.unpacked') : __dirname;
+  return path.join(base, ...parts);
+}
+
+const GEMINI_DIR = path.join(os.homedir(), '.gemini');
+const MEDIA_DIR = getUnpackedPath('assets', 'base');
+const LOCAL_ASSETS_DIR = getUnpackedPath('assets');
+const LOGO_PATH = getUnpackedPath('assets', 'base', 'logo.png');
+const STATE_FILE = path.join(GEMINI_DIR, 'antigravity', 'plugin_data', 'muse-avatar', 'state.json');
+
+function getInboxDir() {
+  return path.join(app.getPath('userData'), 'inbox');
+}
+
+const FIXED_AVATAR = 180;
+const FIXED_PAD = 42;
+const FIXED_WIN = FIXED_AVATAR + FIXED_PAD * 2;
+
+const VALID_STATES = new Set(['idle', 'working', 'making', 'celebrate']);
+const DEFAULT_MESSAGES = {
+  idle: 'Estou por aqui. Bora construir alguma coisa?',
+  working: 'Mãos no teclado. Estou acompanhando o trabalho.',
+  making: 'Ideia saindo do papel...',
+  celebrate: 'Boa! Mais uma etapa concluída.'
+};
+
+const WORK_APPS = new Set([
+  'code', 'cursor', 'antigravity', 'windowsterminal', 'powershell', 'pwsh', 'cmd',
+  'devenv', 'idea64', 'webstorm64', 'pycharm64', 'rider64', 'goland64',
+  'slack', 'ms-teams', 'teams', 'notion', 'obsidian', 'excel', 'winword', 'powerpnt', 'postman'
+]);
+
+const CREATIVE_APPS = new Set([
+  'figma', 'photoshop', 'illustrator', 'afterfx', 'adobe premiere pro', 'blender',
+  'canva', 'obs64', 'davinci resolve', 'resolve', 'capcut', 'audacity', 'fl64', 'ableton live'
+]);
+
+const AUTO_PHRASES = {
+  idle: [
+    'Pausa merecida... zZz',
+    'Descansando um pouquinho por aqui.',
+    'Modo zen ativado.',
+    'Quando voltar, estou pronto!'
+  ],
+  working: [
+    'Foco total! Mandando ver!',
+    'Ritmo forte por aí!',
+    'Acompanhando seu fluxo de trabalho.',
+    'Mãos no teclado, bora!'
+  ],
+  making: [
+    'Modo criativo ligado!',
+    'Olha essa ideia tomando forma...',
+    'Criando algo legal por aí!',
+    'Inspiração a mil!'
+  ],
+  celebrate: [
+    'Boa! Belo bloco de foco!',
+    'Mandou muito bem!',
+    'Mais uma etapa vencida!'
+  ]
+};
+
+let mainWindow = null;
+let drawerWindow = null;
+let drawerIdleTimer = null;
+let storage = null;
+let cloudSync = null;
+let tray = null;
+let lastStateJson = '';
+let lastMtimeMs = 0;
+let pollTimer = null;
+let clipTimer = null;
+let reminderTimer = null;
+let secretClearTimer = null;
+let lastClipboardText = '';
+let ignoredSecretText = '';
+let dialogOpen = false;
+let activityTimer = null;
+let dragTimer = null;
+let pomodoroTimer = null;
+let glideTimer = null;
+let watcher = null;
+let sysMonitorProc = null;
+
+let currentForegroundApp = '';
+let isMusicPlaying = false;
+let currentTrackTitle = '';
+let manualHoldUntil = 0;
+let activeStreakSeconds = 0;
+let hydrationSeconds = 0;
+let celebratedStreak = false;
+let currentState = 'idle';
+let currentMessage = DEFAULT_MESSAGES.idle;
+let currentDayPhase = '';
+
+// Pomodoro
+let pomodoro = {
+  mode: 'off', // 'off' | 'focus' | 'break'
+  remaining: 0,
+  total: 1500
+};
+
+// Edge peek
+let peekState = {
+  peeking: false,
+  side: 'right',
+  savedX: null,
+  savedY: null
+};
+
+// Drag
+let dragState = {
+  active: false,
+  offsetX: 0,
+  offsetY: 0,
+  lastX: 0,
+  lastY: 0,
+  lastTime: 0
+};
+
+let prefs = {
+  x: null,
+  y: null,
+  alwaysOnTop: true,
+  autoLife: true,
+  edgePeek: true
+};
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+}
+
+// Mantém o heap V8 enxuto para o assistente flutuante
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
+
+function pickRandom(list) {
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function getPrefsPath() {
+  return path.join(app.getPath('userData'), 'window-prefs.json');
+}
+
+function loadPrefs() {
+  try {
+    const raw = fs.readFileSync(getPrefsPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+      prefs.x = parsed.x;
+      prefs.y = parsed.y;
+    }
+    if (typeof parsed.alwaysOnTop === 'boolean') prefs.alwaysOnTop = parsed.alwaysOnTop;
+    if (typeof parsed.autoLife === 'boolean') prefs.autoLife = parsed.autoLife;
+    if (typeof parsed.edgePeek === 'boolean') prefs.edgePeek = parsed.edgePeek;
+  } catch {}
+}
+
+function savePrefs() {
+  try {
+    fs.mkdirSync(path.dirname(getPrefsPath()), { recursive: true });
+    fs.writeFileSync(getPrefsPath(), JSON.stringify(prefs, null, 2));
+  } catch {}
+}
+
+function normalizeState(value, fallback = 'idle') {
+  return VALID_STATES.has(value) ? value : fallback;
+}
+
+function normalizeMessage(value, state) {
+  if (typeof value !== 'string') return DEFAULT_MESSAGES[state];
+  const msg = value.trim().slice(0, 240);
+  return msg || DEFAULT_MESSAGES[state];
+}
+
+function readStateFile() {
+  try {
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    const state = normalizeState(parsed.state, 'idle');
+    const message = normalizeMessage(parsed.message, state);
+    return { state, message };
+  } catch {
+    return { state: 'idle', message: DEFAULT_MESSAGES.idle };
+  }
+}
+
+function writeStateFile(state, message) {
+  const cleanState = normalizeState(state, 'idle');
+  const cleanMessage = normalizeMessage(message, cleanState);
+  const payload = { state: cleanState, message: cleanMessage };
+  if (fs.existsSync(path.dirname(STATE_FILE))) {
+    try {
+      const serialized = JSON.stringify(payload, null, 2);
+      lastStateJson = serialized;
+      fs.writeFileSync(STATE_FILE, serialized);
+      try {
+        lastMtimeMs = fs.statSync(STATE_FILE).mtimeMs;
+      } catch {}
+    } catch {}
+  }
+  return payload;
+}
+
+function getDefaultPosition() {
+  const workArea = screen.getPrimaryDisplay().workArea;
+  return {
+    x: Math.round(workArea.x + workArea.width - FIXED_WIN - 24),
+    y: Math.round(workArea.y + workArea.height - FIXED_WIN - 24)
+  };
+}
+
+function clampToDisplays(x, y) {
+  const displays = screen.getAllDisplays();
+  const visible = displays.some((d) => {
+    const b = d.workArea;
+    return x + FIXED_WIN > b.x + 20 && x < b.x + b.width - 20 && y + FIXED_WIN > b.y + 20 && y < b.y + b.height - 20;
+  });
+  if (visible) return { x, y };
+  return getDefaultPosition();
+}
+
+function getDayPhase() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 12) return 'morning';
+  if (h >= 12 && h < 18) return 'afternoon';
+  if (h >= 18 && h < 23) return 'evening';
+  return 'night';
+}
+
+function getDayGreeting(phase) {
+  if (phase === 'morning') return { icon: '☀️', text: 'Bom dia! Bora começar?' };
+  if (phase === 'afternoon') return { icon: '🌤️', text: 'Boa tarde! Ritmo firme!' };
+  if (phase === 'evening') return { icon: '🌆', text: 'Boa noite! Seguindo bem?' };
+  return { icon: '🌙', text: 'Tá tarde, hein... zZz' };
+}
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function broadcastContext() {
+  currentDayPhase = getDayPhase();
+  sendToRenderer('muse:context', {
+    dayPhase: currentDayPhase,
+    music: isMusicPlaying,
+    track: currentTrackTitle,
+    peeking: peekState.peeking,
+    peekSide: peekState.side
+  });
+}
+
+function broadcastState(payload, source = 'sync') {
+  currentState = payload.state;
+  currentMessage = payload.message;
+  sendToRenderer('muse:state', { ...payload, source });
+  rebuildTrayMenu(payload.state);
+}
+
+function checkStateUpdate() {
+  try {
+    const stat = fs.statSync(STATE_FILE);
+    if (stat.mtimeMs === lastMtimeMs) return;
+    lastMtimeMs = stat.mtimeMs;
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    if (raw === lastStateJson) return;
+    lastStateJson = raw;
+    const parsed = JSON.parse(raw);
+    const state = normalizeState(parsed.state, 'idle');
+    const message = normalizeMessage(parsed.message, state);
+    manualHoldUntil = Date.now() + 90_000;
+    if (peekState.peeking) unpeekFromEdge();
+    broadcastState({ state, message }, 'external');
+  } catch {}
+}
+
+function startStateSync() {
+  if (!fs.existsSync(path.dirname(STATE_FILE))) return;
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      lastStateJson = fs.readFileSync(STATE_FILE, 'utf8');
+      lastMtimeMs = fs.statSync(STATE_FILE).mtimeMs;
+    }
+    watcher = fs.watch(path.dirname(STATE_FILE), (_, filename) => {
+      if (!filename || filename === 'state.json') {
+        setTimeout(checkStateUpdate, 60);
+      }
+    });
+  } catch {}
+  pollTimer = setInterval(checkStateUpdate, 3000);
+}
+
+// Monitor único e leve: app em primeiro plano + música tocando no Windows (SMTC) + strip Win32 caption
+function startSystemMonitor() {
+  if (process.platform !== 'win32') return;
+  const monitorScript = getUnpackedPath('monitor.ps1');
+  let rawHwnd = '0';
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const buf = mainWindow.getNativeWindowHandle();
+      rawHwnd = buf.length >= 8 ? buf.readBigInt64LE(0).toString() : String(buf.readInt32LE(0));
+    }
+  } catch {}
+  try {
+    sysMonitorProc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', monitorScript, '-Hwnd', rawHwnd],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }
+    );
+    sysMonitorProc.stdout.setEncoding('utf8');
+    let buffer = '';
+    sysMonitorProc.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const data = JSON.parse(trimmed);
+          if (data.app && data.app !== 'electron') {
+            currentForegroundApp = String(data.app).toLowerCase();
+          }
+          const musicChanged = Boolean(data.music) !== isMusicPlaying;
+          isMusicPlaying = Boolean(data.music);
+          currentTrackTitle = typeof data.track === 'string' ? data.track.slice(0, 60) : '';
+          if (musicChanged) {
+            broadcastContext();
+            if (isMusicPlaying) {
+              sendToRenderer('muse:fx', {
+                type: 'music',
+                text: currentTrackTitle ? `🎵 ${currentTrackTitle}` : '🎵 Curtindo o som!'
+              });
+            }
+          }
+        } catch {}
+      }
+    });
+    sysMonitorProc.on('error', () => {
+      sysMonitorProc = null;
+    });
+  } catch {
+    sysMonitorProc = null;
+  }
+}
+
+// Animação suave de deslize para a borda da tela (Edge Peek)
+function glideWindowTo(targetX, targetY, onDone) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (glideTimer) clearInterval(glideTimer);
+  const [startX, startY] = mainWindow.getPosition();
+  const steps = 16;
+  let step = 0;
+  glideTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed() || dragState.active) {
+      clearInterval(glideTimer);
+      glideTimer = null;
+      return;
+    }
+    step++;
+    const t = 1 - Math.pow(1 - step / steps, 3);
+    const nx = Math.round(startX + (targetX - startX) * t);
+    const ny = Math.round(startY + (targetY - startY) * t);
+    mainWindow.setBounds({ x: nx, y: ny, width: FIXED_WIN, height: FIXED_WIN }, false);
+    if (step >= steps) {
+      clearInterval(glideTimer);
+      glideTimer = null;
+      if (onDone) onDone();
+    }
+  }, 16);
+}
+
+function peekToEdge() {
+  if (!mainWindow || mainWindow.isDestroyed() || peekState.peeking || dragState.active) return;
+  const [x, y] = mainWindow.getPosition();
+  const display = screen.getDisplayNearestPoint({ x, y });
+  const b = display.workArea;
+  const distLeft = Math.abs(x - b.x);
+  const distRight = Math.abs(b.x + b.width - (x + FIXED_WIN));
+  const side = distLeft < distRight ? 'left' : 'right';
+  const tuckedX = side === 'left'
+    ? Math.round(b.x - FIXED_WIN * 0.48)
+    : Math.round(b.x + b.width - FIXED_WIN * 0.52);
+
+  peekState = { peeking: true, side, savedX: x, savedY: y };
+  broadcastContext();
+  glideWindowTo(tuckedX, y);
+}
+
+function unpeekFromEdge() {
+  if (!mainWindow || mainWindow.isDestroyed() || !peekState.peeking) return;
+  const targetX = peekState.savedX !== null ? peekState.savedX : getDefaultPosition().x;
+  const targetY = peekState.savedY !== null ? peekState.savedY : getDefaultPosition().y;
+  peekState.peeking = false;
+  broadcastContext();
+  glideWindowTo(targetX, targetY);
+}
+
+// Pomodoro
+function broadcastPomodoro() {
+  const progress = pomodoro.total > 0 ? 1 - pomodoro.remaining / pomodoro.total : 0;
+  sendToRenderer('muse:pomodoro', {
+    mode: pomodoro.mode,
+    remaining: pomodoro.remaining,
+    total: pomodoro.total,
+    progress
+  });
+}
+
+function stopPomodoro() {
+  if (pomodoroTimer) {
+    clearInterval(pomodoroTimer);
+    pomodoroTimer = null;
+  }
+  pomodoro = { mode: 'off', remaining: 0, total: 1500 };
+  broadcastPomodoro();
+  rebuildTrayMenu(currentState);
+}
+
+function startPomodoro(mode = 'focus') {
+  if (pomodoroTimer) clearInterval(pomodoroTimer);
+  const total = mode === 'focus' ? 25 * 60 : 5 * 60;
+  pomodoro = { mode, remaining: total, total };
+  if (peekState.peeking) unpeekFromEdge();
+  manualHoldUntil = Date.now() + total * 1000;
+
+  if (mode === 'focus') {
+    broadcastState({ state: 'working', message: '🍅 Pomodoro 25 min iniciado! Foco total!' }, 'auto');
+  } else {
+    broadcastState({ state: 'idle', message: '☕ Pausa de 5 min! Respire e alongue.' }, 'auto');
+  }
+  broadcastPomodoro();
+  rebuildTrayMenu(currentState);
+
+  pomodoroTimer = setInterval(() => {
+    pomodoro.remaining -= 1;
+    broadcastPomodoro();
+    if (pomodoro.remaining <= 0) {
+      clearInterval(pomodoroTimer);
+      pomodoroTimer = null;
+      if (pomodoro.mode === 'focus') {
+        broadcastState({ state: 'celebrate', message: '🎉 Pomodoro concluído! Hora da pausa!' }, 'auto');
+        sendToRenderer('muse:fx', { type: 'confetti', text: '🎉 25 min completos! Pausa de 5 min!' });
+        setTimeout(() => {
+          if (pomodoro.mode === 'focus') startPomodoro('break');
+        }, 4500);
+      } else {
+        broadcastState({ state: 'celebrate', message: '⚡ Pausa finalizada! Pronto pra outra?' }, 'auto');
+        sendToRenderer('muse:fx', { type: 'confetti', text: '⚡ Pausa concluída!' });
+        stopPomodoro();
+      }
+    }
+  }, 1000);
+}
+
+function togglePomodoro() {
+  if (pomodoro.mode === 'off') {
+    startPomodoro('focus');
+  } else {
+    stopPomodoro();
+    sendToRenderer('muse:fx', { type: 'info', text: '🍅 Pomodoro pausado' });
+  }
+  return pomodoro.mode;
+}
+
+function startActivityBrain() {
+  activityTimer = setInterval(() => {
+    const phase = getDayPhase();
+    if (phase !== currentDayPhase) {
+      broadcastContext();
+      const greet = getDayGreeting(phase);
+      sendToRenderer('muse:fx', { type: 'day', text: `${greet.icon} ${greet.text}` });
+    }
+
+    if (!prefs.autoLife || dragState.active) return;
+
+    const idleSec = powerMonitor.getSystemIdleTime();
+    const isActivelyUsing = idleSec < 8;
+
+    if (isActivelyUsing) {
+      activeStreakSeconds += 3;
+      hydrationSeconds += 3;
+      if (peekState.peeking) unpeekFromEdge();
+    } else if (idleSec >= 45) {
+      if (activeStreakSeconds >= 900 && !celebratedStreak && pomodoro.mode === 'off') {
+        celebratedStreak = true;
+        activeStreakSeconds = 0;
+        if (Date.now() >= manualHoldUntil) {
+          broadcastState({ state: 'celebrate', message: pickRandom(AUTO_PHRASES.celebrate) }, 'auto');
+          sendToRenderer('muse:fx', { type: 'confetti', text: '🎉 Belo bloco de foco!' });
+          manualHoldUntil = Date.now() + 8_000;
+          return;
+        }
+      }
+      activeStreakSeconds = Math.max(0, activeStreakSeconds - 6);
+      celebratedStreak = false;
+
+      // Espiar na borda se ficar 90s+ parado (e sem pomodoro ativo)
+      if (prefs.edgePeek && idleSec >= 90 && !peekState.peeking && pomodoro.mode === 'off') {
+        peekToEdge();
+      }
+    }
+
+    // Lembrete suave de hidratação a cada ~45 min de atividade
+    if (hydrationSeconds >= 2700 && isActivelyUsing) {
+      hydrationSeconds = 0;
+      sendToRenderer('muse:fx', { type: 'water', text: '💧 Hora de beber água e alongar!' });
+    }
+
+    if (pomodoro.mode !== 'off' || Date.now() < manualHoldUntil) return;
+
+    let desiredState = currentState;
+    if (idleSec >= 45) {
+      desiredState = 'idle';
+    } else if (CREATIVE_APPS.has(currentForegroundApp) && idleSec < 25) {
+      desiredState = 'making';
+    } else if (WORK_APPS.has(currentForegroundApp) && idleSec < 25) {
+      desiredState = activeStreakSeconds > 180 && activeStreakSeconds % 120 < 24 ? 'making' : 'working';
+    } else if (activeStreakSeconds >= 10 && idleSec < 15) {
+      desiredState = 'working';
+    } else if (idleSec >= 20 && currentState !== 'idle') {
+      desiredState = 'idle';
+    }
+
+    if (desiredState !== currentState) {
+      const msg = pickRandom(AUTO_PHRASES[desiredState] || AUTO_PHRASES.idle);
+      broadcastState({ state: desiredState, message: msg }, 'auto');
+    }
+  }, 3000);
+}
+
+// Arraste em 60fps mantendo tamanho 100% travado (anti-bug DPI 125%)
+function stopDragging() {
+  if (!dragState.active) return;
+  dragState.active = false;
+  if (dragTimer) {
+    clearInterval(dragTimer);
+    dragTimer = null;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const [x, y] = mainWindow.getPosition();
+    prefs.x = x;
+    prefs.y = y;
+    savePrefs();
+    sendToRenderer('muse:drag', { active: false, vx: 0, vy: 0 });
+  }
+}
+
+function startDragging() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (glideTimer) {
+    clearInterval(glideTimer);
+    glideTimer = null;
+  }
+  if (peekState.peeking) {
+    peekState.peeking = false;
+    broadcastContext();
+  }
+  const cursor = screen.getCursorScreenPoint();
+  const [winX, winY] = mainWindow.getPosition();
+
+  dragState = {
+    active: true,
+    offsetX: cursor.x - winX,
+    offsetY: cursor.y - winY,
+    lastX: cursor.x,
+    lastY: cursor.y,
+    lastTime: Date.now()
+  };
+
+  if (dragTimer) clearInterval(dragTimer);
+  dragTimer = setInterval(() => {
+    if (!dragState.active || !mainWindow || mainWindow.isDestroyed()) {
+      stopDragging();
+      return;
+    }
+    const now = Date.now();
+    const dt = Math.max(8, now - dragState.lastTime);
+    const pt = screen.getCursorScreenPoint();
+    const vx = ((pt.x - dragState.lastX) / dt) * 16;
+    const vy = ((pt.y - dragState.lastY) / dt) * 16;
+
+    const targetX = Math.round(pt.x - dragState.offsetX);
+    const targetY = Math.round(pt.y - dragState.offsetY);
+    mainWindow.setBounds({ x: targetX, y: targetY, width: FIXED_WIN, height: FIXED_WIN }, false);
+
+    sendToRenderer('muse:drag', { active: true, vx, vy });
+
+    dragState.lastX = pt.x;
+    dragState.lastY = pt.y;
+    dragState.lastTime = now;
+  }, 16);
+}
+
+function toggleAlwaysOnTop(forced) {
+  prefs.alwaysOnTop = typeof forced === 'boolean' ? forced : !prefs.alwaysOnTop;
+  savePrefs();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setAlwaysOnTop(prefs.alwaysOnTop, 'screen-saver');
+    sendToRenderer('muse:prefs', { alwaysOnTop: prefs.alwaysOnTop, autoLife: prefs.autoLife });
+  }
+  rebuildTrayMenu(currentState);
+}
+
+function toggleAutoLife(forced) {
+  prefs.autoLife = typeof forced === 'boolean' ? forced : !prefs.autoLife;
+  savePrefs();
+  sendToRenderer('muse:prefs', { alwaysOnTop: prefs.alwaysOnTop, autoLife: prefs.autoLife });
+  rebuildTrayMenu(currentState);
+}
+
+function toggleEdgePeek(forced) {
+  prefs.edgePeek = typeof forced === 'boolean' ? forced : !prefs.edgePeek;
+  savePrefs();
+  if (!prefs.edgePeek && peekState.peeking) unpeekFromEdge();
+  rebuildTrayMenu(currentState);
+}
+
+function resetPosition() {
+  peekState.peeking = false;
+  const pos = getDefaultPosition();
+  prefs.x = pos.x;
+  prefs.y = pos.y;
+  savePrefs();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBounds({ x: pos.x, y: pos.y, width: FIXED_WIN, height: FIXED_WIN }, false);
+    mainWindow.showInactive();
+  }
+  broadcastContext();
+}
+
+function createWindow() {
+  const initialPos =
+    prefs.x !== null && prefs.y !== null
+      ? clampToDisplays(prefs.x, prefs.y)
+      : getDefaultPosition();
+
+  mainWindow = new BrowserWindow({
+    title: '',
+    width: FIXED_WIN,
+    height: FIXED_WIN,
+    minWidth: FIXED_WIN,
+    maxWidth: FIXED_WIN,
+    minHeight: FIXED_WIN,
+    maxHeight: FIXED_WIN,
+    x: initialPos.x,
+    y: initialPos.y,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    autoHideMenuBar: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: prefs.alwaysOnTop,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  mainWindow.setMenu(null);
+  if (process.platform === 'win32') {
+    // Impede o Windows de pintar a barra de título clássica (WM_NCPAINT / WM_NCACTIVATE)
+    try {
+      mainWindow.hookWindowMessage(0x0085, () => {});
+      mainWindow.hookWindowMessage(0x0086, () => {});
+    } catch {}
+  }
+  mainWindow.loadFile(path.join(__dirname, 'renderer.html'));
+  mainWindow.once('ready-to-show', () => {
+    if (prefs.alwaysOnTop) {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    }
+    mainWindow.setBounds({ x: initialPos.x, y: initialPos.y, width: FIXED_WIN, height: FIXED_WIN }, false);
+    mainWindow.showInactive();
+    mainWindow.moveTop();
+    setTimeout(() => {
+      broadcastContext();
+      const greet = getDayGreeting(getDayPhase());
+      sendToRenderer('muse:fx', { type: 'day', text: `${greet.icon} ${greet.text}` });
+    }, 900);
+  });
+
+  mainWindow.on('show', () => sendToRenderer('muse:visibility', true));
+  mainWindow.on('hide', () => sendToRenderer('muse:visibility', false));
+
+  mainWindow.on('closed', () => {
+    stopDragging();
+    mainWindow = null;
+  });
+}
+
+function rebuildTrayMenu(stateNow = currentState) {
+  if (!tray) return;
+  const isVisible = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible();
+  const pomoLabel = pomodoro.mode === 'off'
+    ? '🍅 Iniciar Pomodoro (25 min)'
+    : `🍅 Parar Pomodoro (${Math.ceil(pomodoro.remaining / 60)} min)`;
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: '🧰 Abrir Assistente (Ctrl+Shift+M)',
+      click: () => toggleDrawer()
+    },
+    {
+      label: '☀️ Briefing do Dia',
+      click: () => {
+        toggleDrawer('ai');
+        setTimeout(() => notifyDrawer('drawer:run-briefing', true), 260);
+      }
+    },
+    {
+      label: isVisible ? 'Ocultar Muse Avatar' : 'Mostrar Muse Avatar',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          createWindow();
+        } else if (mainWindow.isVisible()) {
+          mainWindow.hide();
+        } else {
+          mainWindow.showInactive();
+        }
+        rebuildTrayMenu(currentState);
+      }
+    },
+    { type: 'separator' },
+    {
+      label: pomoLabel,
+      click: () => togglePomodoro()
+    },
+    {
+      label: '📂 Abrir Muse Inbox',
+      click: () => {
+        const inboxDir = getInboxDir();
+        fs.mkdirSync(inboxDir, { recursive: true });
+        shell.openPath(inboxDir);
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Vida automática (reage ao PC)',
+      type: 'checkbox',
+      checked: prefs.autoLife,
+      click: (item) => toggleAutoLife(item.checked)
+    },
+    {
+      label: 'Espiar na borda quando parado',
+      type: 'checkbox',
+      checked: prefs.edgePeek,
+      click: (item) => toggleEdgePeek(item.checked)
+    },
+    {
+      label: 'Estado manual',
+      submenu: [
+        {
+          label: 'Descansando',
+          type: 'radio',
+          checked: stateNow === 'idle',
+          click: () => {
+            manualHoldUntil = Date.now() + 90_000;
+            broadcastState(writeStateFile('idle'), 'tray');
+          }
+        },
+        {
+          label: 'Trabalhando',
+          type: 'radio',
+          checked: stateNow === 'working',
+          click: () => {
+            manualHoldUntil = Date.now() + 90_000;
+            broadcastState(writeStateFile('working'), 'tray');
+          }
+        },
+        {
+          label: 'Criando',
+          type: 'radio',
+          checked: stateNow === 'making',
+          click: () => {
+            manualHoldUntil = Date.now() + 90_000;
+            broadcastState(writeStateFile('making'), 'tray');
+          }
+        },
+        {
+          label: 'Comemorando',
+          type: 'radio',
+          checked: stateNow === 'celebrate',
+          click: () => {
+            manualHoldUntil = Date.now() + 30_000;
+            broadcastState(writeStateFile('celebrate'), 'tray');
+          }
+        }
+      ]
+    },
+    {
+      label: 'Sempre no topo',
+      type: 'checkbox',
+      checked: prefs.alwaysOnTop,
+      click: (item) => toggleAlwaysOnTop(item.checked)
+    },
+    {
+      label: 'Iniciar com o Windows',
+      type: 'checkbox',
+      checked: Boolean(app.getLoginItemSettings(app.isPackaged ? {} : { path: process.execPath, args: [__dirname] }).openAtLogin),
+      click: (item) => {
+        try {
+          const opts = app.isPackaged
+            ? { openAtLogin: item.checked }
+            : { openAtLogin: item.checked, path: process.execPath, args: [__dirname] };
+          app.setLoginItemSettings(opts);
+        } catch {}
+        rebuildTrayMenu(currentState);
+      }
+    },
+    {
+      label: 'Voltar para o canto inferior direito',
+      click: () => resetPosition()
+    },
+    { type: 'separator' },
+    {
+      label: 'Sair',
+      click: () => {
+        app.isQuiting = true;
+        app.quit();
+      }
+    }
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  let icon = nativeImage.createFromPath(LOGO_PATH);
+  if (!icon.isEmpty()) {
+    icon = icon.resize({ width: 16, height: 16 });
+  }
+  tray = new Tray(icon);
+  tray.setToolTip('Muse Avatar Flutuante');
+  tray.on('click', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else if (mainWindow.isVisible()) {
+      mainWindow.hide();
+    } else {
+      mainWindow.showInactive();
+    }
+    rebuildTrayMenu(currentState);
+  });
+  rebuildTrayMenu(currentState);
+}
+
+// Drop Zone handler: salva no Muse Inbox + copia caminho para colar no Antigravity
+function handleDroppedFiles(filePaths) {
+  if (!Array.isArray(filePaths) || filePaths.length === 0) return { ok: false };
+  const inboxDir = getInboxDir();
+  fs.mkdirSync(inboxDir, { recursive: true });
+  const saved = [];
+  for (const src of filePaths) {
+    try {
+      if (!src || !fs.existsSync(src)) continue;
+      const base = path.basename(src);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const dest = path.join(inboxDir, `${stamp}_${base}`);
+      fs.copyFileSync(src, dest);
+      saved.push(dest);
+      if (storage) storage.addDoc(dest, 'Inbox');
+    } catch {}
+  }
+  if (saved.length > 0) {
+    clipboard.writeText(saved.join('\n'));
+    notifyDrawer('drawer:docs-updated', storage ? storage.getDocs() : []);
+    return { ok: true, count: saved.length, names: saved.map((p) => path.basename(p)) };
+  }
+  return { ok: false };
+}
+
+function handleDroppedText(text) {
+  const clean = typeof text === 'string' ? text.trim() : '';
+  if (!clean) return { ok: false };
+  const inboxDir = getInboxDir();
+  fs.mkdirSync(inboxDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const dest = path.join(inboxDir, `nota_${stamp}.txt`);
+  fs.writeFileSync(dest, clean, 'utf8');
+  clipboard.writeText(dest);
+  return { ok: true, path: dest };
+}
+
+function resolveSceneAsset(name) {
+  for (const ext of ['.webm', '.mp4']) {
+    const vidPath = path.join(LOCAL_ASSETS_DIR, `${name}${ext}`);
+    if (fs.existsSync(vidPath)) {
+      return { type: 'video', url: pathToFileURL(vidPath).href };
+    }
+  }
+  const imgPath = path.join(LOCAL_ASSETS_DIR, `${name}.jpg`);
+  return { type: 'image', url: pathToFileURL(imgPath).href };
+}
+
+ipcMain.handle('muse:get-initial', () => {
+  const stored = readStateFile();
+  currentState = stored.state;
+  currentMessage = stored.message;
+  return {
+    ...stored,
+    media: {
+      idle: pathToFileURL(path.join(MEDIA_DIR, 'idle.webm')).href,
+      working: pathToFileURL(path.join(MEDIA_DIR, 'working.webm')).href,
+      making: pathToFileURL(path.join(MEDIA_DIR, 'making.webm')).href,
+      celebrate: pathToFileURL(path.join(MEDIA_DIR, 'celebrate.webm')).href
+    },
+    scenes: {
+      music: resolveSceneAsset('music'),
+      sleepy: resolveSceneAsset('sleepy'),
+      water: resolveSceneAsset('water'),
+      dragged: resolveSceneAsset('dragged'),
+      inbox: resolveSceneAsset('inbox')
+    },
+    prefs: {
+      alwaysOnTop: prefs.alwaysOnTop,
+      autoLife: prefs.autoLife
+    },
+    context: {
+      dayPhase: getDayPhase(),
+      music: isMusicPlaying,
+      track: currentTrackTitle,
+      peeking: peekState.peeking,
+      peekSide: peekState.side
+    },
+    badge: computeBadge(),
+    pomodoro
+  };
+});
+
+ipcMain.handle('muse:set-state', (_, { state, message }) => {
+  manualHoldUntil = Date.now() + 90_000;
+  const updated = writeStateFile(state, message);
+  currentState = updated.state;
+  currentMessage = updated.message;
+  rebuildTrayMenu(updated.state);
+  return updated;
+});
+
+ipcMain.handle('muse:toggle-pin', () => {
+  toggleAlwaysOnTop();
+  return prefs.alwaysOnTop;
+});
+
+ipcMain.handle('muse:toggle-pomodoro', () => togglePomodoro());
+
+ipcMain.handle('muse:drop-files', (_, paths) => handleDroppedFiles(paths));
+ipcMain.handle('muse:drop-text', (_, text) => handleDroppedText(text));
+
+ipcMain.handle('muse:hide', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+    rebuildTrayMenu(currentState);
+  }
+});
+
+ipcMain.on('muse:drag-start', () => startDragging());
+ipcMain.on('muse:drag-end', () => stopDragging());
+ipcMain.on('muse:hover-enter', () => {
+  if (peekState.peeking) unpeekFromEdge();
+});
+ipcMain.on('muse:set-ignore-mouse', (_, ignore) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (ignore && !dragState.active) {
+      mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+      mainWindow.setIgnoreMouseEvents(false);
+    }
+  }
+});
+
+// ==================== GAVETA DO ASSISTENTE (Ctrl+C, Documentos, Cofre) ====================
+
+const DRAWER_W = 408;
+const DRAWER_H = 524;
+
+function computeBadge() {
+  if (!storage) return { count: 0, pendingDrafts: 0, activeReminders: 0, targetTab: 'mail' };
+  const pendingDrafts = storage.getEmailDrafts().filter((d) => d.status === 'draft').length;
+  const activeReminders = storage.getReminders().filter((r) => !r.fired).length;
+  const count = pendingDrafts + activeReminders;
+  const targetTab = pendingDrafts > 0 ? 'mail' : 'tasks';
+  return { count, pendingDrafts, activeReminders, targetTab };
+}
+
+function broadcastBadge() {
+  sendToRenderer('muse:badge', computeBadge());
+}
+
+function startReminderLoop() {
+  reminderTimer = setInterval(() => {
+    if (!storage) return;
+    // Fast-path: pula se não há nenhum lembrete pendente
+    const list = storage.getReminders();
+    if (!list.some((r) => !r.fired)) return;
+    const dueList = storage.popDueReminders(Date.now());
+    if (dueList.length === 0) return;
+
+    notifyDrawer('drawer:reminders-updated', storage.getReminders());
+    broadcastBadge();
+
+    for (const r of dueList) {
+      if (cloudSync && cloudSync.getStatus().connected) {
+        cloudSync.upsertReminder(r);
+      }
+      if (peekState.peeking) unpeekFromEdge();
+      sendToRenderer('muse:fx', { type: 'reminder', text: `⏰ ${r.title}` });
+      manualHoldUntil = Date.now() + 8000;
+      broadcastState({ state: 'celebrate', message: `⏰ Lembrete: ${r.title}` }, 'auto');
+      try {
+        if (Notification.isSupported()) {
+          const n = new Notification({
+            title: '⏰ Lembrete do Muse',
+            body: r.title,
+            silent: false
+          });
+          n.on('click', () => toggleDrawer('tasks'));
+          n.show();
+        }
+      } catch {}
+    }
+  }, 15_000);
+}
+
+function notifyDrawer(channel, payload) {
+  if (drawerWindow && !drawerWindow.isDestroyed()) {
+    drawerWindow.webContents.send(channel, payload);
+  }
+}
+
+function positionDrawerNearOrb() {
+  if (!drawerWindow || drawerWindow.isDestroyed()) return;
+  let orbX = 0;
+  let orbY = 0;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    [orbX, orbY] = mainWindow.getPosition();
+  } else {
+    const def = getDefaultPosition();
+    orbX = def.x;
+    orbY = def.y;
+  }
+  const display = screen.getDisplayNearestPoint({ x: orbX + FIXED_WIN / 2, y: orbY + FIXED_WIN / 2 });
+  const b = display.workArea;
+  const orbCenterX = orbX + FIXED_WIN / 2;
+  const placeLeft = orbCenterX > b.x + b.width / 2;
+
+  let x = placeLeft ? Math.round(orbX - DRAWER_W + 14) : Math.round(orbX + FIXED_WIN - 14);
+  let y = Math.round(orbY + FIXED_WIN / 2 - DRAWER_H / 2);
+
+  x = Math.max(b.x + 12, Math.min(x, b.x + b.width - DRAWER_W - 12));
+  y = Math.max(b.y + 12, Math.min(y, b.y + b.height - DRAWER_H - 12));
+
+  drawerWindow.setBounds({ x, y, width: DRAWER_W, height: DRAWER_H }, false);
+}
+
+function createDrawerWindow() {
+  if (drawerWindow && !drawerWindow.isDestroyed()) return drawerWindow;
+  drawerWindow = new BrowserWindow({
+    title: 'Muse Assistente',
+    icon: LOGO_PATH,
+    width: DRAWER_W,
+    height: DRAWER_H,
+    minWidth: DRAWER_W,
+    maxWidth: DRAWER_W,
+    minHeight: DRAWER_H,
+    maxHeight: DRAWER_H,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    autoHideMenuBar: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'drawer-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: true
+    }
+  });
+
+  drawerWindow.setMenu(null);
+  drawerWindow.setAlwaysOnTop(true, 'screen-saver');
+  drawerWindow.loadFile(path.join(__dirname, 'drawer.html'));
+
+  drawerWindow.on('blur', () => {
+    if (!dialogOpen && drawerWindow && !drawerWindow.isDestroyed() && drawerWindow.isVisible()) {
+      hideDrawerAndScheduleUnload();
+    }
+  });
+
+  drawerWindow.on('closed', () => {
+    if (drawerIdleTimer) {
+      clearTimeout(drawerIdleTimer);
+      drawerIdleTimer = null;
+    }
+    drawerWindow = null;
+  });
+
+  return drawerWindow;
+}
+
+function hideDrawerAndScheduleUnload() {
+  if (drawerWindow && !drawerWindow.isDestroyed()) {
+    drawerWindow.hide();
+  }
+  if (drawerIdleTimer) clearTimeout(drawerIdleTimer);
+  // Libera o processo renderer da gaveta após 5 min fechada para economizar RAM
+  drawerIdleTimer = setTimeout(() => {
+    if (drawerWindow && !drawerWindow.isDestroyed() && !drawerWindow.isVisible()) {
+      drawerWindow.destroy();
+      drawerWindow = null;
+    }
+  }, 5 * 60 * 1000);
+}
+
+function toggleDrawer(initialTab) {
+  if (drawerIdleTimer) {
+    clearTimeout(drawerIdleTimer);
+    drawerIdleTimer = null;
+  }
+  const win = createDrawerWindow();
+  if (win.isVisible()) {
+    if (initialTab) {
+      notifyDrawer('drawer:switch-tab', initialTab);
+      win.focus();
+    } else {
+      hideDrawerAndScheduleUnload();
+    }
+    return false;
+  }
+  if (peekState.peeking) unpeekFromEdge();
+  positionDrawerNearOrb();
+  const showNow = () => {
+    if (!win || win.isDestroyed()) return;
+    positionDrawerNearOrb();
+    win.show();
+    win.focus();
+    if (initialTab) notifyDrawer('drawer:switch-tab', initialTab);
+    notifyDrawer('drawer:refresh', {
+      clipboard: storage ? storage.getClipboard() : [],
+      docs: storage ? storage.getDocs() : [],
+      tasks: storage ? storage.getTasks() : [],
+      reminders: storage ? storage.getReminders() : [],
+      contacts: storage ? storage.getContacts() : [],
+      emailDrafts: storage ? storage.getEmailDrafts() : [],
+      vaultStatus: storage ? storage.getVaultStatus() : { configured: false, unlocked: false },
+      cloudStatus: cloudSync ? cloudSync.getStatus() : { connected: false },
+      profile: storage ? storage.getProfile() : { name: '' }
+    });
+  };
+  if (win.webContents.isLoading()) {
+    win.once('ready-to-show', showNow);
+  } else {
+    showNow();
+  }
+  return true;
+}
+
+function startClipboardMonitor() {
+  try {
+    lastClipboardText = clipboard.readText() || '';
+  } catch {
+    lastClipboardText = '';
+  }
+
+  clipTimer = setInterval(() => {
+    if (!storage) return;
+    // Pula checagem de clipboard se o PC estiver ocioso há mais de 5s
+    if (powerMonitor.getSystemIdleTime() > 5) return;
+    let text = '';
+    try {
+      text = clipboard.readText() || '';
+    } catch {
+      return;
+    }
+    if (!text || text === lastClipboardText) return;
+    lastClipboardText = text;
+
+    // Nunca grava no histórico uma senha copiada do Cofre
+    if (ignoredSecretText && text === ignoredSecretText) return;
+
+    if (storage.addClipboardText(text)) {
+      notifyDrawer('drawer:clipboard-updated', storage.getClipboard());
+    }
+  }, 1000);
+}
+
+// IPCs da Gaveta do Assistente
+ipcMain.handle('muse:toggle-drawer', (_, tab) => toggleDrawer(tab));
+ipcMain.handle('drawer:close', () => {
+  hideDrawerAndScheduleUnload();
+});
+
+ipcMain.handle('drawer:get-all', () => ({
+  clipboard: storage ? storage.getClipboard() : [],
+  docs: storage ? storage.getDocs() : [],
+  tasks: storage ? storage.getTasks() : [],
+  reminders: storage ? storage.getReminders() : [],
+  contacts: storage ? storage.getContacts() : [],
+  emailDrafts: storage ? storage.getEmailDrafts() : [],
+  vaultStatus: storage ? storage.getVaultStatus() : { configured: false, unlocked: false },
+  vaultEntries: storage ? storage.getVaultEntriesMasked() : [],
+  aiHasKey: storage ? storage.hasGeminiKey() : false,
+  cloudStatus: cloudSync ? cloudSync.getStatus() : { connected: false },
+  profile: storage ? storage.getProfile() : { name: '' }
+}));
+
+ipcMain.handle('drawer:set-profile', (_, profile) => (storage ? storage.setProfile(profile || {}) : { name: '' }));
+
+// Lembretes IPCs
+ipcMain.handle('drawer:add-reminder', (_, payload) => {
+  if (!storage) return [];
+  const { reminders, reminder } = storage.addReminder(payload || {});
+  if (cloudSync && reminder) cloudSync.upsertReminder(reminder);
+  broadcastBadge();
+  return reminders;
+});
+ipcMain.handle('drawer:del-reminder', (_, id) => {
+  if (!storage) return [];
+  const reminders = storage.deleteReminder(id);
+  if (cloudSync) cloudSync.deleteReminder(id);
+  broadcastBadge();
+  return reminders;
+});
+ipcMain.handle('drawer:clear-fired-reminders', () => {
+  if (!storage) return [];
+  const reminders = storage.clearFiredReminders();
+  if (cloudSync) cloudSync.clearFiredReminders();
+  broadcastBadge();
+  return reminders;
+});
+
+// Sync Nuvem (Supabase + WhatsApp Muse + E2EE QR Code) IPCs
+ipcMain.handle('drawer:cloud-signup', async (_, { url, publishableKey, email, password } = {}) => {
+  if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  const res = await cloudSync.signUp({ url, publishableKey, email, password });
+  if (res.ok && !res.needsConfirmation && storage) {
+    for (const t of storage.getTasks()) await cloudSync.upsertTask(t);
+    for (const c of storage.getContacts()) await cloudSync.upsertContact(c);
+    for (const d of storage.getEmailDrafts()) await cloudSync.upsertEmailDraft(d);
+    for (const r of storage.getReminders()) await cloudSync.upsertReminder(r);
+    await cloudSync.pullAll();
+  }
+  return {
+    ...res,
+    tasks: storage ? storage.getTasks() : [],
+    reminders: storage ? storage.getReminders() : [],
+    contacts: storage ? storage.getContacts() : [],
+    emailDrafts: storage ? storage.getEmailDrafts() : []
+  };
+});
+ipcMain.handle('drawer:cloud-signin', async (_, { url, publishableKey, email, password } = {}) => {
+  if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  const res = await cloudSync.signIn({ url, publishableKey, email, password });
+  if (res.ok && storage) {
+    for (const t of storage.getTasks()) await cloudSync.upsertTask(t);
+    for (const c of storage.getContacts()) await cloudSync.upsertContact(c);
+    for (const d of storage.getEmailDrafts()) await cloudSync.upsertEmailDraft(d);
+    for (const r of storage.getReminders()) await cloudSync.upsertReminder(r);
+    await cloudSync.pullAll();
+  }
+  return {
+    ...res,
+    tasks: storage ? storage.getTasks() : [],
+    reminders: storage ? storage.getReminders() : [],
+    contacts: storage ? storage.getContacts() : [],
+    emailDrafts: storage ? storage.getEmailDrafts() : []
+  };
+});
+ipcMain.handle('drawer:cloud-pairing', async (_, forceRotate) => {
+  if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  return cloudSync.getWhatsAppPairing(Boolean(forceRotate));
+});
+ipcMain.handle('drawer:cloud-set-paired', (_, paired) => {
+  if (!cloudSync) return { connected: false };
+  return cloudSync.setWhatsAppPaired(Boolean(paired));
+});
+ipcMain.handle('drawer:cloud-signout', async () => (cloudSync ? cloudSync.signOut() : { connected: false }));
+ipcMain.handle('drawer:cloud-sync-now', async () => {
+  if (!cloudSync) return { ok: false };
+  await cloudSync.pullAll();
+  return {
+    ok: true,
+    tasks: storage ? storage.getTasks() : [],
+    reminders: storage ? storage.getReminders() : [],
+    contacts: storage ? storage.getContacts() : [],
+    emailDrafts: storage ? storage.getEmailDrafts() : []
+  };
+});
+
+// Contatos & E-mail (Novo Outlook 365 / olk.exe + Outlook Web) IPCs
+function buildMailtoUrl(draft) {
+  const to = encodeURIComponent(String(draft.toEmail || '').trim());
+  const subject = encodeURIComponent(String(draft.subject || '').trim());
+  const body = encodeURIComponent(String(draft.body || '').replace(/\r?\n/g, '\r\n'));
+  return `mailto:${to}?subject=${subject}&body=${body}`;
+}
+
+function buildOutlookWebUrl(draft) {
+  const to = encodeURIComponent(String(draft.toEmail || '').trim());
+  const subject = encodeURIComponent(String(draft.subject || '').trim());
+  const body = encodeURIComponent(String(draft.body || '').trim());
+  return `https://outlook.office.com/mail/deeplink/compose?to=${to}&subject=${subject}&body=${body}`;
+}
+
+ipcMain.handle('drawer:add-contact', (_, payload) => {
+  if (!storage) return [];
+  const { contacts, contact } = storage.addContact(payload || {});
+  if (cloudSync && contact) cloudSync.upsertContact(contact);
+  return contacts;
+});
+ipcMain.handle('drawer:del-contact', (_, id) => {
+  if (!storage) return [];
+  const contacts = storage.deleteContact(id);
+  if (cloudSync) cloudSync.deleteContact(id);
+  return contacts;
+});
+ipcMain.handle('drawer:add-draft', (_, payload) => {
+  if (!storage) return [];
+  const { drafts, draft } = storage.addEmailDraft(payload || {});
+  if (cloudSync && draft) cloudSync.upsertEmailDraft(draft);
+  broadcastBadge();
+  return drafts;
+});
+ipcMain.handle('drawer:update-draft', (_, { id, patch }) => {
+  if (!storage) return [];
+  const { drafts, draft } = storage.updateEmailDraft(id, patch || {});
+  if (cloudSync && draft) cloudSync.upsertEmailDraft(draft);
+  broadcastBadge();
+  return drafts;
+});
+ipcMain.handle('drawer:del-draft', (_, id) => {
+  if (!storage) return [];
+  const drafts = storage.deleteEmailDraft(id);
+  if (cloudSync) cloudSync.deleteEmailDraft(id);
+  broadcastBadge();
+  return drafts;
+});
+ipcMain.handle('drawer:send-outlook', async (_, { id }) => {
+  if (!storage) return { ok: false, error: 'Storage indisponível.' };
+  const draft = storage.getEmailDrafts().find((d) => d.id === id);
+  if (!draft) return { ok: false, error: 'Rascunho não encontrado.' };
+  try {
+    await shell.openExternal(buildMailtoUrl(draft));
+    const { drafts, draft: updated } = storage.updateEmailDraft(id, { status: 'sent' });
+    if (cloudSync && updated) cloudSync.upsertEmailDraft(updated);
+    broadcastBadge();
+    manualHoldUntil = Date.now() + 4000;
+    broadcastState({ state: 'celebrate', message: 'Rascunho aberto no Outlook 365!' }, 'auto');
+    return { ok: true, drafts };
+  } catch (err) {
+    return { ok: false, error: err.message || 'Não foi possível abrir o Outlook 365.' };
+  }
+});
+ipcMain.handle('drawer:open-outlook-web', (_, id) => {
+  if (!storage) return { ok: false };
+  const draft = storage.getEmailDrafts().find((d) => d.id === id);
+  if (!draft) return { ok: false, error: 'Rascunho não encontrado.' };
+  shell.openExternal(buildOutlookWebUrl(draft));
+  return { ok: true };
+});
+
+// Tarefas (To-Do) IPCs
+ipcMain.handle('drawer:add-task', (_, payload) => {
+  if (!storage) return [];
+  const list = storage.addTask(payload || {});
+  const added = list.find((t) => !t.done && t.title.toLowerCase() === String((payload && payload.title) || '').trim().toLowerCase());
+  if (cloudSync && added) cloudSync.upsertTask(added);
+  return list;
+});
+ipcMain.handle('drawer:toggle-task', (_, id) => {
+  if (!storage) return { tasks: [], completedNow: false };
+  const res = storage.toggleTask(id);
+  const updated = res.tasks.find((t) => t.id === id);
+  if (cloudSync && updated) cloudSync.upsertTask(updated);
+  if (res.completedNow) {
+    manualHoldUntil = Date.now() + 5000;
+    broadcastState({ state: 'celebrate', message: 'Boa! Mais uma tarefa concluída!' }, 'auto');
+  }
+  return res;
+});
+ipcMain.handle('drawer:del-task', (_, id) => {
+  if (!storage) return [];
+  const list = storage.deleteTask(id);
+  if (cloudSync) cloudSync.deleteTask(id);
+  return list;
+});
+ipcMain.handle('drawer:clear-done-tasks', () => {
+  if (!storage) return [];
+  const list = storage.clearDoneTasks();
+  if (cloudSync) cloudSync.clearDoneTasks();
+  return list;
+});
+
+// Clipboard IPCs
+ipcMain.handle('drawer:copy-clip', (_, text) => {
+  if (typeof text !== 'string') return false;
+  lastClipboardText = text;
+  clipboard.writeText(text);
+  sendToRenderer('muse:fx', { type: 'info', text: 'Copiado para o Ctrl+V!' });
+  return true;
+});
+ipcMain.handle('drawer:pin-clip', (_, id) => storage ? storage.togglePinClipboard(id) : []);
+ipcMain.handle('drawer:del-clip', (_, id) => storage ? storage.deleteClipboard(id) : []);
+ipcMain.handle('drawer:clear-clip', () => storage ? storage.clearUnpinnedClipboard() : []);
+
+// Documentos IPCs
+ipcMain.handle('drawer:pick-files', async () => {
+  if (!drawerWindow || drawerWindow.isDestroyed()) return storage ? storage.getDocs() : [];
+  dialogOpen = true;
+  try {
+    const res = await dialog.showOpenDialog(drawerWindow, {
+      title: 'Adicionar arquivos rápidos ao Muse',
+      properties: ['openFile', 'multiSelections']
+    });
+    if (!res.canceled && res.filePaths.length > 0 && storage) {
+      for (const fp of res.filePaths) storage.addDoc(fp);
+    }
+  } finally {
+    dialogOpen = false;
+    if (drawerWindow && !drawerWindow.isDestroyed()) {
+      drawerWindow.show();
+      drawerWindow.focus();
+    }
+  }
+  return storage ? storage.getDocs() : [];
+});
+
+ipcMain.handle('drawer:pick-folder', async () => {
+  if (!drawerWindow || drawerWindow.isDestroyed()) return storage ? storage.getDocs() : [];
+  dialogOpen = true;
+  try {
+    const res = await dialog.showOpenDialog(drawerWindow, {
+      title: 'Adicionar pasta rápida ao Muse',
+      properties: ['openDirectory']
+    });
+    if (!res.canceled && res.filePaths.length > 0 && storage) {
+      for (const fp of res.filePaths) storage.addDoc(fp, 'Pasta');
+    }
+  } finally {
+    dialogOpen = false;
+    if (drawerWindow && !drawerWindow.isDestroyed()) {
+      drawerWindow.show();
+      drawerWindow.focus();
+    }
+  }
+  return storage ? storage.getDocs() : [];
+});
+
+ipcMain.handle('drawer:add-doc-paths', (_, filePaths) => {
+  if (Array.isArray(filePaths) && storage) {
+    for (const fp of filePaths) storage.addDoc(fp);
+  }
+  return storage ? storage.getDocs() : [];
+});
+
+ipcMain.handle('drawer:open-doc', async (_, filePath) => {
+  if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'Arquivo ou pasta não encontrado.' };
+  const err = await shell.openPath(filePath);
+  return err ? { ok: false, error: err } : { ok: true };
+});
+
+ipcMain.handle('drawer:reveal-doc', (_, filePath) => {
+  if (filePath && fs.existsSync(filePath)) {
+    shell.showItemInFolder(filePath);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle('drawer:copy-doc-path', (_, filePath) => {
+  if (!filePath) return false;
+  lastClipboardText = filePath;
+  clipboard.writeText(filePath);
+  return true;
+});
+
+ipcMain.handle('drawer:pin-doc', (_, id) => storage ? storage.togglePinDoc(id) : []);
+ipcMain.handle('drawer:del-doc', (_, id) => storage ? storage.deleteDoc(id) : []);
+
+// Cofre de Senhas IPCs
+ipcMain.handle('drawer:vault-setup', (_, pin) => storage ? storage.setupVaultPin(pin) : { ok: false });
+ipcMain.handle('drawer:vault-unlock', (_, pin) => storage ? storage.unlockVault(pin) : { ok: false });
+ipcMain.handle('drawer:vault-lock', () => storage ? storage.lockVault() : { configured: false, unlocked: false });
+ipcMain.handle('drawer:vault-save', (_, entry) => storage ? storage.saveVaultEntry(entry) : { ok: false });
+ipcMain.handle('drawer:vault-delete', (_, id) => storage ? storage.deleteVaultEntry(id) : { ok: false });
+
+ipcMain.handle('drawer:vault-copy-user', (_, username) => {
+  if (!username) return false;
+  lastClipboardText = username;
+  clipboard.writeText(username);
+  return true;
+});
+
+ipcMain.handle('drawer:vault-reveal-secret', (_, id) => {
+  if (!storage) return null;
+  return storage.getVaultSecret(id);
+});
+
+ipcMain.handle('drawer:vault-copy-secret', (_, id) => {
+  if (!storage) return { ok: false };
+  const secret = storage.getVaultSecret(id);
+  if (!secret) return { ok: false };
+  ignoredSecretText = secret;
+  lastClipboardText = secret;
+  clipboard.writeText(secret);
+
+  if (secretClearTimer) clearTimeout(secretClearTimer);
+  secretClearTimer = setTimeout(() => {
+    try {
+      if (clipboard.readText() === ignoredSecretText) {
+        clipboard.writeText('');
+        lastClipboardText = '';
+      }
+    } catch {}
+    ignoredSecretText = '';
+  }, 20_000);
+
+  return { ok: true, clearInSec: 20 };
+});
+
+// ==================== ASSISTENTE IA (GEMINI FLASH - TEXTO + ÁUDIO) ====================
+
+const GEMINI_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-4-neon'
+];
+
+let lastHealthyModel = 'gemini-3.6-flash';
+
+function buildBaseSystemPrompt(userName) {
+  const who = userName || 'usuário';
+  const signNote = userName
+    ? `assinada por "${userName}"`
+    : 'com espaço para assinatura do remetente';
+  return (
+    `Você é o Muse, um assistente pessoal rápido, direto e amigável no desktop de ${who}. ` +
+    'Responda sempre em português do Brasil de forma clara, prática e concisa (use tópicos curtos quando ajudar). ' +
+    'Se receber um áudio do usuário, entenda o pedido diretamente e responda de forma útil sem dizer "recebi seu áudio".\n\n' +
+    'GERENCIAMENTO AUTOMÁTICO DE TAREFAS (TO-DO LIST):\n' +
+    `Você controla a lista de tarefas de ${who}. Sempre que pedir para adicionar, criar, organizar, priorizar, concluir, desmarcar, remover ou limpar tarefas (ou mencionar tarefas que precisa fazer no dia), responda normalmente em português E inclua no FINAL da sua resposta um bloco JSON exato neste formato:\n` +
+    '<<<TASKS_JSON>>>\n' +
+    '[{"op":"add","title":"Nome curto da tarefa","priority":"high|medium|low","due":"opcional (ex: hoje, 15h, amanhã)"}]\n' +
+    '<<<END_TASKS_JSON>>>\n' +
+    'Operações permitidas: "add" (title, priority, due), "complete" (match: trecho do título), "uncomplete" (match), "delete" (match), "set_priority" (match, priority, due), "clear_done".\n' +
+    'Se o pedido NÃO envolver alterar tarefas, NÃO inclua o bloco <<<TASKS_JSON>>>.\n\n' +
+    'REDAÇÃO AUTOMÁTICA DE E-MAILS CORPORATIVOS (OUTLOOK):\n' +
+    `Sempre que ${who} pedir (por texto ou áudio) para escrever, redigir ou mandar um e-mail para alguém, redija um e-mail formal, educado, claro e bem estruturado em português (com saudação, corpo objetivo e despedida profissional ${signNote}) E inclua no FINAL da resposta um bloco JSON exato neste formato:\n` +
+    '<<<EMAIL_DRAFT_JSON>>>\n' +
+    '{"to_email":"email@empresa.com (use a agenda de contatos se souber, ou vazio se não souber)","to_name":"Nome da pessoa","subject":"Assunto profissional claro","body":"Texto completo do e-mail com quebras de linha \\n"}\n' +
+    '<<<END_EMAIL_DRAFT_JSON>>>\n' +
+    'Avise que o rascunho foi preparado na aba E-mail para revisão e envio em 1 clique pelo Outlook. Se o pedido NÃO for sobre e-mail, NÃO inclua <<<EMAIL_DRAFT_JSON>>>.\n\n' +
+    'LEMBRETES COM HORÁRIO (ALARME):\n' +
+    `Sempre que ${who} pedir para ser lembrado de algo em X minutos ou em um horário (ex: "me lembra às 16h30 de ligar pro financeiro", "daqui a 20 min conferir a planilha"), confirme naturalmente E inclua no FINAL um bloco JSON exato:\n` +
+    '<<<REMINDER_JSON>>>\n' +
+    '[{"op":"add","title":"Texto curto do lembrete","in_minutes":20,"at_time":"16:30"}]\n' +
+    '<<<END_REMINDER_JSON>>>\n' +
+    'Use "in_minutes" para tempo relativo (ex: 20) OU "at_time" no formato 24h "HH:MM" para horário fixo. Se o pedido NÃO envolver lembrete com horário, NÃO inclua <<<REMINDER_JSON>>>.'
+  );
+}
+
+function buildSystemInstructionWithTasks() {
+  const userName = (storage && storage.getProfile().name) || '';
+  const nowStr = new Date().toLocaleString('pt-BR', { hour12: false });
+  const tasks = storage ? storage.getTasks() : [];
+  const contacts = storage ? storage.getContacts() : [];
+  const reminders = storage ? storage.getReminders().filter((r) => !r.fired) : [];
+  const pendingDrafts = storage ? storage.getEmailDrafts().filter((d) => d.status === 'draft') : [];
+
+  const taskBlock =
+    tasks.length === 0
+      ? 'Lista atual de tarefas: (vazia).'
+      : 'Lista atual de tarefas:\n' +
+        tasks
+          .slice(0, 30)
+          .map((t) => {
+            const status = t.done ? '[FEITA]' : '[PENDENTE]';
+            const prio = t.priority === 'high' ? 'ALTA' : t.priority === 'low' ? 'BAIXA' : 'MÉDIA';
+            const due = t.due ? ` (${t.due})` : '';
+            return `- ${status} [${prio}] ${t.title}${due}`;
+          })
+          .join('\n');
+
+  const reminderBlock =
+    reminders.length === 0
+      ? 'Lembretes ativos: (nenhum).'
+      : 'Lembretes ativos:\n' +
+        reminders
+          .slice(0, 15)
+          .map((r) => `- ${new Date(r.remindAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}: ${r.title}`)
+          .join('\n');
+
+  const draftBlock =
+    pendingDrafts.length === 0
+      ? 'Rascunhos de e-mail aguardando envio: (nenhum).'
+      : 'Rascunhos de e-mail aguardando envio:\n' +
+        pendingDrafts
+          .slice(0, 10)
+          .map((d) => `- Para ${d.toEmail || d.toName || '(sem destinatário)'}: ${d.subject}`)
+          .join('\n');
+
+  const contactBlock =
+    contacts.length === 0
+      ? 'Agenda de contatos de e-mail: (vazia).'
+      : 'Agenda de contatos de e-mail:\n' +
+        contacts
+          .slice(0, 40)
+          .map((c) => `- ${c.name}: ${c.email}${c.roleNote ? ` (${c.roleNote})` : ''}`)
+          .join('\n');
+
+  return `${buildBaseSystemPrompt(userName)}\n\nData/hora atual: ${nowStr}\n\n${taskBlock}\n\n${reminderBlock}\n\n${draftBlock}\n\n${contactBlock}`;
+}
+
+function extractAndApplyAiBlocks(rawReply) {
+  let cleanText = rawReply;
+  let changedCount = 0;
+  let completedAny = false;
+  let draftCreated = null;
+  let reminderAdded = 0;
+
+  const taskRegex = /<<<TASKS_JSON>>>([\s\S]*?)<<<END_TASKS_JSON>>>/i;
+  const taskMatch = cleanText.match(taskRegex);
+  if (taskMatch) {
+    cleanText = cleanText.replace(taskRegex, '').trim();
+    try {
+      const jsonStr = taskMatch[1].trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const actions = JSON.parse(jsonStr);
+      if (storage && Array.isArray(actions)) {
+        const res = storage.applyTaskActions(actions);
+        changedCount = res.changedCount;
+        completedAny = res.completedAny;
+        if (changedCount > 0) {
+          notifyDrawer('drawer:tasks-updated', res.tasks);
+          if (cloudSync && cloudSync.getStatus().connected) {
+            for (const t of res.tasks) cloudSync.upsertTask(t);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const emailRegex = /<<<EMAIL_DRAFT_JSON>>>([\s\S]*?)<<<END_EMAIL_DRAFT_JSON>>>/i;
+  const emailMatch = cleanText.match(emailRegex);
+  if (emailMatch) {
+    cleanText = cleanText.replace(emailRegex, '').trim();
+    try {
+      const jsonStr = emailMatch[1].trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const data = JSON.parse(jsonStr);
+      if (storage && data && data.subject && data.body) {
+        const { drafts, draft } = storage.addEmailDraft({
+          toEmail: data.to_email || '',
+          toName: data.to_name || '',
+          subject: data.subject,
+          body: data.body,
+          source: 'electron'
+        });
+        if (draft) {
+          draftCreated = draft;
+          notifyDrawer('drawer:drafts-updated', drafts);
+          broadcastBadge();
+          if (cloudSync && cloudSync.getStatus().connected) {
+            cloudSync.upsertEmailDraft(draft);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const remRegex = /<<<REMINDER_JSON>>>([\s\S]*?)<<<END_REMINDER_JSON>>>/i;
+  const remMatch = cleanText.match(remRegex);
+  if (remMatch) {
+    cleanText = cleanText.replace(remRegex, '').trim();
+    try {
+      const jsonStr = remMatch[1].trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const items = JSON.parse(jsonStr);
+      if (storage && Array.isArray(items)) {
+        for (const item of items) {
+          if (item && item.title) {
+            const { reminder } = storage.addReminder({
+              title: item.title,
+              inMinutes: item.in_minutes,
+              atTime: item.at_time
+            });
+            if (reminder) {
+              reminderAdded++;
+              if (cloudSync && cloudSync.getStatus().connected) {
+                cloudSync.upsertReminder(reminder);
+              }
+            }
+          }
+        }
+        if (reminderAdded > 0) {
+          notifyDrawer('drawer:reminders-updated', storage.getReminders());
+          broadcastBadge();
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    cleanText: cleanText || (draftCreated ? 'Pronto! Montei o rascunho formal do e-mail na aba Mail.' : 'Pronto, atualizado!'),
+    changedCount,
+    completedAny,
+    draftCreated,
+    reminderAdded
+  };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildModelQueue(preferred) {
+  const ordered = [];
+  if (preferred && preferred !== 'auto') ordered.push(preferred);
+  if (lastHealthyModel && !ordered.includes(lastHealthyModel)) ordered.push(lastHealthyModel);
+  for (const m of GEMINI_MODELS) {
+    if (!ordered.includes(m)) ordered.push(m);
+  }
+  return ordered;
+}
+
+async function callGeminiFlash({ text, audioBase64, audioMime, history = [], useSearch = false, preferredModel = 'auto' }) {
+  const apiKey = storage ? storage.getGeminiKey() : '';
+  if (!apiKey) {
+    return { ok: false, error: 'Configure sua chave da Gemini API primeiro.' };
+  }
+
+  const contents = [];
+  if (Array.isArray(history)) {
+    for (const msg of history.slice(-8)) {
+      if (!msg || !msg.text) continue;
+      contents.push({
+        role: msg.role === 'model' ? 'model' : 'user',
+        parts: [{ text: String(msg.text).slice(0, 4000) }]
+      });
+    }
+  }
+
+  const userParts = [];
+  if (audioBase64) {
+    userParts.push({
+      inlineData: {
+        mimeType: audioMime || 'audio/webm',
+        data: audioBase64
+      }
+    });
+  }
+  const cleanText = String(text || '').trim();
+  if (cleanText) {
+    userParts.push({ text: cleanText });
+  } else if (audioBase64) {
+    userParts.push({ text: 'Ouça o áudio e responda diretamente ao pedido em português.' });
+  }
+  if (userParts.length === 0) {
+    return { ok: false, error: 'Digite uma pergunta ou grave um áudio.' };
+  }
+  contents.push({ role: 'user', parts: userParts });
+
+  const prevState = currentState;
+  const prevMsg = currentMessage;
+  broadcastState({ state: 'making', message: audioBase64 ? 'Ouvindo e pesquisando...' : 'Pesquisando...' }, 'auto');
+
+  const queue = buildModelQueue(preferredModel);
+  let lastError = 'Não foi possível conectar ao Gemini agora.';
+
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass > 0) await sleep(1200);
+      for (const model of queue) {
+        for (const withTools of (useSearch ? [true, false] : [false])) {
+          const body = {
+            systemInstruction: { parts: [{ text: buildSystemInstructionWithTasks() }] },
+            contents
+          };
+          if (withTools) {
+            body.tools = [{ google_search: {} }];
+          }
+
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 14_000);
+          try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+              signal: controller.signal
+            });
+            clearTimeout(timeout);
+
+            if (res.ok) {
+              const data = await res.json();
+              const cand = data.candidates && data.candidates[0];
+              const parts = (cand && cand.content && cand.content.parts) || [];
+              const rawReplyText = parts.map((p) => p.text || '').join('').trim();
+              if (!rawReplyText) {
+                lastError = 'Resposta vazia do modelo.';
+                continue;
+              }
+              lastHealthyModel = model;
+              const { cleanText: cleanTextReply, changedCount, completedAny, draftCreated, reminderAdded } = extractAndApplyAiBlocks(rawReplyText);
+              const chunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
+              const sources = chunks
+                .filter((c) => c.web && c.web.uri)
+                .slice(0, 4)
+                .map((c) => ({ title: c.web.title || c.web.uri, uri: c.web.uri }));
+
+              if (cloudSync && cloudSync.getStatus().connected) {
+                if (cleanText) cloudSync.logMessage('user', cleanText);
+                cloudSync.logMessage('assistant', cleanTextReply);
+              }
+              if (completedAny) {
+                manualHoldUntil = Date.now() + 5000;
+                broadcastState({ state: 'celebrate', message: 'Boa! Tarefa concluída!' }, 'auto');
+              } else {
+                broadcastState({ state: prevState, message: prevMsg }, 'sync');
+              }
+              return {
+                ok: true,
+                text: cleanTextReply,
+                model,
+                sources,
+                taskChanges: changedCount,
+                draftCreated: Boolean(draftCreated),
+                reminderAdded
+              };
+            }
+
+            const errJson = await res.json().catch(() => ({}));
+            const errMsg = (errJson.error && errJson.error.message) || `HTTP ${res.status}`;
+            lastError = errMsg;
+
+            if ((res.status === 400 || res.status === 429) && withTools) continue;
+            if (res.status === 401 || res.status === 403) {
+              broadcastState({ state: prevState, message: prevMsg }, 'sync');
+              return { ok: false, error: `Chave inválida ou sem permissão: ${errMsg}` };
+            }
+            break;
+          } catch (err) {
+            clearTimeout(timeout);
+            lastError = err.name === 'AbortError' ? 'Tempo esgotado neste modelo, tentando outro...' : err.message;
+            break;
+          }
+        }
+      }
+    }
+  } finally {
+    if (currentState === 'making' && (currentMessage.includes('Pesquisando') || currentMessage.includes('Ouvindo'))) {
+      broadcastState({ state: prevState, message: prevMsg }, 'sync');
+    }
+  }
+
+  return { ok: false, error: lastError };
+}
+
+ipcMain.handle('drawer:ai-status', () => ({ hasKey: storage ? storage.hasGeminiKey() : false }));
+ipcMain.handle('drawer:ai-set-key', (_, key) => storage ? storage.setGeminiKey(key) : { ok: false });
+ipcMain.handle('drawer:ai-ask', (_, payload) => callGeminiFlash(payload || {}));
+ipcMain.handle('drawer:open-external', (_, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    shell.openExternal(url);
+    return true;
+  }
+  return false;
+});
+
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) mainWindow.showInactive();
+    mainWindow.moveTop();
+  }
+});
+
+app.whenReady().then(() => {
+  loadPrefs();
+  storage = new MuseStorage(app.getPath('userData'));
+  cloudSync = new MuseSupabaseSync(app.getPath('userData'), {
+    onTasksSynced: (remoteTasks) => {
+      if (!storage) return;
+      const merged = storage.replaceTasksFromRemote(remoteTasks);
+      notifyDrawer('drawer:tasks-updated', merged);
+    },
+    onContactsSynced: (remoteContacts) => {
+      if (!storage) return;
+      const merged = storage.replaceContactsFromRemote(remoteContacts);
+      notifyDrawer('drawer:contacts-updated', merged);
+    },
+    onDraftsSynced: (remoteDrafts) => {
+      if (!storage) return;
+      const prevDraftCount = storage.getEmailDrafts().filter((d) => d.status === 'draft').length;
+      const merged = storage.replaceEmailDraftsFromRemote(remoteDrafts);
+      const nextDraftCount = merged.filter((d) => d.status === 'draft').length;
+      notifyDrawer('drawer:drafts-updated', merged);
+      broadcastBadge();
+      if (nextDraftCount > prevDraftCount) {
+        sendToRenderer('muse:fx', { type: 'info', text: '✉️ Novo rascunho de e-mail pronto para envio!' });
+      }
+    },
+    onRemindersSynced: (remoteReminders) => {
+      if (!storage) return;
+      const merged = storage.replaceRemindersFromRemote(remoteReminders);
+      notifyDrawer('drawer:reminders-updated', merged);
+      broadcastBadge();
+    },
+    onRemoteMessage: (msg) => {
+      if (msg && msg.content) {
+        sendToRenderer('muse:fx', { type: 'info', text: `WhatsApp: ${String(msg.content).slice(0, 70)}` });
+      }
+    }
+  });
+  cloudSync.restoreSession();
+
+  // Permite microfone apenas para a gaveta local do Muse (gravação de voz)
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    if (permission === 'media' && webContents.getURL().startsWith('file://')) {
+      return callback(true);
+    }
+    callback(false);
+  });
+
+  createWindow();
+  createTray();
+  startStateSync();
+  startSystemMonitor();
+  startActivityBrain();
+  startClipboardMonitor();
+  startReminderLoop();
+  setTimeout(() => broadcastBadge(), 1200);
+
+  try {
+    globalShortcut.register('CommandOrControl+Shift+M', () => toggleDrawer());
+  } catch {}
+});
+
+app.on('before-quit', () => {
+  stopDragging();
+  try { globalShortcut.unregisterAll(); } catch {}
+  if (drawerIdleTimer) clearTimeout(drawerIdleTimer);
+  if (pollTimer) clearInterval(pollTimer);
+  if (clipTimer) clearInterval(clipTimer);
+  if (reminderTimer) clearInterval(reminderTimer);
+  if (secretClearTimer) clearTimeout(secretClearTimer);
+  if (activityTimer) clearInterval(activityTimer);
+  if (pomodoroTimer) clearInterval(pomodoroTimer);
+  if (glideTimer) clearInterval(glideTimer);
+  if (watcher) {
+    try { watcher.close(); } catch {}
+  }
+  if (sysMonitorProc) {
+    try { sysMonitorProc.kill(); } catch {}
+  }
+  if (cloudSync) {
+    try { cloudSync.destroy(); } catch {}
+  }
+});

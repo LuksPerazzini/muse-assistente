@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Personal inbox files and local runtime data
+inbox/
+*.lnk
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*

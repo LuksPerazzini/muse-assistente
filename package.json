@@ -1,0 +1,57 @@
+{
+  "name": "muse-avatar-floating",
+  "version": "1.0.0",
+  "description": "Muse Assistente — Assistente pessoal flutuante com IA, Outlook 365, Tarefas, Lembretes, Ctrl+C e Cofre",
+  "author": "Muse Assistente",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.muse.assistente",
+    "productName": "Muse Assistente",
+    "asar": true,
+    "asarUnpack": [
+      "monitor.ps1",
+      "assets/**"
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "drawer-preload.js",
+      "renderer.html",
+      "drawer.html",
+      "storage.js",
+      "supabase-sync.js",
+      "monitor.ps1",
+      "assets/base/**",
+      "assets/music.mp4",
+      "assets/dragged.mp4",
+      "assets/inbox.mp4",
+      "assets/water.mp4",
+      "assets/sleepy.mp4",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/base/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Muse Assistente",
+      "runAfterFinish": true
+    }
+  }
+}
