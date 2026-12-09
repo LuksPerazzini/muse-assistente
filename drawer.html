@@ -697,9 +697,27 @@
       display: flex;
       gap: 6px;
       overflow-x: auto;
-      padding: 2px 0;
+      padding: 2px 2px 5px;
+      cursor: grab;
+      user-select: none;
+      scroll-behavior: auto;
     }
-    .ai-chips::-webkit-scrollbar { display: none; }
+    .ai-chips.dragging {
+      cursor: grabbing;
+    }
+    .ai-chips::-webkit-scrollbar {
+      height: 4px;
+    }
+    .ai-chips::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .ai-chips::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+    }
+    .ai-chips:hover::-webkit-scrollbar-thumb {
+      background: rgba(52, 211, 153, 0.45);
+    }
     .chip {
       flex-shrink: 0;
       height: 27px;
@@ -2599,6 +2617,50 @@
           displayUserText: '✅ Organizar minhas tarefas por prioridade'
         });
       });
+
+      // Arrastar com o mouse e rolar com a rodinha na barra de ações rápidas (.ai-chips)
+      const aiChipsBar = document.querySelector('.ai-chips');
+      if (aiChipsBar) {
+        let isDown = false;
+        let startX = 0;
+        let startScroll = 0;
+        let dragged = false;
+        aiChipsBar.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          isDown = true;
+          dragged = false;
+          startX = e.pageX;
+          startScroll = aiChipsBar.scrollLeft;
+          aiChipsBar.classList.add('dragging');
+        });
+        window.addEventListener('mousemove', (e) => {
+          if (!isDown) return;
+          const dx = e.pageX - startX;
+          if (Math.abs(dx) > 5) dragged = true;
+          if (dragged) {
+            e.preventDefault();
+            aiChipsBar.scrollLeft = startScroll - dx;
+          }
+        });
+        window.addEventListener('mouseup', () => {
+          if (!isDown) return;
+          isDown = false;
+          aiChipsBar.classList.remove('dragging');
+        });
+        aiChipsBar.addEventListener('click', (e) => {
+          if (dragged) {
+            e.preventDefault();
+            e.stopPropagation();
+            dragged = false;
+          }
+        }, true);
+        aiChipsBar.addEventListener('wheel', (e) => {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            e.preventDefault();
+            aiChipsBar.scrollLeft += e.deltaY;
+          }
+        }, { passive: false });
+      }
 
       // Eventos da aba E-mail (Rascunhos & Contatos)
       mailSubDrafts.addEventListener('click', () => {
