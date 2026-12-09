@@ -47,7 +47,7 @@ function deriveE2eeKeyV2(secret) {
 }
 
 class MuseSupabaseSync {
-  constructor(userDataDir, { onTasksSynced, onContactsSynced, onDraftsSynced, onRemindersSynced, onRemoteMessage } = {}) {
+  constructor(userDataDir, { onTasksSynced, onContactsSynced, onDraftsSynced, onRemindersSynced, onDelegatedSynced, onRemoteMessage } = {}) {
     this.dir = path.join(userDataDir, 'assistant-data');
     fs.mkdirSync(this.dir, { recursive: true });
     this.sessionPath = path.join(this.dir, 'supabase-session.enc');
@@ -57,6 +57,7 @@ class MuseSupabaseSync {
     this.onContactsSynced = onContactsSynced || (() => {});
     this.onDraftsSynced = onDraftsSynced || (() => {});
     this.onRemindersSynced = onRemindersSynced || (() => {});
+    this.onDelegatedSynced = onDelegatedSynced || (() => {});
     this.onRemoteMessage = onRemoteMessage || (() => {});
 
     this.config = this._loadConfig();
@@ -264,7 +265,7 @@ class MuseSupabaseSync {
         `Muse, o servidor muse-sync agora aceita uma credencial única combinada no header x-muse-sync-token (E2EE v2 com Auth + Chave E2EE separadas internamente no servidor):\n\n` +
         `URL: ${endpoint}\n` +
         `Header único: x-muse-sync-token\n` +
-        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages.\n\n` +
+        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages, /delegated-tasks.\n\n` +
         `Me mande o link seguro do cofre para eu cadastrar essa credencial única sem colar aqui no chat!`;
       const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
       const qrDataUrl = await QRCode.toDataURL(waLink, {
@@ -492,6 +493,9 @@ class MuseSupabaseSync {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reminders' }, () =>
         this._schedulePull('reminders', () => this.pullReminders())
       )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'delegated_tasks' }, () =>
+        this._schedulePull('delegated', () => this.pullDelegatedTasks())
+      )
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
         if (payload && payload.new && payload.new.source !== 'electron') {
           if (!this.whatsappPaired) this.setWhatsAppPaired(true);
@@ -560,12 +564,128 @@ class MuseSupabaseSync {
     try { await this.supabase.from('tasks').delete().eq('status', 'done').eq('owner_id', this.user.id); } catch {}
   }
 
+  async syncUserProfile(displayName = '') {
+    if (!this.user || !this.supabase) return;
+    const email = String(this.user.email || '').trim().toLowerCase();
+    if (!email) return;
+    const cleanName = String(displayName || '').trim().slice(0, 80) || email.split('@')[0];
+    try {
+      await this.supabase.from('user_profiles').upsert({
+        user_id: this.user.id,
+        email,
+        display_name: cleanName,
+        updated_at: new Date().toISOString()
+      });
+    } catch {}
+  }
+
+  async pullDelegatedTasks() {
+    if (!this.user || !this.supabase) return null;
+    try {
+      const [inRes, outRes] = await Promise.all([
+        this.supabase
+          .from('delegated_tasks')
+          .select('*')
+          .eq('to_owner_id', this.user.id)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        this.supabase
+          .from('delegated_tasks')
+          .select('*')
+          .eq('from_owner_id', this.user.id)
+          .order('created_at', { ascending: false })
+          .limit(50)
+      ]);
+      const mapRow = (r) => ({
+        id: r.id,
+        fromOwnerId: r.from_owner_id,
+        fromName: String(r.from_name || r.from_email || 'Colega').slice(0, 120),
+        fromEmail: String(r.from_email || '').slice(0, 240),
+        toOwnerId: r.to_owner_id,
+        toName: String(r.to_name || r.to_email || 'Colega').slice(0, 120),
+        toEmail: String(r.to_email || '').slice(0, 240),
+        title: String(r.title || '').slice(0, 300),
+        notes: r.notes ? String(r.notes).slice(0, 1000) : '',
+        priority: ['high', 'medium', 'low'].includes(r.priority) ? r.priority : 'medium',
+        due: r.due ? String(r.due).slice(0, 64) : '',
+        status: ['pending', 'accepted', 'declined', 'done'].includes(r.status) ? r.status : 'pending',
+        source: String(r.source || 'muse').slice(0, 32),
+        createdAt: new Date(r.created_at).getTime() || Date.now(),
+        updatedAt: new Date(r.updated_at).getTime() || Date.now()
+      });
+      const incoming = Array.isArray(inRes.data) ? inRes.data.map(mapRow) : [];
+      const outgoing = Array.isArray(outRes.data) ? outRes.data.map(mapRow) : [];
+      const result = { incoming, outgoing };
+      this.onDelegatedSynced(result);
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  async respondDelegatedTask(id, status) {
+    if (!this.user || !this.supabase || !id) return { ok: false, error: 'Não conectado à nuvem.' };
+    if (!['accepted', 'declined', 'done'].includes(status)) {
+      return { ok: false, error: 'Status inválido.' };
+    }
+    try {
+      const { data, error } = await this.supabase
+        .from('delegated_tasks')
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .eq('to_owner_id', this.user.id)
+        .select('*')
+        .maybeSingle();
+      if (error || !data) return { ok: false, error: 'Tarefa delegada não encontrada.' };
+      const all = await this.pullDelegatedTasks();
+      return { ok: true, item: data, delegated: all };
+    } catch {
+      return { ok: false, error: 'Erro ao responder tarefa delegada.' };
+    }
+  }
+
+  async delegateTask({ toEmail = '', toName = '', title = '', priority = 'medium', due = '', notes = '' } = {}) {
+    if (!this.user || !this.supabase || !this.syncToken || !this.e2eeSecret) {
+      return { ok: false, error: 'Conecte sua conta na nuvem primeiro.' };
+    }
+    const cleanTitle = String(title || '').trim().slice(0, 300);
+    if (!cleanTitle) return { ok: false, error: 'Informe o título da tarefa.' };
+    try {
+      const endpoint = `${this.config.url}/functions/v1/muse-sync/delegated-tasks`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-muse-sync-token': `${this.syncToken}.${this.e2eeSecret}`
+        },
+        body: JSON.stringify({
+          to_email: String(toEmail || '').trim(),
+          to_name: String(toName || '').trim(),
+          title: cleanTitle,
+          priority: ['high', 'medium', 'low'].includes(priority) ? priority : 'medium',
+          due: String(due || '').trim(),
+          notes: String(notes || '').trim(),
+          source: 'electron'
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: json.message || json.error || 'Erro ao enviar tarefa.' };
+      }
+      const all = await this.pullDelegatedTasks();
+      return { ok: true, delegated_task: json.delegated_task, delegated: all };
+    } catch {
+      return { ok: false, error: 'Erro de conexão ao delegar tarefa.' };
+    }
+  }
+
   async pullAll() {
-    const [tasks, contacts, drafts, reminders] = await Promise.all([
+    const [tasks, contacts, drafts, reminders, delegated] = await Promise.all([
       this.pullTasks(),
       this.pullContacts(),
       this.pullEmailDrafts(),
-      this.pullReminders()
+      this.pullReminders(),
+      this.pullDelegatedTasks()
     ]);
     if (!this.whatsappPaired) {
       const hasRemote = [tasks, drafts, reminders].some(
@@ -573,7 +693,7 @@ class MuseSupabaseSync {
       );
       if (hasRemote) this.setWhatsAppPaired(true);
     }
-    return { tasks, contacts, drafts, reminders };
+    return { tasks, contacts, drafts, reminders, delegated };
   }
 
   async pullReminders() {

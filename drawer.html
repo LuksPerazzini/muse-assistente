@@ -928,12 +928,13 @@
         </div>
       </section>
 
-      <!-- ABA 1: TO-DO LIST INTELIGENTE + LEMBRETES -->
+      <!-- ABA 1: TO-DO LIST INTELIGENTE + LEMBRETES + DELEGADAS -->
       <section class="view" id="view-tasks">
         <div class="toolbar">
           <button class="btn primary" id="taskFilterPending">Pendentes</button>
-          <button class="btn" id="taskFilterDone">Concluídas</button>
+          <button class="btn" id="taskFilterDone">Feitas</button>
           <button class="btn" id="taskFilterReminders">⏰ Lembretes</button>
+          <button class="btn" id="taskFilterDelegated">📥 Setor</button>
           <div style="flex:1;"></div>
           <button class="btn danger" id="taskClearDoneBtn" title="Limpar concluídas/disparados">Limpar</button>
         </div>
@@ -946,6 +947,17 @@
             <option value="low">🟢 Baixa</option>
           </select>
           <button type="submit" class="btn primary" title="Adicionar tarefa">+</button>
+        </form>
+
+        <form class="toolbar" id="delegatedAddForm" style="display:none; flex-wrap:wrap; gap:5px;">
+          <input class="search" id="delToInput" placeholder="Para (@nome ou e-mail)" style="flex:1 1 110px;">
+          <input class="search" id="delTitleInput" placeholder="Tarefa para o colega..." style="flex:2 1 160px;">
+          <select class="btn" id="delPrioSelect" title="Prioridade" style="padding:0 6px; background:rgba(0,0,0,0.35);">
+            <option value="high">🔴 Alta</option>
+            <option value="medium" selected>🟡 Média</option>
+            <option value="low">🟢 Baixa</option>
+          </select>
+          <button type="submit" class="btn primary" title="Enviar tarefa ao colega">Enviar</button>
         </form>
 
         <form class="toolbar" id="reminderAddForm" style="display:none;">
@@ -1029,6 +1041,7 @@
       let docs = [];
       let tasks = [];
       let reminders = [];
+      let delegated = { incoming: [], outgoing: [] };
       let taskFilter = 'pending';
       let contacts = [];
       let emailDrafts = [];
@@ -1072,7 +1085,12 @@
       const taskFilterPending = document.getElementById('taskFilterPending');
       const taskFilterDone = document.getElementById('taskFilterDone');
       const taskFilterReminders = document.getElementById('taskFilterReminders');
+      const taskFilterDelegated = document.getElementById('taskFilterDelegated');
       const reminderAddForm = document.getElementById('reminderAddForm');
+      const delegatedAddForm = document.getElementById('delegatedAddForm');
+      const delToInput = document.getElementById('delToInput');
+      const delTitleInput = document.getElementById('delTitleInput');
+      const delPrioSelect = document.getElementById('delPrioSelect');
       const remTitleInput = document.getElementById('remTitleInput');
       const remTimeInput = document.getElementById('remTimeInput');
       const remPresetSelect = document.getElementById('remPresetSelect');
@@ -1358,19 +1376,146 @@
         const pendingCount = tasks.filter((t) => !t.done).length;
         const doneCount = tasks.length - pendingCount;
         const activeRemCount = reminders.filter((r) => !r.fired).length;
-        const totalBadge = pendingCount + activeRemCount;
+        const incomingList = Array.isArray(delegated && delegated.incoming) ? delegated.incoming : [];
+        const outgoingList = Array.isArray(delegated && delegated.outgoing) ? delegated.outgoing : [];
+        const pendingDelCount = incomingList.filter((d) => d.status === 'pending').length;
+        const totalBadge = pendingCount + activeRemCount + pendingDelCount;
         tasksBadge.textContent = totalBadge > 0 ? String(totalBadge) : '';
         taskFilterPending.textContent = `Pendentes (${pendingCount})`;
         taskFilterDone.textContent = `Feitas (${doneCount})`;
         taskFilterReminders.textContent = `⏰ (${activeRemCount})`;
+        taskFilterDelegated.textContent = pendingDelCount > 0 ? `📥 Setor (${pendingDelCount})` : '📥 Setor';
         taskFilterPending.classList.toggle('primary', taskFilter === 'pending');
         taskFilterDone.classList.toggle('primary', taskFilter === 'done');
         taskFilterReminders.classList.toggle('primary', taskFilter === 'reminders');
+        taskFilterDelegated.classList.toggle('primary', taskFilter === 'delegated');
 
-        taskAddForm.style.display = taskFilter === 'reminders' ? 'none' : 'flex';
+        taskAddForm.style.display = (taskFilter === 'reminders' || taskFilter === 'delegated') ? 'none' : 'flex';
         reminderAddForm.style.display = taskFilter === 'reminders' ? 'flex' : 'none';
+        delegatedAddForm.style.display = taskFilter === 'delegated' ? 'flex' : 'none';
+        taskClearDoneBtn.style.display = taskFilter === 'delegated' ? 'none' : 'inline-flex';
 
         taskList.innerHTML = '';
+
+        if (taskFilter === 'delegated') {
+          const prioLabels = { high: 'Alta', medium: 'Média', low: 'Baixa' };
+          const statusLabels = { pending: '⏳ Pendente', accepted: '✅ Aceita', declined: '✖ Recusada', done: '🏁 Concluída' };
+
+          if (incomingList.length === 0 && outgoingList.length === 0) {
+            taskList.innerHTML = '<div class="empty">Nenhuma tarefa delegada ainda.<br>Envie acima para um colega ou peça no WhatsApp:<br><i>"Passa uma tarefa pro @Jean: verificar cabos"</i></div>';
+            return;
+          }
+
+          if (incomingList.length > 0) {
+            const h = document.createElement('div');
+            h.style.cssText = 'font-size:10.5px; color:#86efac; font-weight:650; padding:2px 4px;';
+            h.textContent = `📥 Recebidas (${incomingList.length})`;
+            taskList.appendChild(h);
+
+            for (const item of incomingList) {
+              const row = document.createElement('div');
+              row.className = `item${item.status === 'declined' ? ' done' : ''}`;
+              const prio = ['high', 'medium', 'low'].includes(item.priority) ? item.priority : 'medium';
+
+              const main = document.createElement('div');
+              main.className = 'item-main';
+              const titleDiv = document.createElement('div');
+              titleDiv.className = 'item-title';
+              const dot = document.createElement('span');
+              dot.className = `prio-dot prio-${prio}`;
+              const txt = document.createElement('span');
+              txt.textContent = item.title;
+              titleDiv.appendChild(dot);
+              titleDiv.appendChild(txt);
+
+              const sub = document.createElement('div');
+              sub.className = 'item-sub';
+              sub.textContent = `De: ${item.fromName} · ${prioLabels[prio]}${item.due ? ` · ${item.due}` : ''} · ${statusLabels[item.status] || item.status}`;
+              main.appendChild(titleDiv);
+              main.appendChild(sub);
+              row.appendChild(main);
+
+              if (item.status === 'pending') {
+                const actions = document.createElement('div');
+                actions.className = 'item-actions';
+                actions.style.gap = '4px';
+
+                const acceptBtn = document.createElement('button');
+                acceptBtn.type = 'button';
+                acceptBtn.className = 'btn primary';
+                acceptBtn.style.cssText = 'height:24px; padding:0 8px; font-size:10.5px;';
+                acceptBtn.textContent = '✓ Aceitar';
+                acceptBtn.addEventListener('click', async (e) => {
+                  e.stopPropagation();
+                  const res = await window.museDrawer.respondDelegated(item.id, 'accepted');
+                  if (res && res.ok) {
+                    if (res.delegated) delegated = res.delegated;
+                    if (Array.isArray(res.tasks)) tasks = res.tasks;
+                    renderTasks();
+                    showToast('✅ Tarefa aceita e adicionada ao seu To-Do!');
+                  } else {
+                    showToast((res && res.error) || 'Erro ao aceitar.');
+                  }
+                });
+
+                const declineBtn = document.createElement('button');
+                declineBtn.type = 'button';
+                declineBtn.className = 'btn danger';
+                declineBtn.style.cssText = 'height:24px; padding:0 8px; font-size:10.5px;';
+                declineBtn.textContent = '× Recusar';
+                declineBtn.addEventListener('click', async (e) => {
+                  e.stopPropagation();
+                  const res = await window.museDrawer.respondDelegated(item.id, 'declined');
+                  if (res && res.ok) {
+                    if (res.delegated) delegated = res.delegated;
+                    renderTasks();
+                    showToast('Tarefa recusada.');
+                  } else {
+                    showToast((res && res.error) || 'Erro ao recusar.');
+                  }
+                });
+
+                actions.appendChild(acceptBtn);
+                actions.appendChild(declineBtn);
+                row.appendChild(actions);
+              }
+              taskList.appendChild(row);
+            }
+          }
+
+          if (outgoingList.length > 0) {
+            const h2 = document.createElement('div');
+            h2.style.cssText = 'font-size:10.5px; color:#93c5fd; font-weight:650; padding:6px 4px 2px;';
+            h2.textContent = `📤 Enviadas por você (${outgoingList.length})`;
+            taskList.appendChild(h2);
+
+            for (const item of outgoingList) {
+              const row = document.createElement('div');
+              row.className = `item${item.status === 'declined' || item.status === 'done' ? ' done' : ''}`;
+              const prio = ['high', 'medium', 'low'].includes(item.priority) ? item.priority : 'medium';
+
+              const main = document.createElement('div');
+              main.className = 'item-main';
+              const titleDiv = document.createElement('div');
+              titleDiv.className = 'item-title';
+              const dot = document.createElement('span');
+              dot.className = `prio-dot prio-${prio}`;
+              const txt = document.createElement('span');
+              txt.textContent = item.title;
+              titleDiv.appendChild(dot);
+              titleDiv.appendChild(txt);
+
+              const sub = document.createElement('div');
+              sub.className = 'item-sub';
+              sub.textContent = `Para: ${item.toName} · ${statusLabels[item.status] || item.status}${item.due ? ` · ${item.due}` : ''}`;
+              main.appendChild(titleDiv);
+              main.appendChild(sub);
+              row.appendChild(main);
+              taskList.appendChild(row);
+            }
+          }
+          return;
+        }
 
         if (taskFilter === 'reminders') {
           if (reminders.length === 0) {
@@ -1404,6 +1549,24 @@
 
         const filtered = tasks.filter((t) => (taskFilter === 'pending' ? !t.done : t.done));
         taskList.innerHTML = '';
+
+        if (taskFilter === 'pending' && pendingDelCount > 0) {
+          const banner = document.createElement('button');
+          banner.type = 'button';
+          banner.className = 'btn primary';
+          banner.style.cssText = 'width:100%; justify-content:space-between; margin-bottom:6px; padding:7px 10px; height:auto;';
+          const bTxt = document.createElement('span');
+          bTxt.textContent = `📩 ${pendingDelCount} tarefa(s) do setor aguardando Aceitar/Recusar`;
+          const bGo = document.createElement('span');
+          bGo.textContent = 'Abrir →';
+          banner.appendChild(bTxt);
+          banner.appendChild(bGo);
+          banner.addEventListener('click', () => {
+            taskFilter = 'delegated';
+            renderTasks();
+          });
+          taskList.appendChild(banner);
+        }
 
         if (filtered.length === 0) {
           taskList.innerHTML = `<div class="empty">${
@@ -2123,6 +2286,34 @@
         taskFilter = 'reminders';
         renderTasks();
       });
+      taskFilterDelegated.addEventListener('click', () => {
+        taskFilter = 'delegated';
+        renderTasks();
+      });
+      delegatedAddForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const rawTo = delToInput.value.trim();
+        const title = delTitleInput.value.trim();
+        if (!rawTo || !title) {
+          showToast('Informe o colega e a tarefa.');
+          return;
+        }
+        const isEmail = rawTo.includes('@') && rawTo.includes('.') && !rawTo.startsWith('@');
+        const res = await window.museDrawer.delegateTask({
+          toEmail: isEmail ? rawTo : '',
+          toName: isEmail ? '' : rawTo.replace(/^@+/, ''),
+          title,
+          priority: delPrioSelect.value
+        });
+        if (res && res.ok) {
+          if (res.delegated) delegated = res.delegated;
+          delTitleInput.value = '';
+          renderTasks();
+          showToast('📤 Tarefa enviada ao colega!');
+        } else {
+          showToast((res && res.error) || 'Não foi possível enviar.', 3500);
+        }
+      });
       reminderAddForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const title = remTitleInput.value.trim();
@@ -2350,6 +2541,10 @@
         tasks = list || [];
         renderTasks();
       });
+      window.museDrawer.onDelegatedUpdated((data) => {
+        if (data) delegated = data;
+        renderTasks();
+      });
       window.museDrawer.onRemindersUpdated((list) => {
         reminders = list || [];
         renderTasks();
@@ -2368,6 +2563,7 @@
         if (data.docs) docs = data.docs;
         if (data.tasks) tasks = data.tasks;
         if (data.reminders) reminders = data.reminders;
+        if (data.delegated) delegated = data.delegated;
         if (data.contacts) contacts = data.contacts;
         if (data.emailDrafts) emailDrafts = data.emailDrafts;
         if (data.vaultStatus) vaultStatus = data.vaultStatus;
@@ -2387,6 +2583,7 @@
         docs = all.docs || [];
         tasks = all.tasks || [];
         reminders = all.reminders || [];
+        delegated = all.delegated || { incoming: [], outgoing: [] };
         contacts = all.contacts || [];
         emailDrafts = all.emailDrafts || [];
         vaultStatus = all.vaultStatus || { configured: false, unlocked: false };

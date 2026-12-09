@@ -130,6 +130,9 @@ let drawerWindow = null;
 let drawerIdleTimer = null;
 let storage = null;
 let cloudSync = null;
+let delegatedState = { incoming: [], outgoing: [] };
+let knownIncomingDelegatedIds = new Set();
+let delegatedInitialLoaded = false;
 let tray = null;
 let lastStateJson = '';
 let lastMtimeMs = 0;
@@ -1239,6 +1242,7 @@ function toggleDrawer(initialTab) {
       reminders: storage ? storage.getReminders() : [],
       contacts: storage ? storage.getContacts() : [],
       emailDrafts: storage ? storage.getEmailDrafts() : [],
+      delegated: delegatedState,
       vaultStatus: storage ? storage.getVaultStatus() : { configured: false, unlocked: false },
       cloudStatus: cloudSync ? cloudSync.getStatus() : { connected: false },
       profile: storage ? storage.getProfile() : { name: '' }
@@ -1294,6 +1298,7 @@ ipcMain.handle('drawer:get-all', () => ({
   reminders: storage ? storage.getReminders() : [],
   contacts: storage ? storage.getContacts() : [],
   emailDrafts: storage ? storage.getEmailDrafts() : [],
+  delegated: delegatedState,
   vaultStatus: storage ? storage.getVaultStatus() : { configured: false, unlocked: false },
   vaultEntries: storage ? storage.getVaultEntriesMasked() : [],
   aiHasKey: storage ? storage.hasGeminiKey() : false,
@@ -1301,7 +1306,50 @@ ipcMain.handle('drawer:get-all', () => ({
   profile: storage ? storage.getProfile() : { name: '' }
 }));
 
-ipcMain.handle('drawer:set-profile', (_, profile) => (storage ? storage.setProfile(profile || {}) : { name: '' }));
+ipcMain.handle('drawer:set-profile', (_, profile) => {
+  const saved = storage ? storage.setProfile(profile || {}) : { name: '' };
+  if (cloudSync && saved && saved.name) cloudSync.syncUserProfile(saved.name);
+  return saved;
+});
+
+ipcMain.handle('drawer:delegate-task', async (_, payload) => {
+  if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  const res = await cloudSync.delegateTask(payload || {});
+  if (res && res.ok && res.delegated) {
+    delegatedState = res.delegated;
+    notifyDrawer('drawer:delegated-updated', delegatedState);
+  }
+  return res;
+});
+
+ipcMain.handle('drawer:respond-delegated', async (_, { id, status } = {}) => {
+  if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  const res = await cloudSync.respondDelegatedTask(id, status);
+  if (res && res.ok) {
+    if (res.delegated) {
+      delegatedState = res.delegated;
+      notifyDrawer('drawer:delegated-updated', delegatedState);
+    }
+    let updatedTasks = storage ? storage.getTasks() : [];
+    if (status === 'accepted' && res.item && storage) {
+      const fromLabel = res.item.from_name ? `[De: ${res.item.from_name}] ` : '';
+      const taskTitle = `${fromLabel}${res.item.title || ''}`.trim().slice(0, 140);
+      updatedTasks = storage.addTask({
+        title: taskTitle,
+        priority: res.item.priority || 'medium',
+        due: res.item.due || ''
+      });
+      const added = updatedTasks[0];
+      if (added && cloudSync.getStatus().connected) {
+        cloudSync.upsertTask(added);
+      }
+      notifyDrawer('drawer:tasks-updated', updatedTasks);
+    }
+    broadcastBadge();
+    return { ok: true, delegated: delegatedState, tasks: updatedTasks };
+  }
+  return res || { ok: false, error: 'Não foi possível responder à tarefa.' };
+});
 
 // Lembretes IPCs
 ipcMain.handle('drawer:add-reminder', (_, payload) => {
@@ -1342,7 +1390,8 @@ ipcMain.handle('drawer:cloud-signup', async (_, { url, publishableKey, email, pa
     tasks: storage ? storage.getTasks() : [],
     reminders: storage ? storage.getReminders() : [],
     contacts: storage ? storage.getContacts() : [],
-    emailDrafts: storage ? storage.getEmailDrafts() : []
+    emailDrafts: storage ? storage.getEmailDrafts() : [],
+    delegated: delegatedState
   };
 });
 ipcMain.handle('drawer:cloud-signin', async (_, { url, publishableKey, email, password } = {}) => {
@@ -1360,7 +1409,8 @@ ipcMain.handle('drawer:cloud-signin', async (_, { url, publishableKey, email, pa
     tasks: storage ? storage.getTasks() : [],
     reminders: storage ? storage.getReminders() : [],
     contacts: storage ? storage.getContacts() : [],
-    emailDrafts: storage ? storage.getEmailDrafts() : []
+    emailDrafts: storage ? storage.getEmailDrafts() : [],
+    delegated: delegatedState
   };
 });
 ipcMain.handle('drawer:cloud-pairing', async (_, forceRotate) => {
@@ -1380,7 +1430,8 @@ ipcMain.handle('drawer:cloud-sync-now', async () => {
     tasks: storage ? storage.getTasks() : [],
     reminders: storage ? storage.getReminders() : [],
     contacts: storage ? storage.getContacts() : [],
-    emailDrafts: storage ? storage.getEmailDrafts() : []
+    emailDrafts: storage ? storage.getEmailDrafts() : [],
+    delegated: delegatedState
   };
 });
 
@@ -2050,13 +2101,45 @@ app.whenReady().then(() => {
       notifyDrawer('drawer:reminders-updated', merged);
       broadcastBadge();
     },
+    onDelegatedSynced: (remoteDelegated) => {
+      if (!remoteDelegated) return;
+      const incoming = Array.isArray(remoteDelegated.incoming) ? remoteDelegated.incoming : [];
+      const outgoing = Array.isArray(remoteDelegated.outgoing) ? remoteDelegated.outgoing : [];
+      if (delegatedInitialLoaded) {
+        for (const item of incoming) {
+          if (item.status === 'pending' && !knownIncomingDelegatedIds.has(item.id)) {
+            sendToRenderer('muse:fx', { type: 'info', text: `📩 ${item.fromName} enviou tarefa: ${item.title.slice(0, 48)}` });
+            try {
+              if (Notification.isSupported()) {
+                const n = new Notification({
+                  title: `Nova tarefa de ${item.fromName}`,
+                  body: item.title,
+                  icon: LOGO_PATH
+                });
+                n.on('click', () => toggleDrawer('tasks'));
+                n.show();
+              }
+            } catch {}
+          }
+        }
+      }
+      knownIncomingDelegatedIds = new Set(incoming.map((i) => i.id));
+      delegatedInitialLoaded = true;
+      delegatedState = { incoming, outgoing };
+      notifyDrawer('drawer:delegated-updated', delegatedState);
+      broadcastBadge();
+    },
     onRemoteMessage: (msg) => {
       if (msg && msg.content) {
         sendToRenderer('muse:fx', { type: 'info', text: `WhatsApp: ${String(msg.content).slice(0, 70)}` });
       }
     }
   });
-  cloudSync.restoreSession();
+  cloudSync.restoreSession().then(() => {
+    if (storage && cloudSync && cloudSync.getStatus().connected) {
+      cloudSync.syncUserProfile(storage.getProfile().name);
+    }
+  });
 
   // Permite microfone apenas para a gaveta local do Muse (gravação de voz)
   const expectedDrawerUrl = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
