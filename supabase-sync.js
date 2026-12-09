@@ -259,12 +259,13 @@ class MuseSupabaseSync {
       const authToken = await this.ensureSyncToken(forceRotate);
       const e2eeSecret = this.e2eeSecret;
       const endpoint = `${this.config.url}/functions/v1/muse-sync`;
+      const combinedCredential = `${authToken}.${e2eeSecret}`;
       const promptText =
-        `Muse, o servidor muse-sync agora exige E2EE v2 com os dois headers separados (sem segredos no chat):\n\n` +
+        `Muse, o servidor muse-sync agora aceita uma credencial única combinada no header x-muse-sync-token (E2EE v2 com Auth + Chave E2EE separadas internamente no servidor):\n\n` +
         `URL: ${endpoint}\n` +
-        `Headers obrigatórios: x-muse-sync-token e x-muse-e2ee-key\n` +
+        `Header único: x-muse-sync-token\n` +
         `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages.\n\n` +
-        `Me mande o link seguro do cofre para eu cadastrar as duas chaves novas sem colar aqui no chat!`;
+        `Me mande o link seguro do cofre para eu cadastrar essa credencial única sem colar aqui no chat!`;
       const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
       const qrDataUrl = await QRCode.toDataURL(waLink, {
         width: 210,
@@ -279,6 +280,7 @@ class MuseSupabaseSync {
         promptText,
         token: authToken,
         e2eeKey: e2eeSecret,
+        combinedCredential,
         endpoint,
         e2ee: true
       };
