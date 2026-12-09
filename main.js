@@ -1061,16 +1061,19 @@ ipcMain.on('muse:set-ignore-mouse', (_, ignore) => {
 
 // ==================== GAVETA DO ASSISTENTE (Ctrl+C, Documentos, Cofre) ====================
 
-const DRAWER_W = 408;
-const DRAWER_H = 524;
+const DRAWER_W = 452;
+const DRAWER_H = 592;
 
 function computeBadge() {
-  if (!storage) return { count: 0, pendingDrafts: 0, activeReminders: 0, targetTab: 'mail' };
+  if (!storage) return { count: 0, pendingDrafts: 0, activeReminders: 0, pendingDelegated: 0, targetTab: 'mail' };
   const pendingDrafts = storage.getEmailDrafts().filter((d) => d.status === 'draft').length;
   const activeReminders = storage.getReminders().filter((r) => !r.fired).length;
-  const count = pendingDrafts + activeReminders;
-  const targetTab = pendingDrafts > 0 ? 'mail' : 'tasks';
-  return { count, pendingDrafts, activeReminders, targetTab };
+  const pendingDelegated = Array.isArray(delegatedState && delegatedState.incoming)
+    ? delegatedState.incoming.filter((d) => d.status === 'pending').length
+    : 0;
+  const count = pendingDrafts + activeReminders + pendingDelegated;
+  const targetTab = pendingDelegated > 0 ? 'tasks' : (pendingDrafts > 0 ? 'mail' : 'tasks');
+  return { count, pendingDrafts, activeReminders, pendingDelegated, targetTab };
 }
 
 function broadcastBadge() {
