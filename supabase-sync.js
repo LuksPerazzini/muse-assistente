@@ -28,9 +28,22 @@ function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
-function deriveE2eeKey(token) {
+function deriveLegacyE2eeKey(token) {
   if (!token) return null;
   return crypto.createHash('sha256').update(`muse-e2ee-v1:${token}`, 'utf8').digest();
+}
+
+function deriveE2eeKeyV2(secret) {
+  if (!secret) return null;
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(String(secret), 'utf8'),
+      Buffer.from('muse-e2ee-salt-v2', 'utf8'),
+      Buffer.from('muse-e2ee-aes256gcm', 'utf8'),
+      32
+    )
+  );
 }
 
 class MuseSupabaseSync {
@@ -51,7 +64,9 @@ class MuseSupabaseSync {
     this.supabase = null;
     this.user = null;
     this.syncToken = '';
+    this.e2eeSecret = '';
     this.e2eeKey = null;
+    this.legacyE2eeKey = null;
     this.channel = null;
     this._pullTimers = new Map();
 
@@ -117,7 +132,7 @@ class MuseSupabaseSync {
   _encrypt(value) {
     if (value === null || value === undefined || value === '') return value;
     const str = String(value);
-    if (str.startsWith('e2ee:v1:')) return str;
+    if (str.startsWith('e2ee:v2:') || str.startsWith('e2ee:v1:')) return str;
     if (!this.e2eeKey) {
       throw new Error('Chave E2EE indisponível; envio abortado para evitar texto puro.');
     }
@@ -126,13 +141,16 @@ class MuseSupabaseSync {
     const enc = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     const combined = Buffer.concat([enc, tag]);
-    return `e2ee:v1:${iv.toString('base64')}:${combined.toString('base64')}`;
+    return `e2ee:v2:${iv.toString('base64')}:${combined.toString('base64')}`;
   }
 
   _decrypt(value) {
     if (typeof value !== 'string') return value === null || value === undefined ? '' : String(value);
-    if (!value.startsWith('e2ee:v1:')) return value;
-    if (!this.e2eeKey) return '[Conteúdo criptografado]';
+    const isV2 = value.startsWith('e2ee:v2:');
+    const isV1 = value.startsWith('e2ee:v1:');
+    if (!isV2 && !isV1) return value;
+    const key = isV2 ? this.e2eeKey : (this.legacyE2eeKey || this.e2eeKey);
+    if (!key) return '[Conteúdo criptografado]';
     const parts = value.split(':');
     if (parts.length !== 4) return '[Conteúdo criptografado inválido]';
     try {
@@ -141,7 +159,7 @@ class MuseSupabaseSync {
       if (iv.length !== 12 || combined.length < 16) return '[Conteúdo criptografado inválido]';
       const tag = combined.subarray(combined.length - 16);
       const ciphertext = combined.subarray(0, combined.length - 16);
-      const decipher = crypto.createDecipheriv('aes-256-gcm', this.e2eeKey, iv);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
     } catch {
@@ -149,34 +167,57 @@ class MuseSupabaseSync {
     }
   }
 
-  _saveLocalToken(userId, token) {
+  _saveLocalCredentials(userId, { authToken, e2eeSecret, legacyToken = '' }) {
     if (!safeStorage.isEncryptionAvailable()) return;
     try {
-      const json = JSON.stringify({ userId, token });
+      const json = JSON.stringify({ userId, authToken, e2eeSecret, legacyToken });
       fs.mkdirSync(this.dir, { recursive: true });
       fs.writeFileSync(this.tokenPath, safeStorage.encryptString(json));
     } catch {}
   }
 
-  _loadLocalToken(expectedUserId) {
-    if (!fs.existsSync(this.tokenPath) || !safeStorage.isEncryptionAvailable()) return '';
+  _loadLocalCredentials(expectedUserId) {
+    if (!fs.existsSync(this.tokenPath) || !safeStorage.isEncryptionAvailable()) return null;
     try {
       const raw = fs.readFileSync(this.tokenPath);
       const json = safeStorage.decryptString(raw);
       const parsed = JSON.parse(json);
-      if (parsed && parsed.userId === expectedUserId && typeof parsed.token === 'string' && parsed.token.length >= 20) {
-        return parsed.token;
+      if (!parsed || parsed.userId !== expectedUserId) return null;
+      if (typeof parsed.authToken === 'string' && parsed.authToken.length >= 20) {
+        return {
+          authToken: parsed.authToken,
+          e2eeSecret: typeof parsed.e2eeSecret === 'string' ? parsed.e2eeSecret : '',
+          legacyToken: typeof parsed.legacyToken === 'string' ? parsed.legacyToken : ''
+        };
+      }
+      // Compatibilidade com formato V1 ({ userId, token })
+      if (typeof parsed.token === 'string' && parsed.token.length >= 20) {
+        return {
+          authToken: parsed.token,
+          e2eeSecret: '',
+          legacyToken: parsed.token
+        };
       }
     } catch {}
-    return '';
+    return null;
   }
 
   async ensureSyncToken(forceRotate = false) {
     if (!this.user || !this.supabase) return '';
-    let token = forceRotate ? '' : this._loadLocalToken(this.user.id);
-    if (!token) {
-      token = `muse_${crypto.randomBytes(24).toString('hex')}`;
-      const tokenHash = sha256Hex(token);
+    const stored = this._loadLocalCredentials(this.user.id);
+    let authToken = (!forceRotate && stored && stored.authToken) ? stored.authToken : '';
+    let e2eeSecret = (stored && stored.e2eeSecret) ? stored.e2eeSecret : '';
+    const legacyToken = (stored && stored.legacyToken) ? stored.legacyToken : '';
+    let dirty = false;
+
+    if (!e2eeSecret) {
+      e2eeSecret = `muse_key_${crypto.randomBytes(32).toString('hex')}`;
+      dirty = true;
+    }
+
+    if (!authToken) {
+      authToken = `muse_auth_${crypto.randomBytes(24).toString('hex')}`;
+      const tokenHash = sha256Hex(authToken);
       const { error } = await this.supabase.from('user_sync_tokens').upsert({
         owner_id: this.user.id,
         token_hash: tokenHash,
@@ -184,13 +225,12 @@ class MuseSupabaseSync {
         updated_at: new Date().toISOString()
       });
       if (error) {
-        throw new Error(`Erro ao registrar token E2EE: ${error.message}`);
+        throw new Error(`Erro ao registrar token de sincronização: ${error.message}`);
       }
-      this._saveLocalToken(this.user.id, token);
+      dirty = true;
     } else {
-      // Garante que o hash do token local esta registrado no servidor
       try {
-        const tokenHash = sha256Hex(token);
+        const tokenHash = sha256Hex(authToken);
         await this.supabase.from('user_sync_tokens').upsert({
           owner_id: this.user.id,
           token_hash: tokenHash,
@@ -199,9 +239,16 @@ class MuseSupabaseSync {
         });
       } catch {}
     }
-    this.syncToken = token;
-    this.e2eeKey = deriveE2eeKey(token);
-    return token;
+
+    if (dirty) {
+      this._saveLocalCredentials(this.user.id, { authToken, e2eeSecret, legacyToken });
+    }
+
+    this.syncToken = authToken;
+    this.e2eeSecret = e2eeSecret;
+    this.e2eeKey = deriveE2eeKeyV2(e2eeSecret);
+    this.legacyE2eeKey = legacyToken ? deriveLegacyE2eeKey(legacyToken) : null;
+    return authToken;
   }
 
   async getWhatsAppPairing(forceRotate = false) {
@@ -209,15 +256,17 @@ class MuseSupabaseSync {
       return { ok: false, error: 'Conecte sua conta na nuvem primeiro.' };
     }
     try {
-      const token = await this.ensureSyncToken(forceRotate);
+      const authToken = await this.ensureSyncToken(forceRotate);
+      const e2eeSecret = this.e2eeSecret;
       const endpoint = `${this.config.url}/functions/v1/muse-sync`;
       const promptText =
-        `Muse, salve na sua memória permanente minha API pessoal muse-sync (criptografada E2EE):\n\n` +
+        `Muse, salve na sua memória permanente minha API pessoal muse-sync (E2EE v2 com chaves separadas):\n\n` +
         `URL: ${endpoint}\n` +
-        `Header: x-muse-sync-token: ${token}\n\n` +
+        `Header 1 (Auth): x-muse-sync-token: ${authToken}\n` +
+        `Header 2 (E2EE): x-muse-e2ee-key: ${e2eeSecret}\n\n` +
         `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages.\n` +
-        `Use sempre essa API quando eu pedir tarefas, lembretes, rascunhos de e-mail ou briefing do dia.\n` +
-        `Faça um teste agora chamando GET ${endpoint}/health com esse header e me confirme se retornou ok: true!`;
+        `Envie SEMPRE os dois headers em todas as chamadas.\n` +
+        `Faça um teste agora chamando GET ${endpoint}/health com esses headers e me confirme se retornou ok: true!`;
       const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
       const qrDataUrl = await QRCode.toDataURL(waLink, {
         width: 210,
@@ -230,7 +279,7 @@ class MuseSupabaseSync {
         qrDataUrl,
         waLink,
         promptText,
-        token,
+        token: authToken,
         endpoint,
         e2ee: true
       };
@@ -409,7 +458,11 @@ class MuseSupabaseSync {
     try { if (this.supabase) await this.supabase.auth.signOut(); } catch {}
     this.user = null;
     this.syncToken = '';
+    this.e2eeSecret = '';
+    if (this.e2eeKey) { try { this.e2eeKey.fill(0); } catch {} }
+    if (this.legacyE2eeKey) { try { this.legacyE2eeKey.fill(0); } catch {} }
     this.e2eeKey = null;
+    this.legacyE2eeKey = null;
     this._clearSession();
     return this.getStatus();
   }
