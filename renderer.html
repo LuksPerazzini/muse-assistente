@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
   <title></title>
   <style>
     :root {
@@ -672,7 +673,7 @@
         if (!force && nextKey === activeLayerKey) return;
 
         const asset = resolveAsset(nextKey);
-        if (!asset || !asset.url) return;
+        if (!asset || typeof asset.url !== 'string' || !/^(file:\/\/|assets\/)/i.test(asset.url)) return;
         activeLayerKey = nextKey;
 
         clearTimeout(releaseDeckTimer);

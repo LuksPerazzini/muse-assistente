@@ -31,6 +31,7 @@ class MuseStorage {
     this.supabaseConfig = this._readJson(this.supabaseConfigPath, { url: '', publishableKey: '' });
     this.vaultUnlocked = false;
     this.vaultEntries = [];
+    this._vaultKey = null;
     this.vaultLockTimer = null;
   }
 
@@ -123,7 +124,9 @@ class MuseStorage {
 
   addDoc(filePath, tag = '') {
     if (!filePath || typeof filePath !== 'string') return this.docs;
-    const normalized = path.resolve(filePath);
+    const trimmed = filePath.trim();
+    if (!trimmed || trimmed.includes('\0') || /^(\\\\|\/\/)/.test(trimmed)) return this.docs;
+    const normalized = path.resolve(trimmed);
     if (!fs.existsSync(normalized)) return this.docs;
 
     let isDir = false;
@@ -202,7 +205,18 @@ class MuseStorage {
 
   replaceTasksFromRemote(remoteTasks) {
     if (!Array.isArray(remoteTasks)) return this.tasks;
-    this.tasks = remoteTasks;
+    this.tasks = remoteTasks
+      .filter((t) => t && typeof t === 'object' && typeof t.title === 'string' && t.title.trim())
+      .slice(0, 500)
+      .map((t) => ({
+        id: typeof t.id === 'string' && t.id ? t.id.slice(0, 80) : crypto.randomUUID(),
+        title: String(t.title).trim().slice(0, 200),
+        priority: this._normalizePriority(t.priority),
+        due: typeof t.due === 'string' ? t.due.trim().slice(0, 64) : '',
+        done: Boolean(t.done),
+        createdAt: Number.isFinite(Number(t.createdAt)) ? Number(t.createdAt) : Date.now(),
+        updatedAt: Number.isFinite(Number(t.updatedAt)) ? Number(t.updatedAt) : Date.now()
+      }));
     this._sortTasks();
     this._writeJson(this.tasksPath, this.tasks);
     return this.tasks;
@@ -337,7 +351,17 @@ class MuseStorage {
 
   replaceContactsFromRemote(remoteContacts) {
     if (!Array.isArray(remoteContacts)) return this.contacts;
-    this.contacts = remoteContacts;
+    this.contacts = remoteContacts
+      .filter((c) => c && typeof c === 'object' && typeof c.email === 'string' && c.email.trim())
+      .slice(0, 500)
+      .map((c) => ({
+        id: typeof c.id === 'string' && c.id ? c.id.slice(0, 80) : crypto.randomUUID(),
+        name: String(c.name || c.email).trim().slice(0, 120),
+        email: String(c.email).trim().slice(0, 240),
+        roleNote: typeof c.roleNote === 'string' ? c.roleNote.trim().slice(0, 120) : '',
+        createdAt: Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : Date.now(),
+        updatedAt: Number.isFinite(Number(c.updatedAt)) ? Number(c.updatedAt) : Date.now()
+      }));
     this.contacts.sort((a, b) => a.name.localeCompare(b.name));
     this._writeJson(this.contactsPath, this.contacts);
     return this.contacts;
@@ -392,7 +416,20 @@ class MuseStorage {
 
   replaceEmailDraftsFromRemote(remoteDrafts) {
     if (!Array.isArray(remoteDrafts)) return this.emailDrafts;
-    this.emailDrafts = remoteDrafts;
+    this.emailDrafts = remoteDrafts
+      .filter((d) => d && typeof d === 'object' && typeof d.subject === 'string')
+      .slice(0, 300)
+      .map((d) => ({
+        id: typeof d.id === 'string' && d.id ? d.id.slice(0, 80) : crypto.randomUUID(),
+        toEmail: typeof d.toEmail === 'string' ? d.toEmail.trim().slice(0, 240) : '',
+        toName: typeof d.toName === 'string' ? d.toName.trim().slice(0, 120) : '',
+        subject: String(d.subject || '').trim().slice(0, 300),
+        body: String(d.body || '').trim().slice(0, 20000),
+        status: ['draft', 'sent', 'cancelled'].includes(d.status) ? d.status : 'draft',
+        source: typeof d.source === 'string' ? d.source.slice(0, 32) : 'cloud',
+        createdAt: Number.isFinite(Number(d.createdAt)) ? Number(d.createdAt) : Date.now(),
+        updatedAt: Number.isFinite(Number(d.updatedAt)) ? Number(d.updatedAt) : Date.now()
+      }));
     this.emailDrafts.sort((a, b) => b.createdAt - a.createdAt);
     this._writeJson(this.draftsPath, this.emailDrafts);
     return this.emailDrafts;
@@ -447,7 +484,16 @@ class MuseStorage {
 
   replaceRemindersFromRemote(remoteReminders) {
     if (!Array.isArray(remoteReminders)) return this.reminders;
-    this.reminders = remoteReminders;
+    this.reminders = remoteReminders
+      .filter((r) => r && typeof r === 'object' && typeof r.title === 'string' && r.title.trim())
+      .slice(0, 300)
+      .map((r) => ({
+        id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : crypto.randomUUID(),
+        title: String(r.title).trim().slice(0, 200),
+        remindAt: Number.isFinite(Number(r.remindAt)) ? Number(r.remindAt) : Date.now(),
+        fired: Boolean(r.fired),
+        createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : Date.now()
+      }));
     this._sortReminders();
     this._writeJson(this.remindersPath, this.reminders);
     return this.reminders;
@@ -525,10 +571,16 @@ class MuseStorage {
     return due;
   }
 
-  // ==================== COFRE DE SENHAS (DPAPI / safeStorage) ====================
+  // ==================== COFRE DE SENHAS (AES-256-GCM derivado do PIN) ====================
 
-  _hashPin(pin, salt) {
-    return crypto.scryptSync(String(pin), salt, 32).toString('hex');
+  _hashPin(pin, salt, cost = 32768) {
+    const N = Number(cost) || 16384;
+    return crypto.scryptSync(String(pin), salt, 32, { N, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString('hex');
+  }
+
+  _deriveVaultKey(pin, encSalt, cost = 32768) {
+    const N = Number(cost) || 32768;
+    return crypto.scryptSync(String(pin), `muse-vault-enc:${encSalt}`, 32, { N, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
   }
 
   hasVaultPin() {
@@ -540,19 +592,34 @@ class MuseStorage {
     return {
       configured: this.hasVaultPin(),
       unlocked: this.vaultUnlocked,
-      encryptionAvailable: safeStorage.isEncryptionAvailable(),
+      encryptionAvailable: true,
       count: this.vaultUnlocked ? this.vaultEntries.length : null
     };
   }
 
   setupVaultPin(pin) {
+    if (this.hasVaultPin()) {
+      return { ok: false, error: 'O cofre já possui um PIN configurado.' };
+    }
     const clean = String(pin || '').trim();
-    if (clean.length < 4) {
-      return { ok: false, error: 'Use pelo menos 4 caracteres no PIN.' };
+    if (clean.length < 6) {
+      return { ok: false, error: 'Use pelo menos 6 caracteres no PIN do cofre.' };
     }
     const salt = crypto.randomBytes(16).toString('hex');
-    const hash = this._hashPin(clean, salt);
-    this._writeJson(this.vaultMetaPath, { salt, hash, createdAt: Date.now() });
+    const encSalt = crypto.randomBytes(16).toString('hex');
+    const cost = 32768;
+    const hash = this._hashPin(clean, salt, cost);
+    this._writeJson(this.vaultMetaPath, {
+      version: 2,
+      salt,
+      encSalt,
+      cost,
+      hash,
+      failedAttempts: 0,
+      lockedUntil: 0,
+      createdAt: Date.now()
+    });
+    this._vaultKey = this._deriveVaultKey(clean, encSalt, cost);
     this.vaultUnlocked = true;
     this.vaultEntries = [];
     this._saveVaultEncrypted();
@@ -565,14 +632,60 @@ class MuseStorage {
     if (!meta || !meta.salt || !meta.hash) {
       return { ok: false, error: 'Cofre ainda não configurado.' };
     }
-    const computed = this._hashPin(String(pin || '').trim(), meta.salt);
+    const now = Date.now();
+    if (meta.lockedUntil && now < meta.lockedUntil) {
+      const waitSec = Math.ceil((meta.lockedUntil - now) / 1000);
+      return { ok: false, error: `Muitas tentativas inválidas. Aguarde ${waitSec}s.` };
+    }
+    const cleanPin = String(pin || '').trim();
+    const currentCost = meta.cost || 16384;
+    const computed = this._hashPin(cleanPin, meta.salt, currentCost);
     const a = Buffer.from(computed, 'hex');
     const b = Buffer.from(meta.hash, 'hex');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      const attempts = (Number(meta.failedAttempts) || 0) + 1;
+      let lockedUntil = 0;
+      if (attempts >= 5) {
+        const penaltySec = Math.min(900, 30 * Math.pow(2, attempts - 5));
+        lockedUntil = now + penaltySec * 1000;
+      }
+      this._writeJson(this.vaultMetaPath, { ...meta, failedAttempts: attempts, lockedUntil });
+      if (lockedUntil) {
+        const waitSec = Math.ceil((lockedUntil - now) / 1000);
+        return { ok: false, error: `PIN incorreto. Cofre bloqueado por ${waitSec}s.` };
+      }
       return { ok: false, error: 'PIN incorreto.' };
     }
-    this.vaultEntries = this._loadVaultDecrypted();
-    this.vaultUnlocked = true;
+
+    // Sucesso: zera tentativas e migra cofre legado (V1) para V2 (chave derivada do PIN)
+    const needsUpgrade = !meta.version || meta.version < 2 || !meta.encSalt;
+    if (needsUpgrade) {
+      const legacyEntries = this._loadVaultDecrypted(null);
+      const encSalt = crypto.randomBytes(16).toString('hex');
+      const newCost = 32768;
+      const newHash = this._hashPin(cleanPin, meta.salt, newCost);
+      this._writeJson(this.vaultMetaPath, {
+        ...meta,
+        version: 2,
+        encSalt,
+        cost: newCost,
+        hash: newHash,
+        failedAttempts: 0,
+        lockedUntil: 0
+      });
+      this._vaultKey = this._deriveVaultKey(cleanPin, encSalt, newCost);
+      this.vaultEntries = legacyEntries;
+      this.vaultUnlocked = true;
+      this._saveVaultEncrypted();
+    } else {
+      if (meta.failedAttempts || meta.lockedUntil) {
+        this._writeJson(this.vaultMetaPath, { ...meta, failedAttempts: 0, lockedUntil: 0 });
+      }
+      this._vaultKey = this._deriveVaultKey(cleanPin, meta.encSalt, currentCost);
+      this.vaultEntries = this._loadVaultDecrypted(this._vaultKey);
+      this.vaultUnlocked = true;
+    }
+
     this._resetAutoLock();
     return { ok: true, status: this.getVaultStatus(), entries: this.getVaultEntriesMasked() };
   }
@@ -580,6 +693,10 @@ class MuseStorage {
   lockVault() {
     this.vaultUnlocked = false;
     this.vaultEntries = [];
+    if (this._vaultKey) {
+      try { this._vaultKey.fill(0); } catch {}
+      this._vaultKey = null;
+    }
     if (this.vaultLockTimer) {
       clearTimeout(this.vaultLockTimer);
       this.vaultLockTimer = null;
@@ -596,27 +713,35 @@ class MuseStorage {
   }
 
   _saveVaultEncrypted() {
-    const json = JSON.stringify(this.vaultEntries);
-    if (safeStorage.isEncryptionAvailable()) {
-      const encrypted = safeStorage.encryptString(json);
-      fs.writeFileSync(this.vaultPath, encrypted);
-    } else {
-      // Fallback raro se DPAPI indisponível: AES-256-GCM derivado do meta
-      const meta = this._readJson(this.vaultMetaPath, { salt: 'muse-fallback' });
-      const key = crypto.scryptSync(meta.hash || 'muse', meta.salt, 32);
-      const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-      const enc = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      fs.writeFileSync(this.vaultPath, Buffer.concat([Buffer.from('AES1'), iv, tag, enc]));
+    if (!this._vaultKey) {
+      throw new Error('Cofre trancado: chave indisponível para gravação.');
     }
+    const json = JSON.stringify(this.vaultEntries);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this._vaultKey, iv);
+    const enc = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    fs.writeFileSync(this.vaultPath, Buffer.concat([Buffer.from('AES2'), iv, tag, enc]));
   }
 
-  _loadVaultDecrypted() {
+  _loadVaultDecrypted(pinKey = this._vaultKey) {
     if (!fs.existsSync(this.vaultPath)) return [];
     try {
       const raw = fs.readFileSync(this.vaultPath);
-      if (raw.subarray(0, 4).toString('utf8') === 'AES1') {
+      const header = raw.subarray(0, 4).toString('utf8');
+      if (header === 'AES2') {
+        if (!pinKey || raw.length < 32) return [];
+        const iv = raw.subarray(4, 16);
+        const tag = raw.subarray(16, 32);
+        const data = raw.subarray(32);
+        const decipher = crypto.createDecipheriv('aes-256-gcm', pinKey, iv);
+        decipher.setAuthTag(tag);
+        const json = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+        const parsed = JSON.parse(json);
+        return Array.isArray(parsed) ? parsed : [];
+      }
+      // Compatibilidade de migração única para cofres legados (V1)
+      if (header === 'AES1') {
         const meta = this._readJson(this.vaultMetaPath, { salt: 'muse-fallback' });
         const key = crypto.scryptSync(meta.hash || 'muse', meta.salt, 32);
         const iv = raw.subarray(4, 16);
@@ -625,11 +750,13 @@ class MuseStorage {
         const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
         decipher.setAuthTag(tag);
         const json = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-        return JSON.parse(json);
+        const parsed = JSON.parse(json);
+        return Array.isArray(parsed) ? parsed : [];
       }
       if (safeStorage.isEncryptionAvailable()) {
         const json = safeStorage.decryptString(raw);
-        return JSON.parse(json);
+        const parsed = JSON.parse(json);
+        return Array.isArray(parsed) ? parsed : [];
       }
     } catch {}
     return [];
@@ -708,27 +835,25 @@ class MuseStorage {
       try { fs.unlinkSync(this.geminiKeyPath); } catch {}
       return { ok: true, hasKey: false };
     }
+    if (!safeStorage.isEncryptionAvailable()) {
+      return { ok: false, error: 'Criptografia do sistema operacional indisponível. Chave não salva em texto puro.' };
+    }
     try {
       fs.mkdirSync(this.dir, { recursive: true });
-      if (safeStorage.isEncryptionAvailable()) {
-        fs.writeFileSync(this.geminiKeyPath, safeStorage.encryptString(clean));
-      } else {
-        fs.writeFileSync(this.geminiKeyPath, Buffer.from(clean, 'utf8'));
-      }
+      const encrypted = safeStorage.encryptString(clean);
+      fs.writeFileSync(this.geminiKeyPath, Buffer.concat([Buffer.from('DPAPI1:'), encrypted]));
       return { ok: true, hasKey: true };
-    } catch (err) {
-      return { ok: false, error: err.message };
+    } catch {
+      return { ok: false, error: 'Falha ao salvar a chave da API de forma segura.' };
     }
   }
 
   getGeminiKey() {
-    if (!fs.existsSync(this.geminiKeyPath)) return '';
+    if (!fs.existsSync(this.geminiKeyPath) || !safeStorage.isEncryptionAvailable()) return '';
     try {
       const raw = fs.readFileSync(this.geminiKeyPath);
-      if (safeStorage.isEncryptionAvailable()) {
-        return safeStorage.decryptString(raw).trim();
-      }
-      return raw.toString('utf8').trim();
+      const payload = raw.subarray(0, 7).toString('utf8') === 'DPAPI1:' ? raw.subarray(7) : raw;
+      return safeStorage.decryptString(payload).trim();
     } catch {
       return '';
     }

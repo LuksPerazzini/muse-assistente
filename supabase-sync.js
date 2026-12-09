@@ -9,6 +9,21 @@ const path = require('node:path');
 const DEFAULT_SUPABASE_URL = 'https://uvhcjjyphvcnprxxvwih.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_JlAn6kubRrfBzOykQXfsCQ_weiAeNgD';
 
+function isSafeSupabaseUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    // Bloqueia IPs literais (IPv4 e IPv6) para evitar SSRF em redes internas / metadata
+    if (host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
@@ -49,7 +64,7 @@ class MuseSupabaseSync {
       const parsed = JSON.parse(raw);
       const url = String(parsed.url || '').trim().replace(/\/+$/, '');
       const publishableKey = String(parsed.publishableKey || '').trim();
-      if (url && publishableKey) {
+      if (url && publishableKey && isSafeSupabaseUrl(url)) {
         return { url, publishableKey, whatsappPaired: Boolean(parsed.whatsappPaired) };
       }
       if (parsed.whatsappPaired) {
@@ -102,57 +117,52 @@ class MuseSupabaseSync {
   _encrypt(value) {
     if (value === null || value === undefined || value === '') return value;
     const str = String(value);
-    if (!this.e2eeKey || str.startsWith('e2ee:v1:')) return str;
-    try {
-      const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', this.e2eeKey, iv);
-      const enc = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      const combined = Buffer.concat([enc, tag]);
-      return `e2ee:v1:${iv.toString('base64')}:${combined.toString('base64')}`;
-    } catch {
-      return str;
+    if (str.startsWith('e2ee:v1:')) return str;
+    if (!this.e2eeKey) {
+      throw new Error('Chave E2EE indisponível; envio abortado para evitar texto puro.');
     }
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.e2eeKey, iv);
+    const enc = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    const combined = Buffer.concat([enc, tag]);
+    return `e2ee:v1:${iv.toString('base64')}:${combined.toString('base64')}`;
   }
 
   _decrypt(value) {
     if (typeof value !== 'string') return value === null || value === undefined ? '' : String(value);
-    if (!this.e2eeKey || !value.startsWith('e2ee:v1:')) return value;
+    if (!value.startsWith('e2ee:v1:')) return value;
+    if (!this.e2eeKey) return '[Conteúdo criptografado]';
     const parts = value.split(':');
-    if (parts.length !== 4) return value;
+    if (parts.length !== 4) return '[Conteúdo criptografado inválido]';
     try {
       const iv = Buffer.from(parts[2], 'base64');
       const combined = Buffer.from(parts[3], 'base64');
-      if (combined.length < 17) return value;
+      if (iv.length !== 12 || combined.length < 16) return '[Conteúdo criptografado inválido]';
       const tag = combined.subarray(combined.length - 16);
       const ciphertext = combined.subarray(0, combined.length - 16);
       const decipher = crypto.createDecipheriv('aes-256-gcm', this.e2eeKey, iv);
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
     } catch {
-      return value;
+      return '[Conteúdo criptografado indisponível]';
     }
   }
 
   _saveLocalToken(userId, token) {
+    if (!safeStorage.isEncryptionAvailable()) return;
     try {
       const json = JSON.stringify({ userId, token });
       fs.mkdirSync(this.dir, { recursive: true });
-      if (safeStorage.isEncryptionAvailable()) {
-        fs.writeFileSync(this.tokenPath, safeStorage.encryptString(json));
-      } else {
-        fs.writeFileSync(this.tokenPath, Buffer.from(json, 'utf8'));
-      }
+      fs.writeFileSync(this.tokenPath, safeStorage.encryptString(json));
     } catch {}
   }
 
   _loadLocalToken(expectedUserId) {
-    if (!fs.existsSync(this.tokenPath)) return '';
+    if (!fs.existsSync(this.tokenPath) || !safeStorage.isEncryptionAvailable()) return '';
     try {
       const raw = fs.readFileSync(this.tokenPath);
-      const json = safeStorage.isEncryptionAvailable()
-        ? safeStorage.decryptString(raw)
-        : raw.toString('utf8');
+      const json = safeStorage.decryptString(raw);
       const parsed = JSON.parse(json);
       if (parsed && parsed.userId === expectedUserId && typeof parsed.token === 'string' && parsed.token.length >= 20) {
         return parsed.token;
@@ -268,21 +278,16 @@ class MuseSupabaseSync {
         refresh_token: session.refresh_token
       });
       fs.mkdirSync(this.dir, { recursive: true });
-      if (safeStorage.isEncryptionAvailable()) {
-        fs.writeFileSync(this.sessionPath, safeStorage.encryptString(json));
-      } else {
-        fs.writeFileSync(this.sessionPath, Buffer.from(json, 'utf8'));
-      }
+      if (!safeStorage.isEncryptionAvailable()) return;
+      fs.writeFileSync(this.sessionPath, safeStorage.encryptString(json));
     } catch {}
   }
 
   _loadSession() {
-    if (!fs.existsSync(this.sessionPath)) return null;
+    if (!fs.existsSync(this.sessionPath) || !safeStorage.isEncryptionAvailable()) return null;
     try {
       const raw = fs.readFileSync(this.sessionPath);
-      const json = safeStorage.isEncryptionAvailable()
-        ? safeStorage.decryptString(raw)
-        : raw.toString('utf8');
+      const json = safeStorage.decryptString(raw);
       return JSON.parse(json);
     } catch {
       return null;
@@ -321,6 +326,12 @@ class MuseSupabaseSync {
     const cleanEmail = String(email || '').trim();
     const cleanPassword = String(password || '');
 
+    if (!isSafeSupabaseUrl(targetUrl)) {
+      return { ok: false, error: 'URL do Supabase inválida (exige HTTPS público).' };
+    }
+    if (!targetKey) {
+      return { ok: false, error: 'Publishable Key do Supabase inválida.' };
+    }
     if (!cleanEmail || !cleanPassword) {
       return { ok: false, error: 'Informe seu e-mail e crie uma senha (mín. 6 caracteres).' };
     }
@@ -362,8 +373,8 @@ class MuseSupabaseSync {
     const cleanEmail = String(email || '').trim();
     const cleanPassword = String(password || '');
 
-    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-      return { ok: false, error: 'URL do Supabase inválida.' };
+    if (!isSafeSupabaseUrl(targetUrl)) {
+      return { ok: false, error: 'URL do Supabase inválida (exige HTTPS público).' };
     }
     if (!targetKey) {
       return { ok: false, error: 'Publishable Key do Supabase inválida.' };
@@ -458,6 +469,7 @@ class MuseSupabaseSync {
       const { data, error } = await this.supabase
         .from('tasks')
         .select('*')
+        .eq('owner_id', this.user.id)
         .order('created_at', { ascending: false })
         .limit(200);
       if (error || !Array.isArray(data)) return null;
@@ -486,12 +498,12 @@ class MuseSupabaseSync {
 
   async deleteTask(id) {
     if (!this.user || !this.supabase || !id) return;
-    try { await this.supabase.from('tasks').delete().eq('id', id); } catch {}
+    try { await this.supabase.from('tasks').delete().eq('id', id).eq('owner_id', this.user.id); } catch {}
   }
 
   async clearDoneTasks() {
     if (!this.user || !this.supabase) return;
-    try { await this.supabase.from('tasks').delete().eq('status', 'done'); } catch {}
+    try { await this.supabase.from('tasks').delete().eq('status', 'done').eq('owner_id', this.user.id); } catch {}
   }
 
   async pullAll() {
@@ -516,6 +528,7 @@ class MuseSupabaseSync {
       const { data, error } = await this.supabase
         .from('reminders')
         .select('*')
+        .eq('owner_id', this.user.id)
         .order('remind_at', { ascending: true })
         .limit(100);
       if (error || !Array.isArray(data)) return null;
@@ -550,12 +563,12 @@ class MuseSupabaseSync {
 
   async deleteReminder(id) {
     if (!this.user || !this.supabase || !id) return;
-    try { await this.supabase.from('reminders').delete().eq('id', id); } catch {}
+    try { await this.supabase.from('reminders').delete().eq('id', id).eq('owner_id', this.user.id); } catch {}
   }
 
   async clearFiredReminders() {
     if (!this.user || !this.supabase) return;
-    try { await this.supabase.from('reminders').delete().eq('fired', true); } catch {}
+    try { await this.supabase.from('reminders').delete().eq('fired', true).eq('owner_id', this.user.id); } catch {}
   }
 
   async pullContacts() {
@@ -564,6 +577,7 @@ class MuseSupabaseSync {
       const { data, error } = await this.supabase
         .from('contacts')
         .select('*')
+        .eq('owner_id', this.user.id)
         .order('created_at', { ascending: true })
         .limit(200);
       if (error || !Array.isArray(data)) return null;
@@ -599,7 +613,7 @@ class MuseSupabaseSync {
 
   async deleteContact(id) {
     if (!this.user || !this.supabase || !id) return;
-    try { await this.supabase.from('contacts').delete().eq('id', id); } catch {}
+    try { await this.supabase.from('contacts').delete().eq('id', id).eq('owner_id', this.user.id); } catch {}
   }
 
   async pullEmailDrafts() {
@@ -608,6 +622,7 @@ class MuseSupabaseSync {
       const { data, error } = await this.supabase
         .from('email_drafts')
         .select('*')
+        .eq('owner_id', this.user.id)
         .order('created_at', { ascending: false })
         .limit(60);
       if (error || !Array.isArray(data)) return null;
@@ -648,7 +663,7 @@ class MuseSupabaseSync {
 
   async deleteEmailDraft(id) {
     if (!this.user || !this.supabase || !id) return;
-    try { await this.supabase.from('email_drafts').delete().eq('id', id); } catch {}
+    try { await this.supabase.from('email_drafts').delete().eq('id', id).eq('owner_id', this.user.id); } catch {}
   }
 
   async logMessage(role, content) {

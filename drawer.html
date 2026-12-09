@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' mediastream:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self';">
   <title>Muse Assistente</title>
   <style>
     :root {
@@ -1003,7 +1004,7 @@
             <input id="vfTitle" placeholder="Serviço / Site (ex: Gmail, Banco, VPN)" required>
             <input id="vfUser" placeholder="Usuário / E-mail">
             <div class="row">
-              <input id="vfPass" type="text" placeholder="Senha" required>
+              <input id="vfPass" type="password" autocomplete="new-password" placeholder="Senha" required>
               <button type="button" class="btn" id="vfGenBtn" style="flex:0 0 auto;">🎲 Gerar</button>
             </div>
             <input id="vfNote" placeholder="Nota opcional">
@@ -1036,6 +1037,7 @@
       let vaultStatus = { configured: false, unlocked: false };
       let vaultEntries = [];
       let revealedSecrets = new Map();
+      let revealTimers = new Map();
       let toastTimer = null;
 
       // Estado IA
@@ -1141,10 +1143,12 @@
         cloudPairedBadge.style.display = on && paired ? 'flex' : 'none';
         cloudQrToggleBtn.style.display = on && !paired ? 'inline-flex' : 'none';
         if (!on) {
-          cloudQrBox.style.display = 'none';
+          clearPairingSecrets();
           if (cloudStatus && cloudStatus.isCustomServer) {
             if (cloudStatus.url && !cloudUrl.value) cloudUrl.value = cloudStatus.url;
-            if (cloudStatus.publishableKey && !cloudKey.value) cloudKey.value = cloudStatus.publishableKey;
+            if (cloudStatus.publishableKey && !cloudKey.value) {
+              cloudKey.placeholder = 'Publishable Key já configurada (deixe vazio p/ manter)';
+            }
           }
         }
       }
@@ -1182,8 +1186,32 @@
         return `${Math.floor(diff / 86400)}d`;
       }
 
+      function clearPairingSecrets() {
+        lastPairingPrompt = '';
+        lastPairingToken = '';
+        cloudTokenDisplay.textContent = '';
+        cloudQrImg.removeAttribute('src');
+        cloudQrBox.style.display = 'none';
+      }
+
+      function clearRevealedSecrets(shouldRender = true) {
+        if (revealedSecrets.size === 0) return;
+        for (const t of revealTimers.values()) clearTimeout(t);
+        revealTimers.clear();
+        revealedSecrets.clear();
+        if (shouldRender && vaultStatus.unlocked) renderVault();
+      }
+
+      function clearSensitiveUi() {
+        clearRevealedSecrets(true);
+        clearPairingSecrets();
+        if (vaultPinInput) vaultPinInput.value = '';
+        if (aiKeyInput) aiKeyInput.value = '';
+      }
+
       function switchTab(tab) {
         if (!['ai', 'mail', 'tasks', 'clipboard', 'docs', 'vault'].includes(tab)) return;
+        if (activeTab === 'vault' && tab !== 'vault') clearRevealedSecrets(true);
         activeTab = tab;
         document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
         document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
@@ -1218,7 +1246,7 @@
             const srcBadge = d.source === 'whatsapp' || d.source === 'muse' ? ' · WhatsApp' : '';
             card.innerHTML = `
               <div class="draft-meta">
-                <span>${statusText}${srcBadge}${d.toName ? ` · ${d.toName}` : ''}</span>
+                <span class="draft-meta-txt"></span>
                 <button class="mini-btn del" title="Excluir rascunho">×</button>
               </div>
               <input class="df-to" type="email" placeholder="Destinatário (ex: nome@empresa.com)">
@@ -1230,6 +1258,7 @@
                 <button type="button" class="btn df-copy" title="Copiar texto do e-mail">📋 Copiar</button>
               </div>
             `;
+            card.querySelector('.draft-meta-txt').textContent = `${statusText}${srcBadge}${d.toName ? ` · ${d.toName}` : ''}`;
             const toInput = card.querySelector('.df-to');
             const subjInput = card.querySelector('.df-subj');
             const bodyInput = card.querySelector('.df-body');
@@ -1389,17 +1418,22 @@
         for (const task of filtered) {
           const row = document.createElement('div');
           row.className = `item${task.done ? ' done' : ''}`;
+          const prio = ['high', 'medium', 'low'].includes(task.priority) ? task.priority : 'medium';
           row.innerHTML = `
-            <button type="button" class="task-check" title="${task.done ? 'Reabrir' : 'Concluir'}">${task.done ? '✓' : ''}</button>
+            <button type="button" class="task-check"></button>
             <div class="item-main">
-              <div class="item-title"><span class="prio-dot prio-${task.priority || 'medium'}"></span><span class="t-txt"></span></div>
-              <div class="item-sub">${prioLabels[task.priority] || 'Média'}${task.due ? ` · ${task.due}` : ''}</div>
+              <div class="item-title"><span class="prio-dot prio-${prio}"></span><span class="t-txt"></span></div>
+              <div class="item-sub"></div>
             </div>
             <div class="item-actions">
               <button class="mini-btn del" title="Remover tarefa">×</button>
             </div>
           `;
+          const checkBtn = row.querySelector('.task-check');
+          checkBtn.title = task.done ? 'Reabrir' : 'Concluir';
+          checkBtn.textContent = task.done ? '✓' : '';
           row.querySelector('.t-txt').textContent = task.title;
+          row.querySelector('.item-sub').textContent = `${prioLabels[prio]}${task.due ? ` · ${task.due}` : ''}`;
 
           const toggleHandler = async (e) => {
             e.stopPropagation();
@@ -1474,24 +1508,39 @@
             const srcWrap = document.createElement('div');
             srcWrap.className = 'msg-sources';
             for (const src of msg.sources) {
+              let safeUrl = '';
+              try {
+                const parsed = new URL(String(src && src.uri ? src.uri : ''));
+                if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                  safeUrl = parsed.href;
+                }
+              } catch {}
+              if (!safeUrl) continue;
               const btn = document.createElement('button');
               btn.className = 'src-link';
-              btn.textContent = `🔗 ${src.title}`;
-              btn.title = src.uri;
-              btn.addEventListener('click', () => window.museDrawer.openExternal(src.uri));
+              btn.textContent = `🔗 ${src.title || safeUrl}`;
+              btn.title = safeUrl;
+              btn.addEventListener('click', () => window.museDrawer.openExternal(safeUrl));
               srcWrap.appendChild(btn);
             }
-            el.appendChild(srcWrap);
+            if (srcWrap.childNodes.length > 0) el.appendChild(srcWrap);
           }
 
           if (msg.role === 'model' && !msg.pending) {
             const footer = document.createElement('div');
             footer.className = 'msg-footer';
-            footer.innerHTML = `<span>${msg.model || 'Gemini Flash'}</span><button class="mini-btn" title="Copiar resposta">📋</button>`;
-            footer.querySelector('button').addEventListener('click', async () => {
+            const modelSpan = document.createElement('span');
+            modelSpan.textContent = msg.model || 'Gemini Flash';
+            const copyBtn = document.createElement('button');
+            copyBtn.className = 'mini-btn';
+            copyBtn.title = 'Copiar resposta';
+            copyBtn.textContent = '📋';
+            copyBtn.addEventListener('click', async () => {
               await window.museDrawer.copyClip(msg.text);
               showToast('Resposta copiada!');
             });
+            footer.appendChild(modelSpan);
+            footer.appendChild(copyBtn);
             el.appendChild(footer);
           }
           chatFeed.appendChild(el);
@@ -1786,18 +1835,23 @@
           row.querySelector('.eye').addEventListener('click', async (e) => {
             e.stopPropagation();
             if (revealedSecrets.has(entry.id)) {
+              clearTimeout(revealTimers.get(entry.id));
+              revealTimers.delete(entry.id);
               revealedSecrets.delete(entry.id);
               renderVault();
               return;
             }
             const secret = await window.museDrawer.vaultRevealSecret(entry.id);
             if (secret) {
+              clearTimeout(revealTimers.get(entry.id));
               revealedSecrets.set(entry.id, secret);
               renderVault();
-              setTimeout(() => {
+              const timerId = setTimeout(() => {
+                revealTimers.delete(entry.id);
                 revealedSecrets.delete(entry.id);
                 renderVault();
               }, 5000);
+              revealTimers.set(entry.id, timerId);
             }
           });
           row.querySelector('.del').addEventListener('click', async (e) => {
@@ -1821,11 +1875,21 @@
       }
 
       // ==================== EVENTOS ====================
-      document.getElementById('closeBtn').addEventListener('click', () => window.museDrawer.close());
+      document.getElementById('closeBtn').addEventListener('click', () => {
+        clearSensitiveUi();
+        window.museDrawer.close();
+      });
       document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
 
       window.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') window.museDrawer.close();
+        if (e.key === 'Escape') {
+          clearSensitiveUi();
+          window.museDrawer.close();
+        }
+      });
+      window.addEventListener('blur', () => clearRevealedSecrets(true));
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) clearSensitiveUi();
       });
 
       clipSearch.addEventListener('input', renderClipboard);
@@ -2177,6 +2241,10 @@
           showToast((res && res.error) || 'Erro ao gerar QR Code.', 3000);
           return false;
         }
+        if (typeof res.qrDataUrl !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(res.qrDataUrl)) {
+          showToast('QR Code inválido recebido.', 3000);
+          return false;
+        }
         cloudQrImg.src = res.qrDataUrl;
         lastPairingPrompt = res.promptText || '';
         lastPairingToken = res.token || '';
@@ -2187,7 +2255,7 @@
 
       cloudQrToggleBtn.addEventListener('click', async () => {
         if (cloudQrBox.style.display === 'flex') {
-          cloudQrBox.style.display = 'none';
+          clearPairingSecrets();
           return;
         }
         await loadWhatsAppQr(false);
@@ -2261,6 +2329,7 @@
       });
 
       cloudLogoutBtn.addEventListener('click', async () => {
+        clearPairingSecrets();
         cloudStatus = await window.museDrawer.cloudSignOut();
         renderCloudStatus();
         cloudPopover.classList.remove('open');
