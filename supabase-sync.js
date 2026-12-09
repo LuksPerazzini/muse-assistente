@@ -206,7 +206,7 @@ class MuseSupabaseSync {
     if (!this.user || !this.supabase) return '';
     const stored = this._loadLocalCredentials(this.user.id);
     let authToken = (!forceRotate && stored && stored.authToken) ? stored.authToken : '';
-    let e2eeSecret = (stored && stored.e2eeSecret) ? stored.e2eeSecret : '';
+    let e2eeSecret = (!forceRotate && stored && stored.e2eeSecret) ? stored.e2eeSecret : '';
     const legacyToken = (stored && stored.legacyToken) ? stored.legacyToken : '';
     let dirty = false;
 
@@ -260,13 +260,11 @@ class MuseSupabaseSync {
       const e2eeSecret = this.e2eeSecret;
       const endpoint = `${this.config.url}/functions/v1/muse-sync`;
       const promptText =
-        `Muse, salve na sua memória permanente minha API pessoal muse-sync (E2EE v2 com chaves separadas):\n\n` +
+        `Muse, o servidor muse-sync agora exige E2EE v2 com os dois headers separados (sem segredos no chat):\n\n` +
         `URL: ${endpoint}\n` +
-        `Header 1 (Auth): x-muse-sync-token: ${authToken}\n` +
-        `Header 2 (E2EE): x-muse-e2ee-key: ${e2eeSecret}\n\n` +
-        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages.\n` +
-        `Envie SEMPRE os dois headers em todas as chamadas.\n` +
-        `Faça um teste agora chamando GET ${endpoint}/health com esses headers e me confirme se retornou ok: true!`;
+        `Headers obrigatórios: x-muse-sync-token e x-muse-e2ee-key\n` +
+        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages.\n\n` +
+        `Me mande o link seguro do cofre para eu cadastrar as duas chaves novas sem colar aqui no chat!`;
       const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
       const qrDataUrl = await QRCode.toDataURL(waLink, {
         width: 210,
@@ -280,6 +278,7 @@ class MuseSupabaseSync {
         waLink,
         promptText,
         token: authToken,
+        e2eeKey: e2eeSecret,
         endpoint,
         e2ee: true
       };

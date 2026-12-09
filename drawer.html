@@ -820,17 +820,22 @@
         <button type="button" class="btn primary" id="cloudQrToggleBtn" style="justify-content:center;">📱 Parear WhatsApp (QR Code)</button>
         <div id="cloudQrBox" style="display:none; flex-direction:column; align-items:center; gap:6px; padding:8px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1);">
           <img id="cloudQrImg" alt="QR Code WhatsApp Muse" style="width:168px; height:168px; border-radius:8px; background:#fff; padding:4px;">
-          <div style="font-size:10px; color:var(--muted); text-align:center; line-height:1.35;">1. Aponte a câmera do celular para o QR Code<br>2. Escolha o contato <b>Muse</b> no WhatsApp<br>3. Envie a mensagem pronta!</div>
-          <div style="width:100%; padding:6px 7px; border-radius:8px; background:rgba(0,0,0,0.38); border:1px solid rgba(53,199,89,0.32); display:flex; flex-direction:column; gap:4px;">
+          <div style="font-size:10px; color:var(--muted); text-align:center; line-height:1.35;">1. Envie a mensagem <b>sem segredos</b> ao Muse (QR Code)<br>2. Abra o <b>link seguro do cofre</b> que o Muse enviar<br>3. Cole os dois segredos abaixo lá no cofre (nunca no chat!)</div>
+          <div style="width:100%; padding:6px 7px; border-radius:8px; background:rgba(0,0,0,0.38); border:1px solid rgba(53,199,89,0.32); display:flex; flex-direction:column; gap:5px;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
-              <span style="font-size:9.5px; color:#86efac; font-weight:650;">🔑 SEU TOKEN (x-muse-sync-token)</span>
-              <button type="button" class="btn primary" id="cloudCopyTokenBtn" style="height:21px; padding:0 7px; font-size:10px;">Copiar token</button>
+              <span style="font-size:9.5px; color:#86efac; font-weight:650;">🔑 AUTH (x-muse-sync-token)</span>
+              <button type="button" class="btn primary" id="cloudCopyTokenBtn" style="height:21px; padding:0 7px; font-size:10px;">Copiar Auth</button>
             </div>
-            <code id="cloudTokenDisplay" style="font-size:10px; color:#f3f4f6; word-break:break-all; user-select:all; line-height:1.25;"></code>
+            <code id="cloudTokenDisplay" style="font-size:9.5px; color:#9ca3af; word-break:break-all; line-height:1.2;"></code>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; padding-top:4px; border-top:1px solid rgba(255,255,255,0.08);">
+              <span style="font-size:9.5px; color:#93c5fd; font-weight:650;">🛡️ E2EE (x-muse-e2ee-key)</span>
+              <button type="button" class="btn primary" id="cloudCopyE2eeBtn" style="height:21px; padding:0 7px; font-size:10px;">Copiar E2EE</button>
+            </div>
+            <code id="cloudE2eeDisplay" style="font-size:9.5px; color:#9ca3af; word-break:break-all; line-height:1.2;"></code>
           </div>
           <div class="row" style="width:100%;">
             <button type="button" class="btn" id="cloudCopyPromptBtn" style="flex:1; height:26px; font-size:10.5px; justify-content:center;">📋 Copiar mensagem</button>
-            <button type="button" class="btn" id="cloudRotateTokenBtn" style="flex:1; height:26px; font-size:10.5px; justify-content:center;" title="Gera novo token secreto">🔄 Novo token</button>
+            <button type="button" class="btn" id="cloudRotateTokenBtn" style="flex:1; height:26px; font-size:10.5px; justify-content:center;" title="Gera novas chaves Auth + E2EE">🔄 Novas chaves</button>
           </div>
           <button type="button" class="btn primary" id="cloudDonePairBtn" style="width:100%; height:26px; font-size:10.5px; justify-content:center;">✅ Já pareei meu WhatsApp</button>
         </div>
@@ -1112,6 +1117,8 @@
       const cloudQrImg = document.getElementById('cloudQrImg');
       const cloudTokenDisplay = document.getElementById('cloudTokenDisplay');
       const cloudCopyTokenBtn = document.getElementById('cloudCopyTokenBtn');
+      const cloudE2eeDisplay = document.getElementById('cloudE2eeDisplay');
+      const cloudCopyE2eeBtn = document.getElementById('cloudCopyE2eeBtn');
       const cloudCopyPromptBtn = document.getElementById('cloudCopyPromptBtn');
       const cloudRotateTokenBtn = document.getElementById('cloudRotateTokenBtn');
       const cloudSyncBtn = document.getElementById('cloudSyncBtn');
@@ -1123,6 +1130,7 @@
       let cloudAuthMode = 'signin';
       let lastPairingPrompt = '';
       let lastPairingToken = '';
+      let lastPairingE2ee = '';
 
       function setCloudAuthMode(mode) {
         cloudAuthMode = mode === 'signup' ? 'signup' : 'signin';
@@ -1189,7 +1197,9 @@
       function clearPairingSecrets() {
         lastPairingPrompt = '';
         lastPairingToken = '';
+        lastPairingE2ee = '';
         cloudTokenDisplay.textContent = '';
+        cloudE2eeDisplay.textContent = '';
         cloudQrImg.removeAttribute('src');
         cloudQrBox.style.display = 'none';
       }
@@ -2248,7 +2258,9 @@
         cloudQrImg.src = res.qrDataUrl;
         lastPairingPrompt = res.promptText || '';
         lastPairingToken = res.token || '';
-        cloudTokenDisplay.textContent = lastPairingToken;
+        lastPairingE2ee = res.e2eeKey || '';
+        cloudTokenDisplay.textContent = lastPairingToken ? `${lastPairingToken.slice(0, 12)}••••••••${lastPairingToken.slice(-4)}` : '';
+        cloudE2eeDisplay.textContent = lastPairingE2ee ? `${lastPairingE2ee.slice(0, 11)}••••••••${lastPairingE2ee.slice(-4)}` : '';
         cloudQrBox.style.display = 'flex';
         return true;
       }
@@ -2264,18 +2276,24 @@
       cloudCopyTokenBtn.addEventListener('click', async () => {
         if (!lastPairingToken) return;
         await window.museDrawer.copyClip(lastPairingToken);
-        showToast('🔑 Token copiado!', 2400);
+        showToast('🔑 Token Auth copiado! Cole no cofre seguro do Muse.', 2800);
+      });
+
+      cloudCopyE2eeBtn.addEventListener('click', async () => {
+        if (!lastPairingE2ee) return;
+        await window.museDrawer.copyClip(lastPairingE2ee);
+        showToast('🛡️ Chave E2EE copiada! Cole no cofre seguro do Muse.', 2800);
       });
 
       cloudCopyPromptBtn.addEventListener('click', async () => {
         if (!lastPairingPrompt) return;
         await window.museDrawer.copyClip(lastPairingPrompt);
-        showToast('Mensagem copiada! Cole no chat do Muse no WhatsApp.', 3000);
+        showToast('Mensagem (sem segredos) copiada! Cole no chat do Muse.', 3000);
       });
 
       cloudRotateTokenBtn.addEventListener('click', async () => {
         const ok = await loadWhatsAppQr(true);
-        if (ok) showToast('Novo token E2EE gerado! Escaneie o QR Code novamente.', 3200);
+        if (ok) showToast('Novas chaves Auth + E2EE geradas! Cadastre no cofre seguro do Muse.', 3400);
       });
 
       cloudLoginForm.addEventListener('submit', async (e) => {
