@@ -265,7 +265,8 @@ class MuseSupabaseSync {
         `Muse, o servidor muse-sync agora aceita uma credencial única combinada no header x-muse-sync-token (E2EE v2 com Auth + Chave E2EE separadas internamente no servidor):\n\n` +
         `URL: ${endpoint}\n` +
         `Header único: x-muse-sync-token\n` +
-        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages, /delegated-tasks.\n\n` +
+        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages, /delegated-tasks.\n` +
+        `Quando eu pedir para passar/delegar uma tarefa para um colega (ex: @Jean), use POST /delegated-tasks com to_name (ou to_email), title, priority e due.\n\n` +
         `Me mande o link seguro do cofre para eu cadastrar essa credencial única sem colar aqui no chat!`;
       const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
       const qrDataUrl = await QRCode.toDataURL(waLink, {
