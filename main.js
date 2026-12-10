@@ -1277,31 +1277,39 @@ function toggleDrawer(initialTab) {
   return true;
 }
 
-function startClipboardMonitor() {
+async function readClipboardTextSafe() {
   try {
-    lastClipboardText = clipboard.readText() || '';
+    const raw = await clipboard.readText();
+    return typeof raw === 'string' ? raw : '';
   } catch {
-    lastClipboardText = '';
+    return '';
   }
+}
 
-  clipTimer = setInterval(() => {
-    if (!storage) return;
+function startClipboardMonitor() {
+  readClipboardTextSafe().then((initial) => {
+    lastClipboardText = initial;
+  });
+
+  let clipChecking = false;
+  clipTimer = setInterval(async () => {
+    if (!storage || clipChecking) return;
     // Pula checagem de clipboard se o PC estiver ocioso há mais de 5s
     if (powerMonitor.getSystemIdleTime() > 5) return;
-    let text = '';
+    clipChecking = true;
     try {
-      text = clipboard.readText() || '';
-    } catch {
-      return;
-    }
-    if (!text || text === lastClipboardText) return;
-    lastClipboardText = text;
+      const text = await readClipboardTextSafe();
+      if (!text || text === lastClipboardText) return;
+      lastClipboardText = text;
 
-    // Nunca grava no histórico uma senha copiada do Cofre
-    if (ignoredSecretText && text === ignoredSecretText) return;
+      // Nunca grava no histórico uma senha copiada do Cofre
+      if (ignoredSecretText && text === ignoredSecretText) return;
 
-    if (storage.addClipboardText(text)) {
-      notifyDrawer('drawer:clipboard-updated', storage.getClipboard());
+      if (storage.addClipboardText(text)) {
+        notifyDrawer('drawer:clipboard-updated', storage.getClipboard());
+      }
+    } finally {
+      clipChecking = false;
     }
   }, 1000);
 }
@@ -1711,9 +1719,10 @@ ipcMain.handle('drawer:vault-copy-secret', (_, id) => {
   clipboard.writeText(secret);
 
   if (secretClearTimer) clearTimeout(secretClearTimer);
-  secretClearTimer = setTimeout(() => {
+  secretClearTimer = setTimeout(async () => {
     try {
-      if (clipboard.readText() === ignoredSecretText) {
+      const currentClip = await readClipboardTextSafe();
+      if (currentClip === ignoredSecretText) {
         clipboard.writeText('');
         lastClipboardText = '';
       }
