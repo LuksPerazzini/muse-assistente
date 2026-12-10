@@ -166,6 +166,19 @@ class MuseStorage {
     return this.docs;
   }
 
+  setDocCloudInfo(id, cloudFileId) {
+    const doc = this.docs.find((d) => d.id === id);
+    if (!doc) return this.docs;
+    doc.cloudFileId = cloudFileId || '';
+    doc.cloudUploadedAt = cloudFileId ? Date.now() : 0;
+    this._writeJson(this.docsPath, this.docs);
+    return this.docs;
+  }
+
+  getDocById(id) {
+    return this.docs.find((d) => d.id === id) || null;
+  }
+
   deleteDoc(id) {
     this.docs = this.docs.filter((d) => d.id !== id);
     this._writeJson(this.docsPath, this.docs);

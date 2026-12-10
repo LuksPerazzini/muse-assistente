@@ -24,6 +24,36 @@ function isSafeSupabaseUrl(rawUrl) {
   }
 }
 
+const MAX_CLOUD_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+const BLOCKED_UPLOAD_EXTS = new Set([
+  '.exe', '.bat', '.cmd', '.com', '.pif', '.ps1', '.psm1', '.psd1',
+  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk',
+  '.msc', '.msi', '.msp', '.scr', '.cpl', '.reg', '.jar', '.dll', '.sys'
+]);
+const MIME_BY_EXT = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.csv': 'text/csv',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.zip': 'application/zip'
+};
+
+function guessMimeType(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
 function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
@@ -265,8 +295,9 @@ class MuseSupabaseSync {
         `Muse, o servidor muse-sync agora aceita uma credencial única combinada no header x-muse-sync-token (E2EE v2 com Auth + Chave E2EE separadas internamente no servidor):\n\n` +
         `URL: ${endpoint}\n` +
         `Header único: x-muse-sync-token\n` +
-        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages, /delegated-tasks.\n` +
-        `Quando eu pedir para passar/delegar uma tarefa para um colega (ex: @Jean), use POST /delegated-tasks com to_name (ou to_email), title, priority e due.\n\n` +
+        `Rotas: GET/POST/PATCH/DELETE /tasks, /contacts, /email-drafts, /reminders, /messages, /delegated-tasks, /files.\n` +
+        `Quando eu pedir para passar/delegar uma tarefa para um colega (ex: @Jean), use POST /delegated-tasks com to_name (ou to_email), title, priority e due.\n` +
+        `Quando eu pedir um arquivo que salvei no PC (PDF, Word, Excel), use GET /files para listar e GET /files/:id/link para gerar o link temporário de download.\n\n` +
         `Me mande o link seguro do cofre para eu cadastrar essa credencial única sem colar aqui no chat!`;
       const waLink = `https://wa.me/?text=${encodeURIComponent(promptText)}`;
       const qrDataUrl = await QRCode.toDataURL(waLink, {
@@ -839,6 +870,83 @@ class MuseSupabaseSync {
   async deleteEmailDraft(id) {
     if (!this.user || !this.supabase || !id) return;
     try { await this.supabase.from('email_drafts').delete().eq('id', id).eq('owner_id', this.user.id); } catch {}
+  }
+
+  async uploadUserFile(localFilePath, displayName = '') {
+    if (!this.user || !this.supabase || !this.e2eeKey) {
+      return { ok: false, error: 'Conecte sua conta na nuvem primeiro.' };
+    }
+    if (typeof localFilePath !== 'string' || !localFilePath.trim()) {
+      return { ok: false, error: 'Arquivo inválido.' };
+    }
+    const resolved = path.resolve(localFilePath.trim());
+    let stat;
+    try {
+      stat = fs.lstatSync(resolved);
+    } catch {
+      return { ok: false, error: 'Arquivo não encontrado.' };
+    }
+    if (!stat.isFile()) return { ok: false, error: 'Apenas arquivos (não pastas) podem ser enviados.' };
+    if (stat.size <= 0) return { ok: false, error: 'Arquivo vazio.' };
+    if (stat.size > MAX_CLOUD_FILE_BYTES) {
+      return { ok: false, error: 'Arquivo excede o limite de 25 MB para envio ao WhatsApp.' };
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    if (BLOCKED_UPLOAD_EXTS.has(ext)) {
+      return { ok: false, error: `Tipo de arquivo bloqueado por segurança (${ext}).` };
+    }
+
+    const fileId = crypto.randomUUID();
+    const safeExt = /^[a-z0-9.]{1,12}$/i.test(ext) ? ext : '.bin';
+    const storagePath = `${this.user.id}/${fileId}${safeExt}`;
+    const mimeType = guessMimeType(resolved);
+    const cleanName = String(displayName || path.basename(resolved)).trim().slice(0, 220) || 'arquivo';
+
+    try {
+      const buffer = fs.readFileSync(resolved);
+      const { error: uploadErr } = await this.supabase.storage
+        .from('user-files')
+        .upload(storagePath, buffer, {
+          contentType: mimeType,
+          upsert: false
+        });
+      if (uploadErr) {
+        return { ok: false, error: `Erro no upload: ${uploadErr.message}` };
+      }
+
+      const { error: dbErr } = await this.supabase.from('user_files').insert({
+        id: fileId,
+        owner_id: this.user.id,
+        name: this._encrypt(cleanName),
+        storage_path: storagePath,
+        mime_type: mimeType,
+        size_bytes: stat.size,
+        source: 'electron'
+      });
+      if (dbErr) {
+        await this.supabase.storage.from('user-files').remove([storagePath]).catch(() => {});
+        return { ok: false, error: `Erro ao registrar arquivo: ${dbErr.message}` };
+      }
+      return { ok: true, id: fileId, storagePath, name: cleanName, sizeBytes: stat.size };
+    } catch {
+      return { ok: false, error: 'Falha ao enviar arquivo para a nuvem.' };
+    }
+  }
+
+  async deleteUserFile(cloudFileId) {
+    if (!this.user || !this.supabase || !cloudFileId) return;
+    try {
+      const { data } = await this.supabase
+        .from('user_files')
+        .delete()
+        .eq('id', cloudFileId)
+        .eq('owner_id', this.user.id)
+        .select('storage_path')
+        .maybeSingle();
+      if (data && data.storage_path) {
+        await this.supabase.storage.from('user-files').remove([data.storage_path]).catch(() => {});
+      }
+    } catch {}
   }
 
   async logMessage(role, content) {

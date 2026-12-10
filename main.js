@@ -928,7 +928,22 @@ function createTray() {
   rebuildTrayMenu(currentState);
 }
 
-// Drop Zone handler: salva no Muse Inbox + copia caminho para colar no Antigravity
+function autoUploadDocToCloud(localPath, originalName = '') {
+  if (!cloudSync || !cloudSync.getStatus().connected || !storage) return;
+  const resolved = path.resolve(localPath);
+  const doc = storage.getDocs().find((d) => d && typeof d.path === 'string' && path.resolve(d.path).toLowerCase() === resolved.toLowerCase());
+  if (!doc || doc.isDir || doc.cloudFileId) return;
+  const displayName = originalName || doc.name;
+  cloudSync.uploadUserFile(resolved, displayName).then((res) => {
+    if (res && res.ok && storage) {
+      const updated = storage.setDocCloudInfo(doc.id, res.id);
+      notifyDrawer('drawer:docs-updated', updated);
+      sendToRenderer('muse:fx', { type: 'info', text: `☁️ ${displayName.slice(0, 32)} pronto p/ WhatsApp!` });
+    }
+  }).catch(() => {});
+}
+
+// Drop Zone handler: salva no Muse Inbox + sobe p/ nuvem automaticamente (WhatsApp) + copia caminho
 function handleDroppedFiles(filePaths) {
   if (!Array.isArray(filePaths) || filePaths.length === 0) return { ok: false };
   const inboxDir = path.resolve(getInboxDir());
@@ -949,7 +964,10 @@ function handleDroppedFiles(filePaths) {
       if (!dest.toLowerCase().startsWith(inboxPrefix)) continue;
       fs.copyFileSync(resolvedSrc, dest, fs.constants.COPYFILE_EXCL);
       saved.push(dest);
-      if (storage) storage.addDoc(dest, 'Inbox');
+      if (storage) {
+        storage.addDoc(dest, 'Inbox');
+        autoUploadDocToCloud(dest, base);
+      }
     } catch {}
   }
   if (saved.length > 0) {
@@ -1564,7 +1582,10 @@ ipcMain.handle('drawer:pick-files', async () => {
       properties: ['openFile', 'multiSelections']
     });
     if (!res.canceled && res.filePaths.length > 0 && storage) {
-      for (const fp of res.filePaths) storage.addDoc(fp);
+      for (const fp of res.filePaths) {
+        storage.addDoc(fp);
+        autoUploadDocToCloud(fp, path.basename(fp));
+      }
     }
   } finally {
     dialogOpen = false;
@@ -1600,7 +1621,11 @@ ipcMain.handle('drawer:pick-folder', async () => {
 ipcMain.handle('drawer:add-doc-paths', (_, filePaths) => {
   if (Array.isArray(filePaths) && storage) {
     for (const fp of filePaths.slice(0, 50)) {
-      if (isSafeLocalPath(fp)) storage.addDoc(fp.trim());
+      if (isSafeLocalPath(fp)) {
+        const clean = fp.trim();
+        storage.addDoc(clean);
+        autoUploadDocToCloud(clean, path.basename(clean));
+      }
     }
   }
   return storage ? storage.getDocs() : [];
@@ -1637,7 +1662,26 @@ ipcMain.handle('drawer:copy-doc-path', (_, filePath) => {
 });
 
 ipcMain.handle('drawer:pin-doc', (_, id) => storage ? storage.togglePinDoc(id) : []);
-ipcMain.handle('drawer:del-doc', (_, id) => storage ? storage.deleteDoc(id) : []);
+ipcMain.handle('drawer:upload-doc-cloud', async (_, id) => {
+  if (!storage || !cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  const doc = storage.getDocById(id);
+  if (!doc || doc.isDir) return { ok: false, error: 'Selecione um arquivo válido.' };
+  const res = await cloudSync.uploadUserFile(doc.path, doc.name);
+  if (res && res.ok) {
+    const docs = storage.setDocCloudInfo(doc.id, res.id);
+    notifyDrawer('drawer:docs-updated', docs);
+    return { ok: true, docs };
+  }
+  return res || { ok: false, error: 'Falha ao enviar arquivo.' };
+});
+ipcMain.handle('drawer:del-doc', (_, id) => {
+  if (!storage) return [];
+  const doc = storage.getDocById(id);
+  if (doc && doc.cloudFileId && cloudSync) {
+    cloudSync.deleteUserFile(doc.cloudFileId);
+  }
+  return storage.deleteDoc(id);
+});
 
 // Cofre de Senhas IPCs
 ipcMain.handle('drawer:vault-setup', (_, pin) => storage ? storage.setupVaultPin(pin) : { ok: false });

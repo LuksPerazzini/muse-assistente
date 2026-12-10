@@ -2142,6 +2142,7 @@
               <div class="item-sub"><span class="tag"></span><span class="path-txt"></span></div>
             </div>
             <div class="item-actions">
+              ${!doc.isDir ? `<button class="mini-btn cloud-up" title="${doc.cloudFileId ? 'Já disponível no WhatsApp' : 'Enviar para o WhatsApp'}" style="${doc.cloudFileId ? 'color:#6ee7b7;' : ''}">☁️</button>` : ''}
               <button class="mini-btn reveal" title="Mostrar no Explorador">📂</button>
               <button class="mini-btn copy" title="Copiar caminho">📋</button>
               <button class="mini-btn star ${doc.pinned ? 'on' : ''}" title="${doc.pinned ? 'Desafixar' : 'Fixar'}">★</button>
@@ -2149,8 +2150,28 @@
             </div>
           `;
           row.querySelector('.item-title').textContent = `${icon} ${doc.name}`;
-          row.querySelector('.tag').textContent = doc.tag || (doc.isDir ? 'Pasta' : 'Arq');
+          row.querySelector('.tag').textContent = doc.cloudFileId ? '☁️ WhatsApp' : (doc.tag || (doc.isDir ? 'Pasta' : 'Arq'));
           row.querySelector('.path-txt').textContent = doc.path;
+
+          const cloudBtn = row.querySelector('.cloud-up');
+          if (cloudBtn) {
+            cloudBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              if (doc.cloudFileId) {
+                showToast('☁️ Já está disponível no WhatsApp! Peça ao Muse.');
+                return;
+              }
+              showToast('☁️ Enviando arquivo...');
+              const res = await window.museDrawer.uploadDocCloud(doc.id);
+              if (res && res.ok) {
+                docs = res.docs || docs;
+                renderDocs();
+                showToast('☁️ Arquivo disponível no WhatsApp!');
+              } else {
+                showToast((res && res.error) || 'Erro ao enviar.', 3200);
+              }
+            });
+          }
 
           row.addEventListener('click', async () => {
             const res = await window.museDrawer.openDoc(doc.path);

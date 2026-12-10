@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('museDrawer', {
   revealDoc: (filePath) => ipcRenderer.invoke('drawer:reveal-doc', filePath),
   copyDocPath: (filePath) => ipcRenderer.invoke('drawer:copy-doc-path', filePath),
   pinDoc: (id) => ipcRenderer.invoke('drawer:pin-doc', id),
+  uploadDocCloud: (id) => ipcRenderer.invoke('drawer:upload-doc-cloud', id),
   delDoc: (id) => ipcRenderer.invoke('drawer:del-doc', id),
   getFilePath: (file) => {
     try {
