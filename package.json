@@ -6,6 +6,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "lint": "node --check main.js && node --check storage.js && node --check supabase-sync.js && node --check preload.js && node --check drawer-preload.js",
     "dist": "electron-builder --win nsis"
   },
   "dependencies": {

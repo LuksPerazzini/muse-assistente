@@ -1,16 +1,33 @@
 # Dependencies
 node_modules/
 
-# Build output
+# Build & release outputs
 dist/
+out/
+release/
+build/
+*.exe
+*.blockmap
+latest*.yml
 
-# Personal inbox files and local runtime data
+# Personal inbox, local runtime data, exports and backups
 inbox/
+assistant-data/
+exports/
 *.lnk
+*.bak
+*.backup
 
-# OS / Editor
+# Secrets, keys and certificates
+.env
+.env.*
+*.enc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# OS / Editor / Logs
 .DS_Store
 Thumbs.db
 *.log
-.env
-.env.*
