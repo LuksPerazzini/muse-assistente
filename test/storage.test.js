@@ -105,7 +105,7 @@ test('Cofre: migração transparente do formato legado AES1 para AES2 sem perda 
   assert.ok(upgradedMeta.encSalt);
 });
 
-test('Storage: leitura de JSON corrompido não quebra inicialização e escrita persiste tarefas/clipboard', (t) => {
+test('Storage: JSON corrompido sem backup é preservado em quarentena e bloqueia sobrescrita', (t) => {
   const dir = makeTempDir();
   t.after(() => cleanupTempDir(dir));
 
@@ -115,15 +115,97 @@ test('Storage: leitura de JSON corrompido não quebra inicialização e escrita 
 
   const storage = new MuseStorage(dir);
   assert.deepEqual(storage.getTasks(), []);
+  assert.equal(storage.getStorageHealth().ok, false);
+  assert.ok(storage.getStorageHealth().corruptedFiles.includes('tasks.json'));
 
-  storage.addTask({ title: 'Tarefa de teste', priority: 'high', due: 'hoje' });
-  storage.addClipboardText('texto copiado de teste');
+  // Deve ter criado cópia de quarentena
+  const files = fs.readdirSync(dataDir);
+  assert.ok(files.some((f) => f.startsWith('tasks.json.corrupt-')));
 
-  const reloaded = new MuseStorage(dir);
-  assert.equal(reloaded.getTasks().length, 1);
-  assert.equal(reloaded.getTasks()[0].title, 'Tarefa de teste');
-  assert.equal(reloaded.getClipboard().length, 1);
-  assert.equal(reloaded.getClipboard()[0].text, 'texto copiado de teste');
+  // Tentar salvar em cima de tasks.json corrompido deve ser bloqueado
+  storage.addTask({ title: 'Não deve sobrescrever arquivo corrompido' });
+  assert.equal(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8'), '{json-quebrado');
+});
+
+test('Storage: escrita atômica cria backup .bak e recupera JSON corrompido automaticamente do .bak', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const storage = new MuseStorage(dir);
+  storage.addTask({ title: 'Tarefa 1', priority: 'high' });
+  storage.addTask({ title: 'Tarefa 2', priority: 'low' });
+
+  const dataDir = path.join(dir, 'assistant-data');
+  assert.equal(fs.existsSync(path.join(dataDir, 'tasks.json.bak')), true);
+  assert.equal(fs.readdirSync(dataDir).some((f) => f.endsWith('.tmp')), false);
+
+  // Corrompe tasks.json mantendo .bak válido
+  fs.writeFileSync(path.join(dataDir, 'tasks.json'), 'CORRUPT!!!', 'utf8');
+
+  const recovered = new MuseStorage(dir);
+  assert.ok(recovered.getTasks().length >= 1);
+  assert.ok(recovered.getStorageHealth().warnings.some((w) => w.includes('.bak')));
+});
+
+test('Cofre: vault.enc corrompido nunca é sobrescrito e entra em quarentena', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const storage = new MuseStorage(dir);
+  t.after(() => storage.lockVault());
+  assert.equal(storage.setupVaultPin('pin-seguro-123').ok, true);
+  storage.saveVaultEntry({ title: 'Banco', username: 'u', password: 'p' });
+  storage.lockVault();
+
+  // Remove .bak e corrompe vault.enc
+  const bakPath = `${storage.vaultPath}.bak`;
+  if (fs.existsSync(bakPath)) fs.unlinkSync(bakPath);
+  const corruptBytes = Buffer.from('AES2_DADOS_CORROMPIDOS_AQUI_12345678901234567890');
+  fs.writeFileSync(storage.vaultPath, corruptBytes);
+
+  const unlockRes = storage.unlockVault('pin-seguro-123');
+  assert.equal(unlockRes.ok, false);
+  assert.equal(unlockRes.corrupted, true);
+  assert.equal(storage.vaultUnlocked, false);
+  assert.equal(storage.vaultCorrupted, true);
+
+  // Arquivo original permanece intacto e existe cópia de quarentena
+  assert.deepEqual(fs.readFileSync(storage.vaultPath), corruptBytes);
+  const files = fs.readdirSync(storage.dir);
+  assert.ok(files.some((f) => f.startsWith('vault.enc.corrupt-')));
+  assert.throws(() => storage._saveVaultEncrypted());
+});
+
+test('Storage: merge remoto preserva edições offline mais recentes, ignora _decryptFailed e respeita tombstones', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const storage = new MuseStorage(dir);
+  storage.addTask({ title: 'Tarefa offline', priority: 'medium' });
+  const localTask = storage.getTasks()[0];
+
+  // Edita localmente com timestamp mais recente
+  const newerTs = Date.now() + 10_000;
+  localTask.title = 'Tarefa editada offline';
+  localTask.updatedAt = newerTs;
+
+  // Cria e deleta uma tarefa para gerar tombstone
+  storage.addTask({ title: 'Tarefa para deletar', priority: 'low' });
+  const toDelete = storage.getTasks().find((x) => x.title === 'Tarefa para deletar');
+  storage.deleteTask(toDelete.id);
+
+  // Pull remoto tenta: (1) sobrescrever localTask com versão antiga, (2) ressuscitar deletada, (3) enviar placeholder quebrado, (4) adicionar nova remota
+  const merged = storage.replaceTasksFromRemote([
+    { id: localTask.id, title: 'Versão antiga da nuvem', priority: 'low', due: '', done: false, createdAt: 1000, updatedAt: newerTs - 5000 },
+    { id: toDelete.id, title: 'Tarefa para deletar', priority: 'low', due: '', done: false, createdAt: 1000, updatedAt: Date.now() - 5000 },
+    { id: localTask.id, title: '[Conteúdo criptografado indisponível]', priority: 'medium', due: '', done: false, createdAt: 1000, updatedAt: newerTs + 50_000, _decryptFailed: true },
+    { id: 'remote-new-1', title: 'Tarefa vinda do WhatsApp', priority: 'high', due: 'hoje', done: false, createdAt: Date.now(), updatedAt: Date.now() }
+  ]);
+
+  const keptLocal = merged.find((x) => x.id === localTask.id);
+  assert.equal(keptLocal.title, 'Tarefa editada offline');
+  assert.equal(merged.some((x) => x.id === toDelete.id), false);
+  assert.equal(merged.some((x) => x.id === 'remote-new-1'), true);
 });
 
 test('Storage: chave Gemini recusa persistência em texto puro se DPAPI indisponível', (t) => {

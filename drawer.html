@@ -2787,8 +2787,15 @@
       });
 
       cloudRotateTokenBtn.addEventListener('click', async () => {
+        const confirmed = window.confirm(
+          'Rotacionar chaves E2EE?\n\n' +
+          '• Todos os seus dados na nuvem serão recifrados com a nova chave (com reversão automática em caso de falha).\n' +
+          '• Após concluir, você precisará atualizar a credencial cadastrada no cofre do Muse no WhatsApp.\n\n' +
+          'Deseja continuar?'
+        );
+        if (!confirmed) return;
         const ok = await loadWhatsAppQr(true);
-        if (ok) showToast('Novas chaves Auth + E2EE geradas! Cadastre no cofre seguro do Muse.', 3400);
+        if (ok) showToast('Novas chaves Auth + E2EE geradas e dados recifrados! Atualize no cofre do Muse.', 3800);
       });
 
       cloudLoginForm.addEventListener('submit', async (e) => {

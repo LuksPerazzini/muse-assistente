@@ -160,50 +160,74 @@ class MuseSupabaseSync {
     });
   }
 
-  _encrypt(value) {
+  _encryptWithKey(value, key) {
     if (value === null || value === undefined || value === '') return value;
     const str = String(value);
-    if (str.startsWith('e2ee:v2:') || str.startsWith('e2ee:v1:')) return str;
-    if (!this.e2eeKey) {
+    if (!key) {
       throw new Error('Chave E2EE indisponível; envio abortado para evitar texto puro.');
     }
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', this.e2eeKey, iv);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const enc = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     const combined = Buffer.concat([enc, tag]);
     return `e2ee:v2:${iv.toString('base64')}:${combined.toString('base64')}`;
   }
 
-  _decrypt(value) {
-    if (typeof value !== 'string') return value === null || value === undefined ? '' : String(value);
+  _encrypt(value) {
+    if (value === null || value === undefined || value === '') return value;
+    const str = String(value);
+    if (str.startsWith('e2ee:v2:') || str.startsWith('e2ee:v1:')) return str;
+    return this._encryptWithKey(str, this.e2eeKey);
+  }
+
+  _decryptDetailed(value, { v2Key = this.e2eeKey, v1Key = this.legacyE2eeKey } = {}) {
+    if (typeof value !== 'string') {
+      return { text: value === null || value === undefined ? '' : String(value), failed: false };
+    }
     const isV2 = value.startsWith('e2ee:v2:');
     const isV1 = value.startsWith('e2ee:v1:');
-    if (!isV2 && !isV1) return value;
-    const key = isV2 ? this.e2eeKey : (this.legacyE2eeKey || this.e2eeKey);
-    if (!key) return '[Conteúdo criptografado]';
+    if (!isV2 && !isV1) return { text: value, failed: false };
+    const key = isV2 ? v2Key : (v1Key || v2Key);
+    if (!key) return { text: '[Conteúdo criptografado]', failed: true };
     const parts = value.split(':');
-    if (parts.length !== 4) return '[Conteúdo criptografado inválido]';
+    if (parts.length !== 4) return { text: '[Conteúdo criptografado inválido]', failed: true };
     try {
       const iv = Buffer.from(parts[2], 'base64');
       const combined = Buffer.from(parts[3], 'base64');
-      if (iv.length !== 12 || combined.length < 16) return '[Conteúdo criptografado inválido]';
+      if (iv.length !== 12 || combined.length < 16) {
+        return { text: '[Conteúdo criptografado inválido]', failed: true };
+      }
       const tag = combined.subarray(combined.length - 16);
       const ciphertext = combined.subarray(0, combined.length - 16);
       const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      const text = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      return { text, failed: false };
     } catch {
-      return '[Conteúdo criptografado indisponível]';
+      return { text: '[Conteúdo criptografado indisponível]', failed: true };
     }
+  }
+
+  _decrypt(value) {
+    return this._decryptDetailed(value).text;
+  }
+
+  _writeFileAtomic(filePath, buf) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (fs.existsSync(filePath)) {
+      try { fs.copyFileSync(filePath, `${filePath}.bak`); } catch {}
+    }
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, filePath);
   }
 
   _saveLocalCredentials(userId, { authToken, e2eeSecret, legacyToken = '' }) {
     if (!safeStorage.isEncryptionAvailable()) return;
     try {
       const json = JSON.stringify({ userId, authToken, e2eeSecret, legacyToken });
-      fs.mkdirSync(this.dir, { recursive: true });
-      fs.writeFileSync(this.tokenPath, safeStorage.encryptString(json));
+      this._writeFileAtomic(this.tokenPath, safeStorage.encryptString(json));
     } catch {}
   }
 
@@ -233,11 +257,197 @@ class MuseSupabaseSync {
     return null;
   }
 
+  async _fetchAllPages(table, { orderCol = 'created_at', ascending = false, pageSize = 200, maxRows = 5000 } = {}) {
+    if (!this.user || !this.supabase) return { ok: false, rows: [], error: 'Não conectado.' };
+    const all = [];
+    let offset = 0;
+    try {
+      while (all.length < maxRows) {
+        const baseQuery = this.supabase
+          .from(table)
+          .select('*')
+          .eq('owner_id', this.user.id)
+          .order(orderCol, { ascending });
+
+        let res;
+        if (typeof baseQuery.range === 'function') {
+          res = await baseQuery.range(offset, offset + pageSize - 1);
+        } else {
+          res = await baseQuery.limit(pageSize);
+        }
+        if (res.error || !Array.isArray(res.data)) {
+          return { ok: false, rows: [], error: (res.error && res.error.message) || `Erro ao ler ${table}.` };
+        }
+        all.push(...res.data);
+        if (res.data.length < pageSize || typeof baseQuery.range !== 'function') break;
+        offset += pageSize;
+      }
+      return { ok: true, rows: all };
+    } catch (err) {
+      return { ok: false, rows: [], error: (err && err.message) || `Falha ao paginar ${table}.` };
+    }
+  }
+
+  async rotateCredentialsSafely() {
+    if (!this.user || !this.supabase || !this.e2eeKey || !this.syncToken) {
+      return { ok: false, error: 'Conecte sua conta na nuvem antes de rotacionar as chaves.' };
+    }
+
+    const tablesSpec = [
+      { table: 'tasks', orderCol: 'created_at', fields: ['title', 'notes'] },
+      { table: 'contacts', orderCol: 'created_at', fields: ['name', 'email', 'role_note'] },
+      { table: 'email_drafts', orderCol: 'created_at', fields: ['to_email', 'to_name', 'subject', 'body'] },
+      { table: 'reminders', orderCol: 'remind_at', fields: ['title'] },
+      { table: 'user_files', orderCol: 'created_at', fields: ['name'] }
+    ];
+
+    const oldKey = this.e2eeKey;
+    const oldLegacyKey = this.legacyE2eeKey;
+    const oldAuthToken = this.syncToken;
+    const snapshots = [];
+
+    // 1) Baixar e decifrar tudo com a chave antiga
+    for (const spec of tablesSpec) {
+      const fetched = await this._fetchAllPages(spec.table, { orderCol: spec.orderCol, ascending: true });
+      if (!fetched.ok) {
+        return { ok: false, error: `Rotação cancelada: falha ao ler ${spec.table}. Nenhuma chave foi alterada.` };
+      }
+      const decryptedRows = [];
+      for (const row of fetched.rows) {
+        const plainFields = {};
+        for (const f of spec.fields) {
+          if (row[f] !== null && row[f] !== undefined && row[f] !== '') {
+            const dec = this._decryptDetailed(row[f], { v2Key: oldKey, v1Key: oldLegacyKey });
+            if (dec.failed) {
+              return {
+                ok: false,
+                error: `Rotação cancelada: há registro ilegível em ${spec.table}. Chave antiga preservada para evitar perda de dados.`
+              };
+            }
+            plainFields[f] = dec.text;
+          } else {
+            plainFields[f] = row[f];
+          }
+        }
+        decryptedRows.push({ original: row, plainFields });
+      }
+      snapshots.push({ spec, rows: decryptedRows });
+    }
+
+    // 2) Gerar novo par Auth + E2EE apenas em memória
+    const newAuthToken = `muse_auth_${crypto.randomBytes(24).toString('hex')}`;
+    const newE2eeSecret = `muse_key_${crypto.randomBytes(32).toString('hex')}`;
+    const newKey = deriveE2eeKeyV2(newE2eeSecret);
+
+    const updatedTables = [];
+    const rollbackAll = async () => {
+      for (const entry of updatedTables) {
+        if (entry.originals.length === 0) continue;
+        try {
+          await this.supabase.from(entry.table).upsert(entry.originals);
+        } catch {}
+      }
+      try { newKey.fill(0); } catch {}
+    };
+
+    // 3) Recifrar e enviar para a nuvem
+    try {
+      for (const snap of snapshots) {
+        if (snap.rows.length === 0) continue;
+        const reencrypted = snap.rows.map(({ original, plainFields }) => {
+          const nextRow = { ...original };
+          for (const f of snap.spec.fields) {
+            const val = plainFields[f];
+            nextRow[f] = val !== null && val !== undefined && val !== ''
+              ? this._encryptWithKey(val, newKey)
+              : val;
+          }
+          return nextRow;
+        });
+
+        const { error } = await this.supabase.from(snap.spec.table).upsert(reencrypted);
+        if (error) {
+          await rollbackAll();
+          return { ok: false, error: `Falha ao regravar ${snap.spec.table}. Rollback aplicado e chave antiga mantida.` };
+        }
+        updatedTables.push({
+          table: snap.spec.table,
+          originals: snap.rows.map((r) => r.original),
+          expectedById: new Map(snap.rows.map((r) => [r.original.id, r.plainFields])),
+          fields: snap.spec.fields,
+          orderCol: snap.spec.orderCol
+        });
+      }
+
+      // 4) Verificar leitura de volta com a nova chave antes de aposentar a antiga
+      for (const entry of updatedTables) {
+        const verify = await this._fetchAllPages(entry.table, { orderCol: entry.orderCol, ascending: true });
+        if (!verify.ok) {
+          await rollbackAll();
+          return { ok: false, error: `Falha na verificação de ${entry.table}. Rollback aplicado e chave antiga mantida.` };
+        }
+        const verifiedMap = new Map(verify.rows.map((r) => [r.id, r]));
+        for (const [id, expectedFields] of entry.expectedById.entries()) {
+          const row = verifiedMap.get(id);
+          if (!row) {
+            await rollbackAll();
+            return { ok: false, error: `Registro ausente na verificação de ${entry.table}. Rollback aplicado.` };
+          }
+          for (const f of entry.fields) {
+            const exp = expectedFields[f];
+            if (exp !== null && exp !== undefined && exp !== '') {
+              const dec = this._decryptDetailed(row[f], { v2Key: newKey, v1Key: null });
+              if (dec.failed || dec.text !== exp) {
+                await rollbackAll();
+                return { ok: false, error: `Falha de integridade na verificação de ${entry.table}. Rollback aplicado.` };
+              }
+            }
+          }
+        }
+      }
+
+      // 5) Só agora registrar o novo token_hash e persistir localmente
+      const tokenHash = sha256Hex(newAuthToken);
+      const { error: tokErr } = await this.supabase.from('user_sync_tokens').upsert({
+        owner_id: this.user.id,
+        token_hash: tokenHash,
+        e2ee_enabled: true,
+        updated_at: new Date().toISOString()
+      });
+      if (tokErr) {
+        await rollbackAll();
+        return { ok: false, error: 'Falha ao atualizar hash de autenticação. Rollback aplicado.' };
+      }
+
+      this._saveLocalCredentials(this.user.id, {
+        authToken: newAuthToken,
+        e2eeSecret: newE2eeSecret,
+        legacyToken: oldAuthToken
+      });
+      this.syncToken = newAuthToken;
+      this.e2eeSecret = newE2eeSecret;
+      this.e2eeKey = newKey;
+      try { oldKey.fill(0); } catch {}
+      return { ok: true, authToken: newAuthToken, e2eeSecret: newE2eeSecret };
+    } catch {
+      await rollbackAll();
+      return { ok: false, error: 'Erro inesperado na rotação de chaves. Rollback aplicado e chave antiga mantida.' };
+    }
+  }
+
   async ensureSyncToken(forceRotate = false) {
     if (!this.user || !this.supabase) return '';
+    if (forceRotate && this.e2eeKey && this.syncToken) {
+      const rot = await this.rotateCredentialsSafely();
+      if (!rot.ok) {
+        throw new Error(rot.error || 'Falha na rotação segura de chaves.');
+      }
+      return rot.authToken;
+    }
+
     const stored = this._loadLocalCredentials(this.user.id);
-    let authToken = (!forceRotate && stored && stored.authToken) ? stored.authToken : '';
-    let e2eeSecret = (!forceRotate && stored && stored.e2eeSecret) ? stored.e2eeSecret : '';
+    let authToken = (stored && stored.authToken) ? stored.authToken : '';
+    let e2eeSecret = (stored && stored.e2eeSecret) ? stored.e2eeSecret : '';
     const legacyToken = (stored && stored.legacyToken) ? stored.legacyToken : '';
     let dirty = false;
 
@@ -541,29 +751,27 @@ class MuseSupabaseSync {
   }
 
   _mapRemoteTask(row) {
+    const titleDec = this._decryptDetailed(row.title);
+    const notesDec = row.notes ? this._decryptDetailed(row.notes) : { text: '', failed: false };
     return {
       id: row.id,
-      title: this._decrypt(row.title),
+      title: titleDec.text,
       priority: ['high', 'medium', 'low'].includes(row.priority) ? row.priority : 'medium',
-      due: (row.notes ? this._decrypt(row.notes) : '') || (row.due_at ? new Date(row.due_at).toLocaleDateString('pt-BR') : ''),
+      due: notesDec.text || (row.due_at ? new Date(row.due_at).toLocaleDateString('pt-BR') : ''),
       done: row.status === 'done',
       source: row.source || 'electron',
       createdAt: new Date(row.created_at).getTime() || Date.now(),
-      updatedAt: new Date(row.updated_at).getTime() || Date.now()
+      updatedAt: new Date(row.updated_at).getTime() || Date.now(),
+      _decryptFailed: Boolean(titleDec.failed || notesDec.failed)
     };
   }
 
   async pullTasks() {
     if (!this.user || !this.supabase) return null;
     try {
-      const { data, error } = await this.supabase
-        .from('tasks')
-        .select('*')
-        .eq('owner_id', this.user.id)
-        .order('created_at', { ascending: false })
-        .limit(200);
-      if (error || !Array.isArray(data)) return null;
-      const mapped = data.map((row) => this._mapRemoteTask(row));
+      const fetched = await this._fetchAllPages('tasks', { orderCol: 'created_at', ascending: false });
+      if (!fetched.ok) return null;
+      const mapped = fetched.rows.map((row) => this._mapRemoteTask(row));
       this.onTasksSynced(mapped);
       return mapped;
     } catch {
@@ -731,21 +939,21 @@ class MuseSupabaseSync {
   async pullReminders() {
     if (!this.user || !this.supabase) return null;
     try {
-      const { data, error } = await this.supabase
-        .from('reminders')
-        .select('*')
-        .eq('owner_id', this.user.id)
-        .order('remind_at', { ascending: true })
-        .limit(100);
-      if (error || !Array.isArray(data)) return null;
-      const mapped = data.map((row) => ({
-        id: row.id,
-        title: this._decrypt(row.title),
-        remindAt: new Date(row.remind_at).getTime() || Date.now(),
-        fired: Boolean(row.fired),
-        source: row.source || 'electron',
-        createdAt: new Date(row.created_at).getTime() || Date.now()
-      }));
+      const fetched = await this._fetchAllPages('reminders', { orderCol: 'remind_at', ascending: true });
+      if (!fetched.ok) return null;
+      const mapped = fetched.rows.map((row) => {
+        const titleDec = this._decryptDetailed(row.title);
+        return {
+          id: row.id,
+          title: titleDec.text,
+          remindAt: new Date(row.remind_at).getTime() || Date.now(),
+          fired: Boolean(row.fired),
+          source: row.source || 'electron',
+          createdAt: new Date(row.created_at).getTime() || Date.now(),
+          updatedAt: new Date(row.updated_at || row.created_at).getTime() || Date.now(),
+          _decryptFailed: Boolean(titleDec.failed)
+        };
+      });
       this.onRemindersSynced(mapped);
       return mapped;
     } catch {
@@ -780,22 +988,23 @@ class MuseSupabaseSync {
   async pullContacts() {
     if (!this.user || !this.supabase) return null;
     try {
-      const { data, error } = await this.supabase
-        .from('contacts')
-        .select('*')
-        .eq('owner_id', this.user.id)
-        .order('created_at', { ascending: true })
-        .limit(200);
-      if (error || !Array.isArray(data)) return null;
-      const mapped = data
-        .map((row) => ({
-          id: row.id,
-          name: this._decrypt(row.name),
-          email: this._decrypt(row.email),
-          roleNote: row.role_note ? this._decrypt(row.role_note) : '',
-          createdAt: new Date(row.created_at).getTime() || Date.now(),
-          updatedAt: new Date(row.updated_at).getTime() || Date.now()
-        }))
+      const fetched = await this._fetchAllPages('contacts', { orderCol: 'created_at', ascending: true });
+      if (!fetched.ok) return null;
+      const mapped = fetched.rows
+        .map((row) => {
+          const nameDec = this._decryptDetailed(row.name);
+          const emailDec = this._decryptDetailed(row.email);
+          const roleDec = row.role_note ? this._decryptDetailed(row.role_note) : { text: '', failed: false };
+          return {
+            id: row.id,
+            name: nameDec.text,
+            email: emailDec.text,
+            roleNote: roleDec.text,
+            createdAt: new Date(row.created_at).getTime() || Date.now(),
+            updatedAt: new Date(row.updated_at).getTime() || Date.now(),
+            _decryptFailed: Boolean(nameDec.failed || emailDec.failed || roleDec.failed)
+          };
+        })
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
       this.onContactsSynced(mapped);
       return mapped;
@@ -825,24 +1034,26 @@ class MuseSupabaseSync {
   async pullEmailDrafts() {
     if (!this.user || !this.supabase) return null;
     try {
-      const { data, error } = await this.supabase
-        .from('email_drafts')
-        .select('*')
-        .eq('owner_id', this.user.id)
-        .order('created_at', { ascending: false })
-        .limit(60);
-      if (error || !Array.isArray(data)) return null;
-      const mapped = data.map((row) => ({
-        id: row.id,
-        toEmail: row.to_email ? this._decrypt(row.to_email) : '',
-        toName: row.to_name ? this._decrypt(row.to_name) : '',
-        subject: this._decrypt(row.subject),
-        body: this._decrypt(row.body),
-        status: row.status || 'draft',
-        source: row.source || 'electron',
-        createdAt: new Date(row.created_at).getTime() || Date.now(),
-        updatedAt: new Date(row.updated_at).getTime() || Date.now()
-      }));
+      const fetched = await this._fetchAllPages('email_drafts', { orderCol: 'created_at', ascending: false });
+      if (!fetched.ok) return null;
+      const mapped = fetched.rows.map((row) => {
+        const toEmailDec = row.to_email ? this._decryptDetailed(row.to_email) : { text: '', failed: false };
+        const toNameDec = row.to_name ? this._decryptDetailed(row.to_name) : { text: '', failed: false };
+        const subjDec = this._decryptDetailed(row.subject);
+        const bodyDec = this._decryptDetailed(row.body);
+        return {
+          id: row.id,
+          toEmail: toEmailDec.text,
+          toName: toNameDec.text,
+          subject: subjDec.text,
+          body: bodyDec.text,
+          status: row.status || 'draft',
+          source: row.source || 'electron',
+          createdAt: new Date(row.created_at).getTime() || Date.now(),
+          updatedAt: new Date(row.updated_at).getTime() || Date.now(),
+          _decryptFailed: Boolean(toEmailDec.failed || toNameDec.failed || subjDec.failed || bodyDec.failed)
+        };
+      });
       this.onDraftsSynced(mapped);
       return mapped;
     } catch {

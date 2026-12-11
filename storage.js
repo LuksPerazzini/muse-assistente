@@ -20,7 +20,16 @@ class MuseStorage {
     this.geminiKeyPath = path.join(this.dir, 'gemini-key.enc');
     this.profilePath = path.join(this.dir, 'profile.json');
     this.supabaseConfigPath = path.join(this.dir, 'supabase-config.json');
+    this.tombstonesPath = path.join(this.dir, 'tombstones.json');
+    this.errorLogPath = path.join(this.dir, 'muse-errors.log');
 
+    this.corruptedFiles = new Set();
+    this.storageWarnings = [];
+    this.lastStorageError = '';
+    this.vaultCorrupted = false;
+
+    this.tombstones = this._readJson(this.tombstonesPath, { tasks: {}, contacts: {}, emailDrafts: {}, reminders: {} });
+    this._pruneTombstones();
     this.clipboardItems = this._readJson(this.clipPath, []);
     this.docs = this._readJson(this.docsPath, []);
     this.tasks = this._readJson(this.tasksPath, []);
@@ -35,21 +44,198 @@ class MuseStorage {
     this.vaultLockTimer = null;
   }
 
-  _readJson(filePath, fallback) {
+  _logError(context, err) {
     try {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      const parsed = JSON.parse(raw);
-      return Array.isArray(fallback) ? (Array.isArray(parsed) ? parsed : fallback) : parsed;
-    } catch {
+      const code = err && err.code ? String(err.code) : 'ERR';
+      const msg = err && err.message ? String(err.message).replace(/[\r\n]+/g, ' ').slice(0, 160) : String(err || 'unknown').slice(0, 160);
+      const line = `[${new Date().toISOString()}] [${context}] ${code}: ${msg}\n`;
+      if (fs.existsSync(this.errorLogPath)) {
+        const st = fs.statSync(this.errorLogPath);
+        if (st.size > 200 * 1024) {
+          fs.writeFileSync(this.errorLogPath, line, 'utf8');
+          return;
+        }
+      }
+      fs.appendFileSync(this.errorLogPath, line, 'utf8');
+    } catch {}
+  }
+
+  _quarantineFile(filePath, reason = 'corrupt') {
+    try {
+      if (!fs.existsSync(filePath)) return '';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const qPath = `${filePath}.${reason}-${stamp}-${crypto.randomBytes(3).toString('hex')}`;
+      fs.copyFileSync(filePath, qPath);
+      return qPath;
+    } catch (err) {
+      this._logError('quarantine', err);
+      return '';
+    }
+  }
+
+  _writeFileAtomic(filePath, data, { backup = true } = {}) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (backup && fs.existsSync(filePath)) {
+      try {
+        const st = fs.statSync(filePath);
+        if (st.size > 0) {
+          fs.copyFileSync(filePath, `${filePath}.bak`);
+        }
+      } catch (err) {
+        this._logError('backup', err);
+      }
+    }
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    let fd = null;
+    try {
+      fd = fs.openSync(tmpPath, 'w', 0o600);
+      if (Buffer.isBuffer(data)) {
+        fs.writeFileSync(fd, data);
+      } else {
+        fs.writeFileSync(fd, String(data), 'utf8');
+      }
+      try { fs.fsyncSync(fd); } catch {}
+      fs.closeSync(fd);
+      fd = null;
+      fs.renameSync(tmpPath, filePath);
+      return true;
+    } catch (err) {
+      if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      this.lastStorageError = `Falha ao salvar ${path.basename(filePath)}.`;
+      this._logError(`write:${path.basename(filePath)}`, err);
+      return false;
+    }
+  }
+
+  _tryParseJsonFile(filePath, fallback) {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(fallback)) {
+      if (!Array.isArray(parsed)) throw new Error('Expected JSON array');
+      return parsed;
+    }
+    if (fallback && typeof fallback === 'object' && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+      throw new Error('Expected JSON object');
+    }
+    return parsed;
+  }
+
+  _readJson(filePath, fallback) {
+    if (!fs.existsSync(filePath)) return fallback;
+    try {
+      return this._tryParseJsonFile(filePath, fallback);
+    } catch (err) {
+      const qPath = this._quarantineFile(filePath, 'corrupt');
+      this._logError(`read:${path.basename(filePath)}`, err);
+      const bakPath = `${filePath}.bak`;
+      if (fs.existsSync(bakPath)) {
+        try {
+          const recovered = this._tryParseJsonFile(bakPath, fallback);
+          this.storageWarnings.push(`Arquivo ${path.basename(filePath)} corrompido; restaurado do backup local (.bak).`);
+          return recovered;
+        } catch (bakErr) {
+          this._logError(`read-bak:${path.basename(filePath)}`, bakErr);
+        }
+      }
+      this.corruptedFiles.add(filePath);
+      this.storageWarnings.push(
+        `Arquivo ${path.basename(filePath)} está corrompido e foi preservado${qPath ? ` (${path.basename(qPath)})` : ''}. Novos salvamentos nesse arquivo foram bloqueados para evitar perda de dados.`
+      );
       return fallback;
     }
   }
 
   _writeJson(filePath, data) {
-    try {
-      fs.mkdirSync(this.dir, { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-    } catch {}
+    if (this.corruptedFiles.has(filePath)) {
+      this.lastStorageError = `Salvamento bloqueado em ${path.basename(filePath)} porque o arquivo original estava corrompido e foi preservado.`;
+      this._logError(`write-blocked:${path.basename(filePath)}`, new Error('corrupted_file_protected'));
+      return false;
+    }
+    return this._writeFileAtomic(filePath, JSON.stringify(data, null, 2), { backup: true });
+  }
+
+  _recordTombstone(collection, id) {
+    if (!id || typeof id !== 'string') return;
+    if (!this.tombstones || typeof this.tombstones !== 'object') {
+      this.tombstones = { tasks: {}, contacts: {}, emailDrafts: {}, reminders: {} };
+    }
+    if (!this.tombstones[collection]) this.tombstones[collection] = {};
+    this.tombstones[collection][id] = Date.now();
+    this._writeJson(this.tombstonesPath, this.tombstones);
+  }
+
+  _pruneTombstones() {
+    if (!this.tombstones || typeof this.tombstones !== 'object') {
+      this.tombstones = { tasks: {}, contacts: {}, emailDrafts: {}, reminders: {} };
+      return;
+    }
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    for (const key of ['tasks', 'contacts', 'emailDrafts', 'reminders']) {
+      if (!this.tombstones[key] || typeof this.tombstones[key] !== 'object') {
+        this.tombstones[key] = {};
+        continue;
+      }
+      for (const [id, ts] of Object.entries(this.tombstones[key])) {
+        if (!Number.isFinite(Number(ts)) || Number(ts) < cutoff) {
+          delete this.tombstones[key][id];
+        }
+      }
+    }
+  }
+
+  _mergeRemoteCollection(localList, remoteList, collectionKey, normalizeFn) {
+    const localMap = new Map();
+    for (const item of localList) {
+      if (item && item.id) localMap.set(item.id, item);
+    }
+    const tombstones = (this.tombstones && this.tombstones[collectionKey]) || {};
+    const mergedMap = new Map(localMap);
+
+    for (const raw of remoteList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const id = typeof raw.id === 'string' && raw.id ? raw.id.slice(0, 80) : '';
+      const existing = id ? localMap.get(id) : null;
+
+      // Nunca sobrescreve um dado local válido com placeholder de erro de decifragem
+      if (raw._decryptFailed) {
+        if (existing) continue;
+        continue;
+      }
+
+      const normalized = normalizeFn(raw);
+      if (!normalized) continue;
+
+      const deletedAt = tombstones[normalized.id] || 0;
+      const remoteUpdated = Number(normalized.updatedAt || normalized.createdAt || 0);
+      if (deletedAt && deletedAt >= remoteUpdated) {
+        continue;
+      }
+
+      if (existing) {
+        const localUpdated = Number(existing.updatedAt || existing.createdAt || 0);
+        if (localUpdated > remoteUpdated) {
+          // Edição local offline é mais recente — preserva local
+          mergedMap.set(existing.id, existing);
+        } else {
+          mergedMap.set(normalized.id, normalized);
+        }
+      } else {
+        mergedMap.set(normalized.id, normalized);
+      }
+    }
+
+    return Array.from(mergedMap.values());
+  }
+
+  getStorageHealth() {
+    return {
+      ok: this.corruptedFiles.size === 0 && !this.vaultCorrupted,
+      corruptedFiles: Array.from(this.corruptedFiles).map((p) => path.basename(p)),
+      vaultCorrupted: this.vaultCorrupted,
+      warnings: [...this.storageWarnings],
+      lastError: this.lastStorageError
+    };
   }
 
   // ==================== HISTÓRICO CTRL+C ====================
@@ -218,10 +404,9 @@ class MuseStorage {
 
   replaceTasksFromRemote(remoteTasks) {
     if (!Array.isArray(remoteTasks)) return this.tasks;
-    this.tasks = remoteTasks
-      .filter((t) => t && typeof t === 'object' && typeof t.title === 'string' && t.title.trim())
-      .slice(0, 500)
-      .map((t) => ({
+    this.tasks = this._mergeRemoteCollection(this.tasks, remoteTasks, 'tasks', (t) => {
+      if (typeof t.title !== 'string' || !t.title.trim()) return null;
+      return {
         id: typeof t.id === 'string' && t.id ? t.id.slice(0, 80) : crypto.randomUUID(),
         title: String(t.title).trim().slice(0, 200),
         priority: this._normalizePriority(t.priority),
@@ -229,7 +414,8 @@ class MuseStorage {
         done: Boolean(t.done),
         createdAt: Number.isFinite(Number(t.createdAt)) ? Number(t.createdAt) : Date.now(),
         updatedAt: Number.isFinite(Number(t.updatedAt)) ? Number(t.updatedAt) : Date.now()
-      }));
+      };
+    });
     this._sortTasks();
     this._writeJson(this.tasksPath, this.tasks);
     return this.tasks;
@@ -276,12 +462,16 @@ class MuseStorage {
   }
 
   deleteTask(id) {
+    this._recordTombstone('tasks', id);
     this.tasks = this.tasks.filter((t) => t.id !== id);
     this._writeJson(this.tasksPath, this.tasks);
     return this.tasks;
   }
 
   clearDoneTasks() {
+    for (const t of this.tasks) {
+      if (t.done && t.id) this._recordTombstone('tasks', t.id);
+    }
     this.tasks = this.tasks.filter((t) => !t.done);
     this._writeJson(this.tasksPath, this.tasks);
     return this.tasks;
@@ -364,17 +554,17 @@ class MuseStorage {
 
   replaceContactsFromRemote(remoteContacts) {
     if (!Array.isArray(remoteContacts)) return this.contacts;
-    this.contacts = remoteContacts
-      .filter((c) => c && typeof c === 'object' && typeof c.email === 'string' && c.email.trim())
-      .slice(0, 500)
-      .map((c) => ({
+    this.contacts = this._mergeRemoteCollection(this.contacts, remoteContacts, 'contacts', (c) => {
+      if (typeof c.email !== 'string' || !c.email.trim()) return null;
+      return {
         id: typeof c.id === 'string' && c.id ? c.id.slice(0, 80) : crypto.randomUUID(),
         name: String(c.name || c.email).trim().slice(0, 120),
         email: String(c.email).trim().slice(0, 240),
         roleNote: typeof c.roleNote === 'string' ? c.roleNote.trim().slice(0, 120) : '',
         createdAt: Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : Date.now(),
         updatedAt: Number.isFinite(Number(c.updatedAt)) ? Number(c.updatedAt) : Date.now()
-      }));
+      };
+    });
     this.contacts.sort((a, b) => a.name.localeCompare(b.name));
     this._writeJson(this.contactsPath, this.contacts);
     return this.contacts;
@@ -406,6 +596,7 @@ class MuseStorage {
   }
 
   deleteContact(id) {
+    this._recordTombstone('contacts', id);
     this.contacts = this.contacts.filter((c) => c.id !== id);
     this._writeJson(this.contactsPath, this.contacts);
     return this.contacts;
@@ -429,10 +620,9 @@ class MuseStorage {
 
   replaceEmailDraftsFromRemote(remoteDrafts) {
     if (!Array.isArray(remoteDrafts)) return this.emailDrafts;
-    this.emailDrafts = remoteDrafts
-      .filter((d) => d && typeof d === 'object' && typeof d.subject === 'string')
-      .slice(0, 300)
-      .map((d) => ({
+    this.emailDrafts = this._mergeRemoteCollection(this.emailDrafts, remoteDrafts, 'emailDrafts', (d) => {
+      if (typeof d.subject !== 'string') return null;
+      return {
         id: typeof d.id === 'string' && d.id ? d.id.slice(0, 80) : crypto.randomUUID(),
         toEmail: typeof d.toEmail === 'string' ? d.toEmail.trim().slice(0, 240) : '',
         toName: typeof d.toName === 'string' ? d.toName.trim().slice(0, 120) : '',
@@ -442,7 +632,8 @@ class MuseStorage {
         source: typeof d.source === 'string' ? d.source.slice(0, 32) : 'cloud',
         createdAt: Number.isFinite(Number(d.createdAt)) ? Number(d.createdAt) : Date.now(),
         updatedAt: Number.isFinite(Number(d.updatedAt)) ? Number(d.updatedAt) : Date.now()
-      }));
+      };
+    });
     this.emailDrafts.sort((a, b) => b.createdAt - a.createdAt);
     this._writeJson(this.draftsPath, this.emailDrafts);
     return this.emailDrafts;
@@ -484,6 +675,7 @@ class MuseStorage {
   }
 
   deleteEmailDraft(id) {
+    this._recordTombstone('emailDrafts', id);
     this.emailDrafts = this.emailDrafts.filter((d) => d.id !== id);
     this._writeJson(this.draftsPath, this.emailDrafts);
     return this.emailDrafts;
@@ -497,16 +689,17 @@ class MuseStorage {
 
   replaceRemindersFromRemote(remoteReminders) {
     if (!Array.isArray(remoteReminders)) return this.reminders;
-    this.reminders = remoteReminders
-      .filter((r) => r && typeof r === 'object' && typeof r.title === 'string' && r.title.trim())
-      .slice(0, 300)
-      .map((r) => ({
+    this.reminders = this._mergeRemoteCollection(this.reminders, remoteReminders, 'reminders', (r) => {
+      if (typeof r.title !== 'string' || !r.title.trim()) return null;
+      return {
         id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : crypto.randomUUID(),
         title: String(r.title).trim().slice(0, 200),
         remindAt: Number.isFinite(Number(r.remindAt)) ? Number(r.remindAt) : Date.now(),
         fired: Boolean(r.fired),
-        createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : Date.now()
-      }));
+        createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : Date.now(),
+        updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : Number(r.createdAt) || Date.now()
+      };
+    });
     this._sortReminders();
     this._writeJson(this.remindersPath, this.reminders);
     return this.reminders;
@@ -556,12 +749,16 @@ class MuseStorage {
   }
 
   deleteReminder(id) {
+    this._recordTombstone('reminders', id);
     this.reminders = this.reminders.filter((r) => r.id !== id);
     this._writeJson(this.remindersPath, this.reminders);
     return this.reminders;
   }
 
   clearFiredReminders() {
+    for (const r of this.reminders) {
+      if (r.fired && r.id) this._recordTombstone('reminders', r.id);
+    }
     this.reminders = this.reminders.filter((r) => !r.fired);
     this._writeJson(this.remindersPath, this.reminders);
     return this.reminders;
@@ -673,10 +870,24 @@ class MuseStorage {
     // Sucesso: zera tentativas e migra cofre legado (V1) para V2 (chave derivada do PIN)
     const needsUpgrade = !meta.version || meta.version < 2 || !meta.encSalt;
     if (needsUpgrade) {
-      const legacyEntries = this._loadVaultDecrypted(null);
+      const legacyLoad = this._loadVaultDecrypted(null);
+      if (!legacyLoad.ok) {
+        this.vaultCorrupted = true;
+        this.vaultUnlocked = false;
+        this.vaultEntries = [];
+        return {
+          ok: false,
+          corrupted: true,
+          error: 'O arquivo do cofre está corrompido. Uma cópia de quarentena foi preservada e nenhum dado foi sobrescrito.'
+        };
+      }
       const encSalt = crypto.randomBytes(16).toString('hex');
       const newCost = 32768;
       const newHash = this._hashPin(cleanPin, meta.salt, newCost);
+      this._vaultKey = this._deriveVaultKey(cleanPin, encSalt, newCost);
+      this.vaultEntries = legacyLoad.entries;
+      this.vaultCorrupted = false;
+      this._saveVaultEncrypted();
       this._writeJson(this.vaultMetaPath, {
         ...meta,
         version: 2,
@@ -686,17 +897,31 @@ class MuseStorage {
         failedAttempts: 0,
         lockedUntil: 0
       });
-      this._vaultKey = this._deriveVaultKey(cleanPin, encSalt, newCost);
-      this.vaultEntries = legacyEntries;
       this.vaultUnlocked = true;
-      this._saveVaultEncrypted();
     } else {
+      const candidateKey = this._deriveVaultKey(cleanPin, meta.encSalt, currentCost);
+      const loaded = this._loadVaultDecrypted(candidateKey);
+      if (!loaded.ok) {
+        try { candidateKey.fill(0); } catch {}
+        this.vaultCorrupted = true;
+        this.vaultUnlocked = false;
+        this.vaultEntries = [];
+        return {
+          ok: false,
+          corrupted: true,
+          error: 'Falha ao decifrar o arquivo do cofre (possível corrupção). O arquivo original foi preservado em quarentena e não será sobrescrito.'
+        };
+      }
       if (meta.failedAttempts || meta.lockedUntil) {
         this._writeJson(this.vaultMetaPath, { ...meta, failedAttempts: 0, lockedUntil: 0 });
       }
-      this._vaultKey = this._deriveVaultKey(cleanPin, meta.encSalt, currentCost);
-      this.vaultEntries = this._loadVaultDecrypted(this._vaultKey);
+      this._vaultKey = candidateKey;
+      this.vaultEntries = loaded.entries;
+      this.vaultCorrupted = false;
       this.vaultUnlocked = true;
+      if (loaded.recoveredFromBackup) {
+        this._saveVaultEncrypted();
+      }
     }
 
     this._resetAutoLock();
@@ -726,6 +951,9 @@ class MuseStorage {
   }
 
   _saveVaultEncrypted() {
+    if (this.vaultCorrupted) {
+      throw new Error('Cofre em estado de erro/quarentena: gravação bloqueada para evitar perda de dados.');
+    }
     if (!this._vaultKey) {
       throw new Error('Cofre trancado: chave indisponível para gravação.');
     }
@@ -734,45 +962,70 @@ class MuseStorage {
     const cipher = crypto.createCipheriv('aes-256-gcm', this._vaultKey, iv);
     const enc = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
-    fs.writeFileSync(this.vaultPath, Buffer.concat([Buffer.from('AES2'), iv, tag, enc]));
+    const ok = this._writeFileAtomic(this.vaultPath, Buffer.concat([Buffer.from('AES2'), iv, tag, enc]), { backup: true });
+    if (!ok) {
+      throw new Error('Falha ao gravar arquivo do cofre de forma atômica.');
+    }
+  }
+
+  _tryDecryptVaultBuffer(raw, pinKey) {
+    const header = raw.subarray(0, 4).toString('utf8');
+    if (header === 'AES2') {
+      if (!pinKey || raw.length < 32) throw new Error('Invalid AES2 payload');
+      const iv = raw.subarray(4, 16);
+      const tag = raw.subarray(16, 32);
+      const data = raw.subarray(32);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', pinKey, iv);
+      decipher.setAuthTag(tag);
+      const json = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+      const parsed = JSON.parse(json);
+      if (!Array.isArray(parsed)) throw new Error('Invalid vault array');
+      return parsed;
+    }
+    if (header === 'AES1') {
+      const meta = this._readJson(this.vaultMetaPath, { salt: 'muse-fallback' });
+      const key = crypto.scryptSync(meta.hash || 'muse', meta.salt, 32);
+      const iv = raw.subarray(4, 16);
+      const tag = raw.subarray(16, 32);
+      const data = raw.subarray(32);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const json = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+      const parsed = JSON.parse(json);
+      if (!Array.isArray(parsed)) throw new Error('Invalid legacy vault array');
+      return parsed;
+    }
+    if (safeStorage.isEncryptionAvailable()) {
+      const json = safeStorage.decryptString(raw);
+      const parsed = JSON.parse(json);
+      if (!Array.isArray(parsed)) throw new Error('Invalid DPAPI vault array');
+      return parsed;
+    }
+    throw new Error('Unsupported vault format');
   }
 
   _loadVaultDecrypted(pinKey = this._vaultKey) {
-    if (!fs.existsSync(this.vaultPath)) return [];
+    if (!fs.existsSync(this.vaultPath)) return { ok: true, entries: [], recoveredFromBackup: false };
     try {
       const raw = fs.readFileSync(this.vaultPath);
-      const header = raw.subarray(0, 4).toString('utf8');
-      if (header === 'AES2') {
-        if (!pinKey || raw.length < 32) return [];
-        const iv = raw.subarray(4, 16);
-        const tag = raw.subarray(16, 32);
-        const data = raw.subarray(32);
-        const decipher = crypto.createDecipheriv('aes-256-gcm', pinKey, iv);
-        decipher.setAuthTag(tag);
-        const json = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-        const parsed = JSON.parse(json);
-        return Array.isArray(parsed) ? parsed : [];
+      const entries = this._tryDecryptVaultBuffer(raw, pinKey);
+      return { ok: true, entries, recoveredFromBackup: false };
+    } catch (err) {
+      this._quarantineFile(this.vaultPath, 'corrupt');
+      this._logError('vault-decrypt', err);
+      const bakPath = `${this.vaultPath}.bak`;
+      if (fs.existsSync(bakPath)) {
+        try {
+          const bakRaw = fs.readFileSync(bakPath);
+          const entries = this._tryDecryptVaultBuffer(bakRaw, pinKey);
+          this.storageWarnings.push('Cofre corrompido detectado e recuperado automaticamente do backup (.bak).');
+          return { ok: true, entries, recoveredFromBackup: true };
+        } catch (bakErr) {
+          this._logError('vault-decrypt-bak', bakErr);
+        }
       }
-      // Compatibilidade de migração única para cofres legados (V1)
-      if (header === 'AES1') {
-        const meta = this._readJson(this.vaultMetaPath, { salt: 'muse-fallback' });
-        const key = crypto.scryptSync(meta.hash || 'muse', meta.salt, 32);
-        const iv = raw.subarray(4, 16);
-        const tag = raw.subarray(16, 32);
-        const data = raw.subarray(32);
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-        decipher.setAuthTag(tag);
-        const json = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-        const parsed = JSON.parse(json);
-        return Array.isArray(parsed) ? parsed : [];
-      }
-      if (safeStorage.isEncryptionAvailable()) {
-        const json = safeStorage.decryptString(raw);
-        const parsed = JSON.parse(json);
-        return Array.isArray(parsed) ? parsed : [];
-      }
-    } catch {}
-    return [];
+      return { ok: false, entries: [], recoveredFromBackup: false };
+    }
   }
 
   getVaultEntriesMasked() {

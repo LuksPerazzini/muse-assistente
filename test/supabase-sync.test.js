@@ -144,3 +144,111 @@ test('SupabaseSync: pullTasks decifra registros remotos e aciona callback de sin
   assert.equal(result[0].priority, 'high');
   assert.equal(synced.length, 1);
 });
+
+test('SupabaseSync: pullTasks pagina mais de 200 itens sem truncar', async (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const sync = new MuseSupabaseSync(dir);
+  t.after(() => sync.destroy());
+
+  const secret = 'muse_key_' + crypto.randomBytes(32).toString('hex');
+  sync.user = { id: '00000000-0000-0000-0000-000000000001', email: 'teste@example.com' };
+  sync.e2eeSecret = secret;
+  sync.e2eeKey = Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(secret, 'utf8'), Buffer.from('muse-e2ee-salt-v2', 'utf8'), Buffer.from('muse-e2ee-aes256gcm', 'utf8'), 32)
+  );
+
+  const allRows = Array.from({ length: 250 }, (_, i) => ({
+    id: `task-${i + 1}`,
+    title: sync._encrypt(`Tarefa ${i + 1}`),
+    notes: null,
+    priority: 'medium',
+    status: 'todo',
+    source: 'electron',
+    created_at: '2026-12-11T10:00:00.000Z',
+    updated_at: '2026-12-11T10:00:00.000Z'
+  }));
+
+  sync.supabase = {
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          order: () => ({
+            range: async (from, to) => ({ data: allRows.slice(from, to + 1), error: null })
+          })
+        })
+      })
+    })
+  };
+
+  const result = await sync.pullTasks();
+  assert.equal(result.length, 250);
+  assert.equal(result[249].title, 'Tarefa 250');
+});
+
+test('SupabaseSync: rotação segura recifra dados e faz rollback automático se falhar no meio', async (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const sync = new MuseSupabaseSync(dir);
+  t.after(() => sync.destroy());
+
+  const initialAuth = 'muse_auth_' + crypto.randomBytes(24).toString('hex');
+  const initialSecret = 'muse_key_' + crypto.randomBytes(32).toString('hex');
+  sync.user = { id: '00000000-0000-0000-0000-000000000001', email: 'teste@example.com' };
+  sync.syncToken = initialAuth;
+  sync.e2eeSecret = initialSecret;
+  sync.e2eeKey = Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(initialSecret, 'utf8'), Buffer.from('muse-e2ee-salt-v2', 'utf8'), Buffer.from('muse-e2ee-aes256gcm', 'utf8'), 32)
+  );
+
+  const db = {
+    tasks: [{ id: 't1', owner_id: sync.user.id, title: sync._encrypt('Tarefa Secreta'), notes: null, created_at: '2026-12-11T10:00:00Z' }],
+    contacts: [{ id: 'c1', owner_id: sync.user.id, name: sync._encrypt('Jean'), email: sync._encrypt('jean@example.com'), role_note: null, created_at: '2026-12-11T10:00:00Z' }],
+    email_drafts: [],
+    reminders: [],
+    user_files: [],
+    user_sync_tokens: []
+  };
+
+  let failOnContactsUpsert = true;
+  sync.supabase = {
+    from: (table) => ({
+      select: () => ({
+        eq: () => ({
+          order: () => ({
+            range: async (from, to) => ({ data: (db[table] || []).slice(from, to + 1), error: null })
+          })
+        })
+      }),
+      upsert: async (payload) => {
+        if (table === 'contacts' && failOnContactsUpsert) {
+          return { error: { message: 'simulated network failure' } };
+        }
+        const rows = Array.isArray(payload) ? payload : [payload];
+        db[table] = rows;
+        return { error: null };
+      }
+    })
+  };
+
+  // 1) Rotação interrompida -> deve fazer rollback e manter chave antiga funcionando!
+  const originalTaskCt = db.tasks[0].title;
+  const failedRot = await sync.rotateCredentialsSafely();
+  assert.equal(failedRot.ok, false);
+  assert.equal(sync.syncToken, initialAuth);
+  assert.equal(sync.e2eeSecret, initialSecret);
+  assert.equal(db.tasks[0].title, originalTaskCt);
+  assert.equal(sync._decrypt(db.tasks[0].title), 'Tarefa Secreta');
+
+  // 2) Rotação completa -> deve recifrar, verificar leitura e trocar a chave!
+  failOnContactsUpsert = false;
+  const okRot = await sync.rotateCredentialsSafely();
+  assert.equal(okRot.ok, true);
+  assert.notEqual(sync.syncToken, initialAuth);
+  assert.notEqual(sync.e2eeSecret, initialSecret);
+  assert.notEqual(db.tasks[0].title, originalTaskCt);
+  assert.equal(sync._decrypt(db.tasks[0].title), 'Tarefa Secreta');
+  assert.equal(sync._decrypt(db.contacts[0].name), 'Jean');
+});
