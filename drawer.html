@@ -1078,6 +1078,10 @@
             <summary style="cursor:pointer; user-select:none;">📋 Auditoria recente</summary>
             <div id="hubAuditList" style="display:flex; flex-direction:column; gap:3px; margin-top:5px; max-height:95px; overflow:auto;"></div>
           </details>
+          <details style="font-size:10px; color:#9ca3af;">
+            <summary style="cursor:pointer; user-select:none;">🔌 Conexões OAuth (Outlook / Google)</summary>
+            <div id="hubConnectorsList" style="display:flex; flex-direction:column; gap:5px; margin-top:5px; max-height:135px; overflow:auto;"></div>
+          </details>
         </div>
         <div class="row">
           <button type="button" class="btn" id="cloudSyncBtn" style="justify-content:center;">🔄 Sincronizar</button>
@@ -2836,6 +2840,57 @@
       const hubModeBadge = document.getElementById('hubModeBadge');
       const hubApprovalsList = document.getElementById('hubApprovalsList');
       const hubAuditList = document.getElementById('hubAuditList');
+      const hubConnectorsList = document.getElementById('hubConnectorsList');
+
+      async function refreshConnectorsOverview() {
+        if (!hubConnectorsList || !window.museDrawer || !window.museDrawer.connectorsList) return;
+        const res = await window.museDrawer.connectorsList();
+        if (!res || !res.ok || !Array.isArray(res.connections)) return;
+        hubConnectorsList.innerHTML = '';
+        for (const conn of res.connections) {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:6px; padding:5px 7px; border-radius:8px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.07);';
+          const info = document.createElement('div');
+          info.style.cssText = 'display:flex; flex-direction:column; gap:1px; min-width:0;';
+          const title = document.createElement('div');
+          title.style.cssText = 'font-size:10px; font-weight:600; color:#e5e7eb;';
+          title.textContent = conn.name;
+          const sub = document.createElement('div');
+          sub.style.cssText = 'font-size:9px; color:#9ca3af; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
+          const statusMap = { active: '🟢 Ativo', expired: '🟡 Expirado', revoked: '⚪ Desconectado', error: '🔴 Erro', disconnected: '⚪ Desconectado' };
+          const stLabel = statusMap[conn.status] || conn.status;
+          sub.textContent = conn.accountEmail
+            ? `${stLabel} · ${conn.accountEmail} (${(conn.scopes || []).length} escopos)`
+            : (conn.implemented ? stLabel : 'Em breve');
+          info.appendChild(title);
+          info.appendChild(sub);
+          row.appendChild(info);
+
+          if (conn.implemented) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = conn.status === 'active' ? 'btn danger' : 'btn primary';
+            btn.style.cssText = 'height:22px; padding:0 8px; font-size:9.5px; flex-shrink:0;';
+            btn.textContent = conn.status === 'active' ? 'Revogar' : 'Conectar';
+            btn.addEventListener('click', async () => {
+              if (conn.status === 'active') {
+                const ok = window.confirm(`Desconectar e revogar ${conn.name}?\n\nOs tokens serão removidos do servidor imediatamente.`);
+                if (!ok) return;
+                const rev = await window.museDrawer.connectorsRevoke(conn.provider);
+                if (rev && rev.ok) showToast(`${conn.name} desconectado e revogado.`);
+                else showToast((rev && rev.error) || 'Erro ao revogar.', 3200);
+                refreshConnectorsOverview();
+              } else {
+                const st = await window.museDrawer.connectorsConnect(conn.provider);
+                if (st && st.ok) showToast('Abrindo autorização segura no navegador...', 3400);
+                else showToast((st && st.error) || 'Não foi possível iniciar OAuth.', 3600);
+              }
+            });
+            row.appendChild(btn);
+          }
+          hubConnectorsList.appendChild(row);
+        }
+      }
 
       async function refreshHubOverview() {
         if (!window.museDrawer || !window.museDrawer.hubOverview) return;
@@ -2928,6 +2983,7 @@
             cloudEmail.focus();
           } else {
             refreshHubOverview();
+            refreshConnectorsOverview();
           }
         }
       });

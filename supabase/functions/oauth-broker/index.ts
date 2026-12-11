@@ -1,0 +1,472 @@
+// Supabase Edge Function: oauth-broker (Fase 2 — Conectores OAuth oficiais)
+// Tokens NUNCA saem do servidor; ficam cifrados em public.oauth_tokens com AES-256-GCM.
+// Suporta: Microsoft 365 / Entra ID (corporativo ou pessoal) e Google Calendar.
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+const OAUTH_MASTER_KEY = Deno.env.get('MUSE_OAUTH_MASTER_KEY') || '';
+
+const MS_TENANT = Deno.env.get('MICROSOFT_TENANT_ID') || 'organizations';
+const MS_CLIENT_ID = Deno.env.get('MICROSOFT_CLIENT_ID') || '';
+const MS_CLIENT_SECRET = Deno.env.get('MICROSOFT_CLIENT_SECRET') || '';
+
+const GOOGLE_CLIENT_ID = Deno.env.get('GOOGLE_CLIENT_ID') || '';
+const GOOGLE_CLIENT_SECRET = Deno.env.get('GOOGLE_CLIENT_SECRET') || '';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, apikey, content-type',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+};
+
+function jsonRes(body: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+  });
+}
+
+function htmlRes(title: string, message: string, status = 200) {
+  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+  return new Response(
+    `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(title)}</title>
+    <style>body{font-family:Segoe UI,sans-serif;background:#0b1120;color:#e5e7eb;display:grid;place-items:center;height:100vh;margin:0}
+    .card{background:#111827;border:1px solid #334155;border-radius:16px;padding:28px;max-width:420px;text-align:center}
+    h1{font-size:18px;margin:0 0 10px}p{font-size:13px;color:#94a3b8;line-height:1.5}</style></head>
+    <body><div class="card"><h1>${esc(title)}</h1><p>${esc(message)}</p></div></body></html>`,
+    { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+  );
+}
+
+function b64url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function sha256B64Url(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return b64url(new Uint8Array(digest));
+}
+
+async function getAesKey(): Promise<CryptoKey> {
+  if (!OAUTH_MASTER_KEY || OAUTH_MASTER_KEY.length < 32) {
+    throw new Error('MUSE_OAUTH_MASTER_KEY não configurada no servidor.');
+  }
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(OAUTH_MASTER_KEY));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptSecret(plain: string): Promise<string> {
+  const key = await getAesKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plain));
+  return `v1:${b64url(iv)}:${b64url(new Uint8Array(ct))}`;
+}
+
+async function decryptSecret(enc: string): Promise<string> {
+  const parts = String(enc || '').split(':');
+  if (parts.length !== 3 || parts[0] !== 'v1') throw new Error('Formato de token cifrado inválido.');
+  const fromB64Url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const key = await getAesKey();
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64Url(parts[1]) }, key, fromB64Url(parts[2]));
+  return new TextDecoder().decode(plain);
+}
+
+function adminClient() {
+  return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+}
+
+async function getAuthenticatedUser(req: Request) {
+  const authHeader = req.headers.get('authorization') || '';
+  const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!jwt) return null;
+  const supa = adminClient();
+  const { data, error } = await supa.auth.getUser(jwt);
+  if (error || !data?.user) return null;
+  return data.user;
+}
+
+function getCallbackUrl(provider: string) {
+  return `${SUPABASE_URL.replace(/\/+$/, '')}/functions/v1/oauth-broker/oauth/${provider}/callback`;
+}
+
+async function ensureValidAccessToken(supa: ReturnType<typeof adminClient>, userId: string, provider: string) {
+  const { data: tok, error } = await supa
+    .from('oauth_tokens')
+    .select('connection_id, access_token_enc, refresh_token_enc, expires_at')
+    .eq('user_id', userId)
+    .eq('provider', provider)
+    .maybeSingle();
+
+  if (error || !tok) throw new Error(`Conector ${provider} não está conectado.`);
+
+  const expMs = tok.expires_at ? Date.parse(tok.expires_at) : 0;
+  if (expMs > Date.now() + 60_000) {
+    return await decryptSecret(tok.access_token_enc);
+  }
+
+  if (!tok.refresh_token_enc) {
+    await supa.from('oauth_connections').update({ status: 'expired', last_error: 'Refresh token ausente.' }).eq('id', tok.connection_id);
+    throw new Error('Sessão do conector expirou. Reconecte no painel Conexões.');
+  }
+
+  const refreshToken = await decryptSecret(tok.refresh_token_enc);
+  let tokenUrl = '';
+  const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken });
+
+  if (provider === 'microsoft') {
+    tokenUrl = `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/token`;
+    form.set('client_id', MS_CLIENT_ID);
+    if (MS_CLIENT_SECRET) form.set('client_secret', MS_CLIENT_SECRET);
+  } else if (provider === 'google') {
+    tokenUrl = 'https://oauth2.googleapis.com/token';
+    form.set('client_id', GOOGLE_CLIENT_ID);
+    form.set('client_secret', GOOGLE_CLIENT_SECRET);
+  } else {
+    throw new Error(`Refresh não suportado para ${provider}.`);
+  }
+
+  const res = await fetch(tokenUrl, { method: 'POST', body: form });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.access_token) {
+    await supa.from('oauth_connections').update({ status: 'expired', last_error: 'Falha ao renovar token OAuth.' }).eq('id', tok.connection_id);
+    throw new Error('Não foi possível renovar a autorização. Reconecte no painel Conexões.');
+  }
+
+  const newExpiresAt = new Date(Date.now() + (Number(body.expires_in) || 3600) * 1000).toISOString();
+  await supa.from('oauth_tokens').update({
+    access_token_enc: await encryptSecret(body.access_token),
+    refresh_token_enc: body.refresh_token ? await encryptSecret(body.refresh_token) : tok.refresh_token_enc,
+    expires_at: newExpiresAt,
+    updated_at: new Date().toISOString()
+  }).eq('connection_id', tok.connection_id);
+
+  await supa.from('oauth_connections').update({
+    status: 'active',
+    expires_at: newExpiresAt,
+    last_health_check_at: new Date().toISOString(),
+    last_error: null
+  }).eq('id', tok.connection_id);
+
+  return String(body.access_token);
+}
+
+async function runProviderTool(provider: string, toolName: string, accessToken: string, params: Record<string, unknown>) {
+  if (provider === 'microsoft') {
+    const graphHeaders = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' };
+    if (toolName === 'outlook.list_events') {
+      const start = String(params.startIso || new Date().toISOString());
+      const end = String(params.endIso || new Date(Date.now() + 7 * 86400_000).toISOString());
+      const url = `https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=${encodeURIComponent(start)}&endDateTime=${encodeURIComponent(end)}&$top=20&$select=id,subject,start,end,location,organizer`;
+      const r = await fetch(url, { headers: graphHeaders });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao ler agenda Outlook 365.');
+      return d.value || [];
+    }
+    if (toolName === 'outlook.list_inbox') {
+      const top = Math.min(20, Math.max(1, Number(params.limit) || 10));
+      const url = `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=${top}&$select=id,subject,from,receivedDateTime,isRead,bodyPreview`;
+      const r = await fetch(url, { headers: graphHeaders });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao ler caixa de entrada.');
+      return d.value || [];
+    }
+    if (toolName === 'outlook.create_draft') {
+      const r = await fetch('https://graph.microsoft.com/v1.0/me/messages', {
+        method: 'POST',
+        headers: graphHeaders,
+        body: JSON.stringify({
+          subject: String(params.subject || ''),
+          body: { contentType: 'Text', content: String(params.body || '') },
+          toRecipients: params.toEmail ? [{ emailAddress: { address: String(params.toEmail) } }] : []
+        })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar rascunho no Outlook 365.');
+      return { id: d.id, webLink: d.webLink };
+    }
+    if (toolName === 'outlook.send_mail') {
+      const r = await fetch('https://graph.microsoft.com/v1.0/me/sendMail', {
+        method: 'POST',
+        headers: graphHeaders,
+        body: JSON.stringify({
+          message: {
+            subject: String(params.subject || ''),
+            body: { contentType: 'Text', content: String(params.body || '') },
+            toRecipients: [{ emailAddress: { address: String(params.toEmail || '') } }]
+          },
+          saveToSentItems: true
+        })
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d?.error?.message || 'Erro ao enviar e-mail pelo Outlook 365.');
+      }
+      return { sent: true };
+    }
+    if (toolName === 'outlook.create_event') {
+      const r = await fetch('https://graph.microsoft.com/v1.0/me/events', {
+        method: 'POST',
+        headers: graphHeaders,
+        body: JSON.stringify({
+          subject: String(params.subject || 'Compromisso'),
+          start: { dateTime: String(params.startIso), timeZone: String(params.timeZone || 'America/Sao_Paulo') },
+          end: { dateTime: String(params.endIso), timeZone: String(params.timeZone || 'America/Sao_Paulo') }
+        })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar evento no Outlook 365.');
+      return { id: d.id, webLink: d.webLink };
+    }
+  }
+
+  if (provider === 'google') {
+    const gHeaders = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' };
+    if (toolName === 'gcal.list_events') {
+      const timeMin = String(params.startIso || new Date().toISOString());
+      const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${encodeURIComponent(timeMin)}`;
+      const r = await fetch(url, { headers: gHeaders });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao ler Google Calendar.');
+      return d.items || [];
+    }
+    if (toolName === 'gcal.create_event') {
+      const r = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+        method: 'POST',
+        headers: gHeaders,
+        body: JSON.stringify({
+          summary: String(params.subject || 'Compromisso'),
+          start: { dateTime: String(params.startIso) },
+          end: { dateTime: String(params.endIso) }
+        })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar evento no Google Calendar.');
+      return { id: d.id, htmlLink: d.htmlLink };
+    }
+  }
+
+  throw new Error(`Ferramenta não suportada: ${provider}/${toolName}`);
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS });
+
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^.*\/oauth-broker/, '') || '/';
+  const supa = adminClient();
+
+  try {
+    // 1. Iniciar OAuth2 + PKCE
+    const startMatch = path.match(/^\/oauth\/(microsoft|google)\/start$/);
+    if (req.method === 'POST' && startMatch) {
+      const user = await getAuthenticatedUser(req);
+      if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
+      const provider = startMatch[1];
+      const body = await req.json().catch(() => ({}));
+      const scopes = Array.isArray(body.scopes) ? body.scopes.map(String) : [];
+
+      const state = b64url(crypto.getRandomValues(new Uint8Array(24)));
+      const codeVerifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+      const codeChallenge = await sha256B64Url(codeVerifier);
+      const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+
+      await supa.from('oauth_states').insert({
+        state,
+        user_id: user.id,
+        provider,
+        code_verifier_enc: await encryptSecret(codeVerifier),
+        expires_at: expiresAt
+      });
+
+      const redirectUri = getCallbackUrl(provider);
+      let authorizeUrl = '';
+
+      if (provider === 'microsoft') {
+        if (!MS_CLIENT_ID) return jsonRes({ ok: false, error: 'MICROSOFT_CLIENT_ID não configurado nos secrets do Supabase.' }, 500);
+        const q = new URLSearchParams({
+          client_id: MS_CLIENT_ID,
+          response_type: 'code',
+          redirect_uri: redirectUri,
+          response_mode: 'query',
+          scope: scopes.join(' '),
+          state,
+          code_challenge: codeChallenge,
+          code_challenge_method: 'S256',
+          prompt: 'select_account'
+        });
+        authorizeUrl = `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/authorize?${q.toString()}`;
+      } else {
+        if (!GOOGLE_CLIENT_ID) return jsonRes({ ok: false, error: 'GOOGLE_CLIENT_ID não configurado nos secrets do Supabase.' }, 500);
+        const q = new URLSearchParams({
+          client_id: GOOGLE_CLIENT_ID,
+          response_type: 'code',
+          redirect_uri: redirectUri,
+          scope: scopes.join(' '),
+          state,
+          code_challenge: codeChallenge,
+          code_challenge_method: 'S256',
+          access_type: 'offline',
+          prompt: 'consent'
+        });
+        authorizeUrl = `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
+      }
+
+      return jsonRes({ ok: true, authorizeUrl });
+    }
+
+    // 2. Callback OAuth2
+    const cbMatch = path.match(/^\/oauth\/(microsoft|google)\/callback$/);
+    if (req.method === 'GET' && cbMatch) {
+      const provider = cbMatch[1];
+      const errParam = url.searchParams.get('error');
+      if (errParam) {
+        return htmlRes('Autorização cancelada', `O provedor retornou: ${errParam}. Você pode fechar esta aba.`, 400);
+      }
+      const code = url.searchParams.get('code') || '';
+      const state = url.searchParams.get('state') || '';
+      if (!code || !state) return htmlRes('Parâmetros inválidos', 'Código ou estado ausente.', 400);
+
+      const { data: stRow } = await supa.from('oauth_states').select('*').eq('state', state).eq('provider', provider).maybeSingle();
+      if (!stRow || stRow.used_at || Date.parse(stRow.expires_at) <= Date.now()) {
+        return htmlRes('Link expirado', 'Esta solicitação OAuth expirou ou já foi usada. Tente conectar novamente pelo Muse.', 400);
+      }
+
+      await supa.from('oauth_states').update({ used_at: new Date().toISOString() }).eq('state', state);
+      const codeVerifier = await decryptSecret(stRow.code_verifier_enc);
+      const redirectUri = getCallbackUrl(provider);
+
+      let tokenUrl = '';
+      const form = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: codeVerifier
+      });
+
+      if (provider === 'microsoft') {
+        tokenUrl = `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/token`;
+        form.set('client_id', MS_CLIENT_ID);
+        if (MS_CLIENT_SECRET) form.set('client_secret', MS_CLIENT_SECRET);
+      } else {
+        tokenUrl = 'https://oauth2.googleapis.com/token';
+        form.set('client_id', GOOGLE_CLIENT_ID);
+        form.set('client_secret', GOOGLE_CLIENT_SECRET);
+      }
+
+      const tokRes = await fetch(tokenUrl, { method: 'POST', body: form });
+      const tokBody = await tokRes.json().catch(() => ({}));
+      if (!tokRes.ok || !tokBody.access_token) {
+        return htmlRes('Falha na conexão', 'Não foi possível concluir a troca do token OAuth. Feche esta aba e tente novamente.', 400);
+      }
+
+      let accountEmail = '';
+      let accountLabel = '';
+      if (provider === 'microsoft') {
+        const me = await fetch('https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName', {
+          headers: { Authorization: `Bearer ${tokBody.access_token}` }
+        }).then((r) => r.json()).catch(() => ({}));
+        accountEmail = String(me.mail || me.userPrincipalName || '');
+        accountLabel = String(me.displayName || accountEmail);
+      } else {
+        const me = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+          headers: { Authorization: `Bearer ${tokBody.access_token}` }
+        }).then((r) => r.json()).catch(() => ({}));
+        accountEmail = String(me.email || '');
+        accountLabel = String(me.name || accountEmail);
+      }
+
+      const expiresAt = new Date(Date.now() + (Number(tokBody.expires_in) || 3600) * 1000).toISOString();
+      const grantedScopes = String(tokBody.scope || '').split(/\s+/).filter(Boolean);
+
+      const { data: connRow, error: connErr } = await supa
+        .from('oauth_connections')
+        .upsert({
+          user_id: stRow.user_id,
+          provider,
+          account_email: accountEmail,
+          account_label: accountLabel,
+          scopes: grantedScopes,
+          status: 'active',
+          expires_at: expiresAt,
+          last_health_check_at: new Date().toISOString(),
+          last_error: null
+        }, { onConflict: 'user_id,provider' })
+        .select('id')
+        .single();
+
+      if (connErr || !connRow) return htmlRes('Erro interno', 'Não foi possível salvar os metadados da conexão.', 500);
+
+      await supa.from('oauth_tokens').upsert({
+        connection_id: connRow.id,
+        user_id: stRow.user_id,
+        provider,
+        access_token_enc: await encryptSecret(tokBody.access_token),
+        refresh_token_enc: tokBody.refresh_token ? await encryptSecret(tokBody.refresh_token) : null,
+        expires_at: expiresAt,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'connection_id' });
+
+      await supa.from('audit_log').insert({
+        user_id: stRow.user_id,
+        event_type: 'oauth.connected',
+        channel: 'desktop',
+        metadata: { provider, scopeCount: grantedScopes.length }
+      });
+
+      return htmlRes('Conectado com sucesso!', `${accountLabel || provider} foi conectado ao seu Hub do Muse. Você já pode fechar esta aba e voltar ao app.`);
+    }
+
+    // 3. Revogar conexão
+    const revMatch = path.match(/^\/oauth\/(microsoft|google|github|meta)\/revoke$/);
+    if (req.method === 'POST' && revMatch) {
+      const user = await getAuthenticatedUser(req);
+      if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
+      const provider = revMatch[1];
+
+      if (provider === 'google') {
+        const { data: tok } = await supa.from('oauth_tokens').select('refresh_token_enc, access_token_enc').eq('user_id', user.id).eq('provider', provider).maybeSingle();
+        if (tok?.refresh_token_enc || tok?.access_token_enc) {
+          try {
+            const raw = await decryptSecret(tok.refresh_token_enc || tok.access_token_enc);
+            await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(raw)}`, { method: 'POST' });
+          } catch {}
+        }
+      }
+
+      await supa.from('oauth_tokens').delete().eq('user_id', user.id).eq('provider', provider);
+      await supa.from('oauth_connections').update({
+        status: 'revoked',
+        scopes: [],
+        last_error: null
+      }).eq('user_id', user.id).eq('provider', provider);
+
+      await supa.from('audit_log').insert({
+        user_id: user.id,
+        event_type: 'oauth.revoked',
+        channel: 'desktop',
+        metadata: { provider }
+      });
+
+      return jsonRes({ ok: true });
+    }
+
+    // 4. Executar ferramenta do conector
+    const toolMatch = path.match(/^\/tools\/(microsoft|google)\/([^/]+)$/);
+    if (req.method === 'POST' && toolMatch) {
+      const user = await getAuthenticatedUser(req);
+      if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
+      const provider = toolMatch[1];
+      const toolName = decodeURIComponent(toolMatch[2]);
+      const body = await req.json().catch(() => ({}));
+      const accessToken = await ensureValidAccessToken(supa, user.id, provider);
+      const result = await runProviderTool(provider, toolName, accessToken, body.params || {});
+      return jsonRes({ ok: true, data: result });
+    }
+
+    return jsonRes({ ok: false, error: 'Rota não encontrada.' }, 404);
+  } catch (err) {
+    return jsonRes({ ok: false, error: String((err as Error)?.message || 'Erro interno no oauth-broker.') }, 500);
+  }
+});

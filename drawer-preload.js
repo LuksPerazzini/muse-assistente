@@ -78,9 +78,12 @@ contextBridge.exposeInMainWorld('museDrawer', {
   aiConfirmTasks: (actions) => ipcRenderer.invoke('drawer:ai-confirm-tasks', actions),
   openExternal: (url) => ipcRenderer.invoke('drawer:open-external', url),
 
-  // Hub de Comandos (Fase 1)
+  // Hub de Comandos (Fase 1) e Conectores OAuth (Fase 2)
   hubOverview: () => ipcRenderer.invoke('drawer:hub-overview'),
   hubDecideApproval: (approvalId, decision) => ipcRenderer.invoke('drawer:hub-decide-approval', approvalId, decision),
+  connectorsList: () => ipcRenderer.invoke('drawer:connectors-list'),
+  connectorsConnect: (provider) => ipcRenderer.invoke('drawer:connectors-connect', provider),
+  connectorsRevoke: (provider) => ipcRenderer.invoke('drawer:connectors-revoke', provider),
 
   // Eventos
   onRefresh: (cb) => ipcRenderer.on('drawer:refresh', (_, data) => cb(data)),

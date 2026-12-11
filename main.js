@@ -10,6 +10,7 @@ const { MuseSupabaseSync } = require('./supabase-sync.js');
 const { CommandEngine, computeIdempotencyKey } = require('./lib/command-engine.js');
 const { InMemoryHubProvider } = require('./lib/hub-provider.js');
 const { SupabaseHubProvider } = require('./lib/supabase-hub-provider.js');
+const { MuseHubConnectors } = require('./lib/hub-connectors.js');
 const {
   MAX_DROPPED_FILE_BYTES,
   BLOCKED_OPEN_EXTS,
@@ -2260,6 +2261,7 @@ let cloudHubProvider = null;
 let localHubProvider = null;
 let cloudCommandEngine = null;
 let localCommandEngine = null;
+let hubConnectors = null;
 let hubHeartbeatTimer = null;
 
 function getLocalDeviceKey() {
@@ -2336,6 +2338,26 @@ ipcMain.handle('drawer:hub-decide-approval', async (_, approvalId, decision) => 
   const { engine } = getActiveHub();
   if (!engine) return { ok: false, error: 'Hub indisponível.' };
   return engine.decideApproval(approvalId, decision, { channel: 'desktop', executeIfApproved: true });
+});
+
+ipcMain.handle('drawer:connectors-list', async () => {
+  if (!hubConnectors) return { ok: false, connections: [] };
+  return hubConnectors.listConnections();
+});
+
+ipcMain.handle('drawer:connectors-connect', async (_, provider) => {
+  if (!hubConnectors) return { ok: false, error: 'Conectores indisponíveis.' };
+  const res = await hubConnectors.startOAuth(provider);
+  if (res && res.ok && res.authorizeUrl) {
+    await shell.openExternal(res.authorizeUrl);
+    return { ok: true };
+  }
+  return res || { ok: false, error: 'Não foi possível iniciar OAuth.' };
+});
+
+ipcMain.handle('drawer:connectors-revoke', async (_, provider) => {
+  if (!hubConnectors) return { ok: false, error: 'Conectores indisponíveis.' };
+  return hubConnectors.revokeConnection(provider);
 });
 
 ipcMain.handle('drawer:ai-confirm-tasks', async (_, actions) => {
@@ -2478,6 +2500,7 @@ app.whenReady().then(() => {
   localCommandEngine = new CommandEngine(localHubProvider, { handlers: hubHandlers });
   cloudHubProvider = new SupabaseHubProvider(cloudSync);
   cloudCommandEngine = new CommandEngine(cloudHubProvider, { handlers: hubHandlers });
+  hubConnectors = new MuseHubConnectors(cloudSync);
 
   cloudSync.restoreSession().then(() => {
     if (storage && cloudSync && cloudSync.getStatus().connected) {
