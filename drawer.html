@@ -2903,7 +2903,9 @@
         if (hubModeBadge) {
           hubModeBadge.textContent = res.schemaPending
             ? 'Local (aguardando SQL)'
-            : (res.mode === 'cloud' ? '☁️ Hub Nuvem' : '💻 Hub Local');
+            : (res.mode === 'cloud'
+              ? (res.agentOnline ? '☁️ Hub · Agente ON' : '☁️ Hub Nuvem')
+              : '💻 Hub Local');
         }
 
         if (cloudStatus && cloudStatus.connected) {

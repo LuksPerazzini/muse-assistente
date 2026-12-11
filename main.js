@@ -11,6 +11,7 @@ const { CommandEngine, computeIdempotencyKey } = require('./lib/command-engine.j
 const { InMemoryHubProvider } = require('./lib/hub-provider.js');
 const { SupabaseHubProvider } = require('./lib/supabase-hub-provider.js');
 const { MuseHubConnectors } = require('./lib/hub-connectors.js');
+const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const {
   MAX_DROPPED_FILE_BYTES,
   BLOCKED_OPEN_EXTS,
@@ -422,6 +423,8 @@ function scheduleSystemMonitorRestart() {
   const delayMs = Math.min(30_000, 2000 * Math.pow(2, attempt));
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
+  if (agentPollTimer) clearInterval(agentPollTimer);
+  if (localAgent) { try { localAgent.markOffline(); } catch {} }
   sysMonitorRestartTimer = setTimeout(() => {
     sysMonitorRestartTimer = null;
     if (!isQuitting) startSystemMonitor();
@@ -2262,7 +2265,9 @@ let localHubProvider = null;
 let cloudCommandEngine = null;
 let localCommandEngine = null;
 let hubConnectors = null;
+let localAgent = null;
 let hubHeartbeatTimer = null;
+let agentPollTimer = null;
 
 function getLocalDeviceKey() {
   const raw = `${os.hostname()}|${os.platform()}|${os.arch()}`;
@@ -2307,12 +2312,16 @@ function createHubHandlers() {
 async function syncHubDeviceHeartbeat() {
   if (!cloudHubProvider || !cloudHubProvider.isReady()) return;
   try {
-    await cloudHubProvider.registerDevice({
-      deviceKey: getLocalDeviceKey(),
-      name: os.hostname() || 'PC Windows',
-      platform: process.platform,
-      capabilities: ['tasks.bulk_apply', 'email.confirm_sent', 'docs.local']
-    });
+    if (localAgent) {
+      await localAgent.heartbeat();
+    } else {
+      await cloudHubProvider.registerDevice({
+        deviceKey: getLocalDeviceKey(),
+        name: os.hostname() || 'PC Windows',
+        platform: process.platform,
+        capabilities: ['tasks.bulk_apply', 'email.confirm_sent', 'docs.local']
+      });
+    }
   } catch (err) {
     logMainError('hub-device-register', err);
   }
@@ -2329,6 +2338,8 @@ ipcMain.handle('drawer:hub-overview', async () => {
     ok: true,
     mode,
     schemaPending: Boolean(cloudHubProvider && cloudHubProvider.schemaPending),
+    agentOnline: Boolean(localAgent && localAgent.deviceId && cloudSync && cloudSync.getStatus().connected),
+    agentCapabilities: localAgent ? localAgent.getCapabilities().length : 0,
     approvals,
     audit
   };
@@ -2501,16 +2512,54 @@ app.whenReady().then(() => {
   cloudHubProvider = new SupabaseHubProvider(cloudSync);
   cloudCommandEngine = new CommandEngine(cloudHubProvider, { handlers: hubHandlers });
   hubConnectors = new MuseHubConnectors(cloudSync);
+  localAgent = new LocalDeviceAgent({
+    deviceKey: getLocalDeviceKey(),
+    deviceName: os.hostname() || 'PC Windows',
+    platform: process.platform,
+    provider: cloudHubProvider,
+    engine: cloudCommandEngine,
+    getDocs: () => (storage ? storage.getDocs() : []),
+    isAllowedDocPath,
+    uploadDocById: async (docId) => {
+      if (!storage || !cloudSync || !cloudSync.getStatus().connected) {
+        return { ok: false, error: 'Nuvem offline para enviar documento.' };
+      }
+      const doc = storage.getDocs().find((d) => d.id === docId);
+      if (!doc || !doc.path) return { ok: false, error: 'Documento não encontrado.' };
+      const up = await cloudSync.uploadUserFile(doc.path, doc.name);
+      if (up && up.ok && up.file && up.file.id) {
+        storage.setDocCloudFileId(doc.id, up.file.id);
+        notifyDrawer('drawer:docs-updated', storage.getDocs());
+        return { ok: true, cloudFileId: up.file.id };
+      }
+      return { ok: false, error: (up && up.error) || 'Erro no upload.' };
+    },
+    openOutlookDraft: async (draftId) => {
+      if (!storage) return { ok: false, error: 'Storage indisponível.' };
+      const draft = storage.getEmailDrafts().find((d) => d.id === draftId);
+      if (!draft) return { ok: false, error: 'Rascunho não encontrado.' };
+      const mailtoUrl = `mailto:${encodeURIComponent(draft.toEmail || '')}?subject=${encodeURIComponent(draft.subject || '')}&body=${encodeURIComponent(draft.body || '')}`;
+      await shell.openExternal(mailtoUrl);
+      storage.updateEmailDraft(draft.id, { openedInOutlook: true });
+      notifyDrawer('drawer:drafts-updated', storage.getEmailDrafts());
+      return { ok: true };
+    },
+    onAuditError: (err) => logMainError('local-agent', err)
+  });
 
-  cloudSync.restoreSession().then(() => {
+  cloudSync.restoreSession().then(async () => {
     if (storage && cloudSync && cloudSync.getStatus().connected) {
       cloudSync.syncUserProfile(storage.getProfile().name);
-      syncHubDeviceHeartbeat();
+      await syncHubDeviceHeartbeat();
+      if (localAgent) localAgent.pollAndExecute();
     }
   });
   hubHeartbeatTimer = setInterval(() => {
     if (cloudSync && cloudSync.getStatus().connected) syncHubDeviceHeartbeat();
   }, 3 * 60 * 1000);
+  agentPollTimer = setInterval(() => {
+    if (localAgent && cloudSync && cloudSync.getStatus().connected) localAgent.pollAndExecute();
+  }, 45 * 1000);
 
   // Permite microfone apenas para a gaveta local do Muse (gravação de voz)
   const expectedDrawerUrl = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
@@ -2545,6 +2594,8 @@ app.on('before-quit', () => {
   isQuitting = true;
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
+  if (agentPollTimer) clearInterval(agentPollTimer);
+  if (localAgent) { try { localAgent.markOffline(); } catch {} }
   if (activeAiAbort) { try { activeAiAbort.abort(); } catch {} }
   stopDragging();
   try { globalShortcut.unregisterAll(); } catch {}
