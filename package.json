@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "lint": "node --check main.js && node --check storage.js && node --check supabase-sync.js && node --check preload.js && node --check drawer-preload.js",
+    "lint": "node --check main.js && node --check storage.js && node --check supabase-sync.js && node --check preload.js && node --check drawer-preload.js && node --check lib/constants.js && node --check lib/e2ee-files.js",
     "dist": "electron-builder --win nsis"
   },
   "dependencies": {
@@ -34,6 +34,7 @@
       "drawer.html",
       "storage.js",
       "supabase-sync.js",
+      "lib/**/*",
       "monitor.ps1",
       "assets/base/**",
       "assets/music.mp4",

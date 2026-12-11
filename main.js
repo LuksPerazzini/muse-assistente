@@ -7,18 +7,12 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { MuseStorage } = require('./storage.js');
 const { MuseSupabaseSync } = require('./supabase-sync.js');
-
-const MAX_DROPPED_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
-const BLOCKED_OPEN_EXTS = new Set([
-  '.exe', '.bat', '.cmd', '.com', '.pif', '.ps1', '.psm1', '.psd1',
-  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk',
-  '.msc', '.msi', '.msp', '.scr', '.cpl', '.reg', '.jar', '.appref-ms',
-  '.url', '.iso', '.img', '.msix', '.appx'
-]);
-const ALLOWED_AUDIO_MIMES = new Set([
-  'audio/webm', 'audio/ogg', 'audio/mp3', 'audio/mpeg',
-  'audio/wav', 'audio/mp4', 'audio/aac', 'audio/x-m4a'
-]);
+const {
+  MAX_DROPPED_FILE_BYTES,
+  BLOCKED_OPEN_EXTS,
+  ALLOWED_AUDIO_MIMES,
+  VALID_AVATAR_STATES
+} = require('./lib/constants.js');
 
 const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
 const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
@@ -117,7 +111,7 @@ const FIXED_AVATAR = 180;
 const FIXED_PAD = 42;
 const FIXED_WIN = FIXED_AVATAR + FIXED_PAD * 2;
 
-const VALID_STATES = new Set(['idle', 'working', 'making', 'celebrate']);
+const VALID_STATES = VALID_AVATAR_STATES;
 const DEFAULT_MESSAGES = {
   idle: 'Estou por aqui. Bora construir alguma coisa?',
   working: 'Mãos no teclado. Estou acompanhando o trabalho.',
