@@ -26,6 +26,9 @@ test('ConnectorRegistry: leitura não exige aprovação, envio/escrita sensível
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_event'), true);
   assert.equal(requiresApprovalForTool('google', 'gcal.list_events'), false);
   assert.equal(requiresApprovalForTool('google', 'gcal.create_event'), true);
+  assert.equal(requiresApprovalForTool('google', 'gmail.list_inbox'), false);
+  assert.equal(requiresApprovalForTool('google', 'gmail.create_draft'), false);
+  assert.equal(requiresApprovalForTool('google', 'gmail.send_mail'), true);
   // Fail-closed para ferramenta desconhecida
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.delete_all'), true);
   assert.equal(getConnectorTool('microsoft', 'outlook.list_events').kind, 'read');

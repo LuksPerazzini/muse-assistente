@@ -45,14 +45,14 @@ Gere uma chave mestra aleatória de 32+ bytes (ex.: `openssl rand -hex 32`) e co
 
 ---
 
-## 4. (Opcional) Registrar App no Google Cloud Console (Google Calendar)
+## 4. Registrar App no Google Cloud Console (Gmail Pessoal + Google Calendar)
 
 1. Acesse Google Cloud Console → **APIs & Services** → **Credentials** → **OAuth 2.0 Client ID (Web application)**.
 2. **Authorized redirect URI:**
    ```text
    https://uvhcjjyphvcnprxxvwih.supabase.co/functions/v1/oauth-broker/oauth/google/callback
    ```
-3. Ative a **Google Calendar API** e adicione seu e-mail como usuário de teste na tela de consentimento (custo zero, sem precisar publicar para terceiros).
+3. Ative a **Google Calendar API** e a **Gmail API**, e adicione seu e-mail pessoal como usuário de teste na tela de consentimento (custo zero, sem precisar publicar para terceiros).
 
 ---
 

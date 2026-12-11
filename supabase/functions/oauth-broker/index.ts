@@ -223,6 +223,21 @@ async function runProviderTool(provider: string, toolName: string, accessToken: 
 
   if (provider === 'google') {
     const gHeaders = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' };
+    const encodeRfc2822 = (to: string, subject: string, body: string) => {
+      const cleanTo = String(to || '').replace(/[\r\n]+/g, ' ').trim();
+      const cleanSubj = String(subject || '').replace(/[\r\n]+/g, ' ').trim();
+      const encodedSubj = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(cleanSubj)))}?=`;
+      const raw = [
+        `To: ${cleanTo}`,
+        `Subject: ${encodedSubj}`,
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        '',
+        String(body || '')
+      ].join('\r\n');
+      return b64url(new TextEncoder().encode(raw));
+    };
+
     if (toolName === 'gcal.list_events') {
       const timeMin = String(params.startIso || new Date().toISOString());
       const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${encodeURIComponent(timeMin)}`;
@@ -244,6 +259,51 @@ async function runProviderTool(provider: string, toolName: string, accessToken: 
       const d = await r.json();
       if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar evento no Google Calendar.');
       return { id: d.id, htmlLink: d.htmlLink };
+    }
+    if (toolName === 'gmail.list_inbox') {
+      const maxResults = Math.min(15, Math.max(1, Number(params.limit) || 10));
+      const listRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=INBOX&maxResults=${maxResults}`, { headers: gHeaders });
+      const listData = await listRes.json();
+      if (!listRes.ok) throw new Error(listData?.error?.message || 'Erro ao listar Gmail.');
+      const ids = Array.isArray(listData.messages) ? listData.messages.slice(0, maxResults) : [];
+      const items = [];
+      for (const m of ids) {
+        const msgRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`, { headers: gHeaders });
+        const msg = await msgRes.json().catch(() => ({}));
+        if (!msgRes.ok) continue;
+        const headers = Array.isArray(msg?.payload?.headers) ? msg.payload.headers : [];
+        const getH = (n: string) => (headers.find((h: { name?: string; value?: string }) => String(h.name || '').toLowerCase() === n)?.value) || '';
+        items.push({
+          id: msg.id,
+          subject: getH('subject'),
+          from: getH('from'),
+          date: getH('date'),
+          snippet: msg.snippet || ''
+        });
+      }
+      return items;
+    }
+    if (toolName === 'gmail.create_draft') {
+      const raw = encodeRfc2822(String(params.toEmail || ''), String(params.subject || ''), String(params.body || ''));
+      const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+        method: 'POST',
+        headers: gHeaders,
+        body: JSON.stringify({ message: { raw } })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar rascunho no Gmail.');
+      return { id: d.id };
+    }
+    if (toolName === 'gmail.send_mail') {
+      const raw = encodeRfc2822(String(params.toEmail || ''), String(params.subject || ''), String(params.body || ''));
+      const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+        method: 'POST',
+        headers: gHeaders,
+        body: JSON.stringify({ raw })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || 'Erro ao enviar e-mail pelo Gmail.');
+      return { id: d.id, sent: true };
     }
   }
 
