@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { installElectronMock, makeTempDir, cleanupTempDir } = require('./helpers.js');
 
 installElectronMock();
-const { MuseSupabaseSync } = require('../supabase-sync.js');
+const { MuseSupabaseSync, deriveFileKeyV1, encryptFileBuffer, decryptFileBuffer } = require('../supabase-sync.js');
 
 test('SupabaseSync: cifragem E2EE v2 (HKDF-SHA256) compatível com WebCrypto e leitura legada v1', async (t) => {
   const dir = makeTempDir();
@@ -251,4 +251,58 @@ test('SupabaseSync: rotação segura recifra dados e faz rollback automático se
   assert.notEqual(db.tasks[0].title, originalTaskCt);
   assert.equal(sync._decrypt(db.tasks[0].title), 'Tarefa Secreta');
   assert.equal(sync._decrypt(db.contacts[0].name), 'Jean');
+});
+
+test('SupabaseSync: arquivos E2EE (MUSEF1) não são legíveis sem chave, detectam adulteração e mantêm leitura legada', (t) => {
+  const secret = 'muse_key_' + crypto.randomBytes(32).toString('hex');
+  const fileKey = deriveFileKeyV1(secret);
+  const plain = Buffer.from('Conteúdo confidencial do relatório PDF fake', 'utf8');
+
+  const encrypted = encryptFileBuffer(plain, fileKey);
+  assert.equal(encrypted.subarray(0, 6).toString('utf8'), 'MUSEF1');
+  assert.equal(encrypted.toString('utf8').includes('confidencial'), false);
+
+  const dec = decryptFileBuffer(encrypted, fileKey);
+  assert.equal(dec.encrypted, true);
+  assert.deepEqual(dec.data, plain);
+
+  // Adulteração de 1 byte deve falhar na autenticação GCM
+  const tampered = Buffer.from(encrypted);
+  tampered[tampered.length - 1] ^= 0xff;
+  assert.throws(() => decryptFileBuffer(tampered, fileKey));
+
+  // Arquivo legado em texto plano continua abrindo sem erro
+  const legacyPlain = Buffer.from('%PDF-1.4 arquivo antigo', 'utf8');
+  const legDec = decryptFileBuffer(legacyPlain, fileKey);
+  assert.equal(legDec.encrypted, false);
+  assert.deepEqual(legDec.data, legacyPlain);
+});
+
+test('SupabaseSync: getWhatsAppPairing não expõe segredo em claro ao renderer e signOut apaga sync-token.enc', async (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const fs = require('node:fs');
+  const sync = new MuseSupabaseSync(dir);
+  t.after(() => sync.destroy());
+
+  sync.user = { id: '00000000-0000-0000-0000-000000000001', email: 'teste@example.com' };
+  sync.supabase = {
+    auth: { signOut: async () => ({ error: null }) },
+    from: () => ({ upsert: async () => ({ error: null }) }),
+    removeChannel: () => {}
+  };
+
+  const pairing = await sync.getWhatsAppPairing(false);
+  assert.equal(pairing.ok, true);
+  assert.equal('token' in pairing, false);
+  assert.equal('e2eeKey' in pairing, false);
+  assert.equal('combinedCredential' in pairing, false);
+  assert.ok(pairing.maskedCredential.includes('••••••••'));
+  assert.ok(sync.getCombinedCredential().includes('.'));
+  assert.equal(fs.existsSync(sync.tokenPath), true);
+
+  await sync.signOut();
+  assert.equal(fs.existsSync(sync.tokenPath), false);
+  assert.equal(sync.getCombinedCredential(), '');
 });

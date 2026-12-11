@@ -12,12 +12,49 @@ const MAX_DROPPED_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
 const BLOCKED_OPEN_EXTS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.pif', '.ps1', '.psm1', '.psd1',
   '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk',
-  '.msc', '.msi', '.msp', '.scr', '.cpl', '.reg', '.jar', '.appref-ms'
+  '.msc', '.msi', '.msp', '.scr', '.cpl', '.reg', '.jar', '.appref-ms',
+  '.url', '.iso', '.img', '.msix', '.appx'
 ]);
 const ALLOWED_AUDIO_MIMES = new Set([
   'audio/webm', 'audio/ogg', 'audio/mp3', 'audio/mpeg',
   'audio/wav', 'audio/mp4', 'audio/aac', 'audio/x-m4a'
 ]);
+
+const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
+const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
+
+function isAuthorizedIpcSender(channel, event) {
+  if (!event || !event.sender) return false;
+  const frameUrl = String((event.senderFrame && event.senderFrame.url) || event.sender.getURL() || '')
+    .split('#')[0]
+    .split('?')[0]
+    .toLowerCase();
+  if (channel.startsWith('muse:')) {
+    return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && frameUrl === RENDERER_HTML_URL);
+  }
+  if (channel.startsWith('drawer:')) {
+    return Boolean(drawerWindow && !drawerWindow.isDestroyed() && event.sender === drawerWindow.webContents && frameUrl === DRAWER_HTML_URL);
+  }
+  return false;
+}
+
+const _rawIpcHandle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) => {
+  return _rawIpcHandle(channel, (event, ...args) => {
+    if (!isAuthorizedIpcSender(channel, event)) {
+      throw new Error('Acesso IPC não autorizado para esta janela.');
+    }
+    return listener(event, ...args);
+  });
+};
+
+const _rawIpcOn = ipcMain.on.bind(ipcMain);
+ipcMain.on = (channel, listener) => {
+  return _rawIpcOn(channel, (event, ...args) => {
+    if (!isAuthorizedIpcSender(channel, event)) return;
+    return listener(event, ...args);
+  });
+};
 
 function isSafeLocalPath(fp) {
   if (typeof fp !== 'string') return false;
@@ -1446,6 +1483,26 @@ ipcMain.handle('drawer:cloud-pairing', async (_, forceRotate) => {
   if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
   return cloudSync.getWhatsAppPairing(Boolean(forceRotate));
 });
+ipcMain.handle('drawer:cloud-copy-credential', () => {
+  if (!cloudSync) return { ok: false, error: 'Sync indisponível.' };
+  const cred = cloudSync.getCombinedCredential();
+  if (!cred) return { ok: false, error: 'Credencial indisponível. Conecte-se primeiro.' };
+  ignoredSecretText = cred;
+  lastClipboardText = cred;
+  clipboard.writeText(cred);
+  if (secretClearTimer) clearTimeout(secretClearTimer);
+  secretClearTimer = setTimeout(async () => {
+    try {
+      const currentClip = await readClipboardTextSafe();
+      if (currentClip === ignoredSecretText) {
+        clipboard.writeText('');
+        lastClipboardText = '';
+      }
+    } catch {}
+    ignoredSecretText = '';
+  }, 30_000);
+  return { ok: true, clearInSec: 30 };
+});
 ipcMain.handle('drawer:cloud-set-paired', (_, paired) => {
   if (!cloudSync) return { connected: false };
   return cloudSync.setWhatsAppPaired(Boolean(paired));
@@ -1695,6 +1752,8 @@ ipcMain.handle('drawer:del-doc', (_, id) => {
 ipcMain.handle('drawer:vault-setup', (_, pin) => storage ? storage.setupVaultPin(pin) : { ok: false });
 ipcMain.handle('drawer:vault-unlock', (_, pin) => storage ? storage.unlockVault(pin) : { ok: false });
 ipcMain.handle('drawer:vault-lock', () => storage ? storage.lockVault() : { configured: false, unlocked: false });
+ipcMain.handle('drawer:vault-change-pin', (_, { oldPin, newPin } = {}) => storage ? storage.changeVaultPin(oldPin, newPin) : { ok: false });
+ipcMain.handle('drawer:vault-recover', (_, { recoveryCode, newPin } = {}) => storage ? storage.recoverVaultWithCode(recoveryCode, newPin) : { ok: false });
 ipcMain.handle('drawer:vault-save', (_, entry) => storage ? storage.saveVaultEntry(entry) : { ok: false });
 ipcMain.handle('drawer:vault-delete', (_, id) => storage ? storage.deleteVaultEntry(id) : { ok: false });
 
@@ -2111,9 +2170,32 @@ ipcMain.handle('drawer:open-external', async (_, url) => {
   if (typeof url !== 'string') return false;
   try {
     const parsed = new URL(url.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    await shell.openExternal(parsed.href);
-    return true;
+    if (parsed.protocol === 'https:') {
+      await shell.openExternal(parsed.href);
+      return true;
+    }
+    if (parsed.protocol === 'http:') {
+      dialogOpen = true;
+      try {
+        const res = await dialog.showMessageBox(drawerWindow && !drawerWindow.isDestroyed() ? drawerWindow : undefined, {
+          type: 'warning',
+          title: 'Link sem criptografia (HTTP)',
+          message: 'Deseja abrir este link sem HTTPS?',
+          detail: parsed.href,
+          buttons: ['Cancelar', 'Abrir assim mesmo'],
+          defaultId: 0,
+          cancelId: 0
+        });
+        if (res.response === 1) {
+          await shell.openExternal(parsed.href);
+          return true;
+        }
+        return false;
+      } finally {
+        dialogOpen = false;
+      }
+    }
+    return false;
   } catch {
     return false;
   }

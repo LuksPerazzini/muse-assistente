@@ -1256,8 +1256,8 @@
         <div id="vaultLockedUI" class="lock-box">
           <div class="lock-icon">🔐</div>
           <div class="lock-title" id="vaultLockTitle">Cofre de Senhas</div>
-          <p class="lock-desc" id="vaultLockDesc">Criptografado localmente com DPAPI do Windows.</p>
-          <input class="pin-input" id="vaultPinInput" type="password" placeholder="PIN (6+ caracteres)" maxlength="32">
+          <p class="lock-desc" id="vaultLockDesc">Criptografado localmente com AES-256-GCM derivado da sua senha (scrypt).</p>
+          <input class="pin-input" id="vaultPinInput" type="password" placeholder="Senha do cofre (8+ caracteres)" maxlength="64">
           <div class="error-msg" id="vaultError"></div>
           <button class="btn primary" id="vaultUnlockBtn" style="justify-content:center;">Destravar Cofre</button>
         </div>
@@ -1397,7 +1397,7 @@
       let hadKeyBefore = false;
       let cloudAuthMode = 'signin';
       let lastPairingPrompt = '';
-      let lastPairingCredential = '';
+      let lastPairingMasked = '';
 
       function setCloudAuthMode(mode) {
         cloudAuthMode = mode === 'signup' ? 'signup' : 'signin';
@@ -1463,7 +1463,7 @@
 
       function clearPairingSecrets() {
         lastPairingPrompt = '';
-        lastPairingCredential = '';
+        lastPairingMasked = '';
         cloudTokenDisplay.textContent = '';
         cloudQrImg.removeAttribute('src');
         cloudQrBox.style.display = 'none';
@@ -2208,8 +2208,8 @@
           vaultLockedUI.style.display = 'flex';
           vaultUnlockedUI.style.display = 'none';
           if (!vaultStatus.configured) {
-            vaultLockTitle.textContent = 'Criar PIN do Cofre';
-            vaultLockDesc.textContent = 'Suas senhas ficam criptografadas localmente pelo Windows (DPAPI). Crie um PIN de 4+ caracteres:';
+            vaultLockTitle.textContent = 'Criar Senha do Cofre';
+            vaultLockDesc.textContent = 'Criptografado localmente com AES-256-GCM derivado da sua senha (scrypt). Crie uma senha ou frase-senha de 8+ caracteres:';
             vaultUnlockBtn.textContent = 'Criar Cofre Seguro';
           } else {
             vaultLockTitle.textContent = 'Cofre Trancado';
@@ -2385,6 +2385,13 @@
           vaultEntries = [];
           vaultPinInput.value = '';
           renderVault();
+          if (res.recoveryCode) {
+            window.alert(
+              'Cofre criado com sucesso!\n\n' +
+              'Guarde seu CÓDIGO DE RECUPERAÇÃO OFFLINE em local seguro fora do app (ele é exibido apenas uma vez):\n\n' +
+              res.recoveryCode
+            );
+          }
           showToast('Cofre criptografado criado!');
         } else {
           const res = await window.museDrawer.vaultUnlock(pin);
@@ -2760,8 +2767,8 @@
         }
         cloudQrImg.src = res.qrDataUrl;
         lastPairingPrompt = res.promptText || '';
-        lastPairingCredential = res.combinedCredential || (res.token && res.e2eeKey ? `${res.token}.${res.e2eeKey}` : '');
-        cloudTokenDisplay.textContent = lastPairingCredential ? `${lastPairingCredential.slice(0, 14)}••••••••${lastPairingCredential.slice(-6)}` : '';
+        lastPairingMasked = res.maskedCredential || '';
+        cloudTokenDisplay.textContent = lastPairingMasked;
         cloudQrBox.style.display = 'flex';
         return true;
       }
@@ -2775,9 +2782,12 @@
       });
 
       cloudCopyTokenBtn.addEventListener('click', async () => {
-        if (!lastPairingCredential) return;
-        await window.museDrawer.copyClip(lastPairingCredential);
-        showToast('🔒 Credencial E2EE v2 copiada! Cole no cofre seguro do Muse.', 2800);
+        const res = await window.museDrawer.cloudCopyCredential();
+        if (res && res.ok) {
+          showToast(`🔒 Credencial copiada! Limpando Ctrl+C em ${res.clearInSec || 30}s.`, 3200);
+        } else {
+          showToast((res && res.error) || 'Não foi possível copiar a credencial.', 3000);
+        }
       });
 
       cloudCopyPromptBtn.addEventListener('click', async () => {
@@ -2834,8 +2844,7 @@
           cloudPopover.classList.remove('open');
           showToast('☁️ Conectado com criptografia E2EE!');
         } else {
-          await loadWhatsAppQr(false);
-          showToast('☁️ Conectado! Escaneie o QR Code para parear o WhatsApp.', 3200);
+          showToast('☁️ Conectado! Clique em "Parear WhatsApp" quando quiser gerar o QR Code.', 3400);
         }
       });
 
@@ -2849,11 +2858,17 @@
       });
 
       cloudLogoutBtn.addEventListener('click', async () => {
+        const ok = window.confirm(
+          'Sair da conta na nuvem?\n\n' +
+          'As credenciais locais de sincronização (sessão e token E2EE) serão removidas deste computador. ' +
+          'Ao entrar novamente, pode ser necessário atualizar o pareamento do WhatsApp.'
+        );
+        if (!ok) return;
         clearPairingSecrets();
         cloudStatus = await window.museDrawer.cloudSignOut();
         renderCloudStatus();
         cloudPopover.classList.remove('open');
-        showToast('Desconectado da nuvem.');
+        showToast('Desconectado e credenciais locais removidas.');
       });
 
       // Atualizações ao vivo do main

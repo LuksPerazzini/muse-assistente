@@ -15,13 +15,14 @@ test('Cofre: setup, cifragem AES2, trava, lockout por força bruta e desbloqueio
   const storage = new MuseStorage(dir);
   t.after(() => storage.lockVault());
 
-  // Rejeita PIN curto na criação
-  assert.equal(storage.setupVaultPin('1234').ok, false);
+  // Rejeita senha curta (< 8 chars) na criação de novo cofre
+  assert.equal(storage.setupVaultPin('123456').ok, false);
 
-  // Cria cofre com PIN válido
+  // Cria cofre com senha forte (8+ chars) e recebe código de recuperação offline
   const setupRes = storage.setupVaultPin('pin-teste-123');
   assert.equal(setupRes.ok, true);
   assert.equal(storage.hasVaultPin(), true);
+  assert.match(setupRes.recoveryCode, /^MUSE-[A-F0-9]{8}-[A-F0-9]{8}-[A-F0-9]{8}-[A-F0-9]{8}$/);
 
   // Bloqueia sobrescrita sem autenticação
   assert.equal(storage.setupVaultPin('outro-pin-999').ok, false);
@@ -225,4 +226,66 @@ test('Storage: chave Gemini recusa persistência em texto puro se DPAPI indispon
   const okRes = storage.setGeminiKey('fake-gemini-key-123456');
   assert.equal(okRes.ok, true);
   assert.equal(storage.getGeminiKey(), 'fake-gemini-key-123456');
+});
+
+test('Storage: dados locais (clipboard/tarefas) são cifrados em repouso com DPAPI1 e migram JSON plano com backup', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const dataDir = path.join(dir, 'assistant-data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  // Simula JSON legado em texto plano
+  fs.writeFileSync(
+    path.join(dataDir, 'clipboard.json'),
+    JSON.stringify([{ id: 'c1', text: 'texto legado secreto', pinned: false, createdAt: 1, updatedAt: 1 }]),
+    'utf8'
+  );
+
+  const storage = new MuseStorage(dir);
+  assert.equal(storage.getClipboard().length, 1);
+  assert.equal(storage.getClipboard()[0].text, 'texto legado secreto');
+
+  // Nova gravação deve cifrar com DPAPI1 e criar .pre-dpapi.bak reversível
+  storage.addClipboardText('novo texto confidencial');
+  const rawClip = fs.readFileSync(storage.clipPath);
+  assert.equal(rawClip.subarray(0, 7).toString('utf8'), 'DPAPI1:');
+  assert.equal(fs.existsSync(`${storage.clipPath}.pre-dpapi.bak`), true);
+
+  // Reabrir storage lê os dados cifrados normalmente
+  const reloaded = new MuseStorage(dir);
+  assert.equal(reloaded.getClipboard().length, 2);
+  assert.equal(reloaded.getClipboard()[0].text, 'novo texto confidencial');
+});
+
+test('Cofre: troca de senha com verificação e recuperação offline via código', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const storage = new MuseStorage(dir);
+  t.after(() => storage.lockVault());
+
+  const setup = storage.setupVaultPin('senha-inicial-123');
+  assert.equal(setup.ok, true);
+  const firstRecovery = setup.recoveryCode;
+  storage.saveVaultEntry({ title: 'Conta Corporativa', username: 'user', password: 'segredo-unico-xyz' });
+  const entryId = storage.getVaultEntriesMasked()[0].id;
+  storage.lockVault();
+
+  // Troca de senha
+  const chg = storage.changeVaultPin('senha-inicial-123', 'nova-frase-segura-999');
+  assert.equal(chg.ok, true);
+  assert.ok(chg.recoveryCode && chg.recoveryCode !== firstRecovery);
+  storage.lockVault();
+
+  // Senha antiga não abre mais; senha nova abre e preserva o segredo
+  assert.equal(storage.unlockVault('senha-inicial-123').ok, false);
+  const unlocked = storage.unlockVault('nova-frase-segura-999');
+  assert.equal(unlocked.ok, true);
+  assert.equal(storage.getVaultSecret(entryId), 'segredo-unico-xyz');
+  storage.lockVault();
+
+  // Recuperação offline com o código retornado na troca
+  const rec = storage.recoverVaultWithCode(chg.recoveryCode, 'senha-recuperada-777');
+  assert.equal(rec.ok, true);
+  assert.equal(storage.getVaultSecret(entryId), 'segredo-unico-xyz');
 });

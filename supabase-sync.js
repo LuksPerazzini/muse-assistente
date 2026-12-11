@@ -76,6 +76,48 @@ function deriveE2eeKeyV2(secret) {
   );
 }
 
+function deriveFileKeyV1(secret) {
+  if (!secret) return null;
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(String(secret), 'utf8'),
+      Buffer.from('muse-file-salt-v1', 'utf8'),
+      Buffer.from('muse-file-aes256gcm', 'utf8'),
+      32
+    )
+  );
+}
+
+const FILE_MAGIC_V1 = Buffer.from('MUSEF1', 'utf8');
+
+function encryptFileBuffer(plainBuf, fileKey) {
+  if (!Buffer.isBuffer(plainBuf)) throw new Error('Expected Buffer for file encryption');
+  if (!fileKey || fileKey.length !== 32) throw new Error('Invalid file E2EE key');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', fileKey, iv);
+  const enc = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([FILE_MAGIC_V1, iv, tag, enc]);
+}
+
+function decryptFileBuffer(rawBuf, fileKey) {
+  if (!Buffer.isBuffer(rawBuf)) throw new Error('Expected Buffer for file decryption');
+  if (rawBuf.length < 6 || !rawBuf.subarray(0, 6).equals(FILE_MAGIC_V1)) {
+    // Arquivo legado em texto plano já existente no bucket
+    return { data: rawBuf, encrypted: false };
+  }
+  if (!fileKey || fileKey.length !== 32) throw new Error('Chave E2EE indisponível para decifrar arquivo.');
+  if (rawBuf.length < 34) throw new Error('Arquivo cifrado corrompido ou truncado.');
+  const iv = rawBuf.subarray(6, 18);
+  const tag = rawBuf.subarray(18, 34);
+  const ciphertext = rawBuf.subarray(34);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', fileKey, iv);
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return { data: plain, encrypted: true };
+}
+
 class MuseSupabaseSync {
   constructor(userDataDir, { onTasksSynced, onContactsSynced, onDraftsSynced, onRemindersSynced, onDelegatedSynced, onRemoteMessage } = {}) {
     this.dir = path.join(userDataDir, 'assistant-data');
@@ -97,8 +139,10 @@ class MuseSupabaseSync {
     this.syncToken = '';
     this.e2eeSecret = '';
     this.e2eeKey = null;
+    this.fileKey = null;
     this.legacyE2eeKey = null;
     this.channel = null;
+    this._authSub = null;
     this._pullTimers = new Map();
 
     this._initClient(this.config.url, this.config.publishableKey);
@@ -148,6 +192,10 @@ class MuseSupabaseSync {
 
   _initClient(url, publishableKey) {
     this._unsubscribeRealtime();
+    if (this._authSub && typeof this._authSub.unsubscribe === 'function') {
+      try { this._authSub.unsubscribe(); } catch {}
+      this._authSub = null;
+    }
     if (!url || !publishableKey) {
       this.supabase = null;
       return;
@@ -158,6 +206,16 @@ class MuseSupabaseSync {
         autoRefreshToken: true
       }
     });
+    try {
+      const { data } = this.supabase.auth.onAuthStateChange((event, session) => {
+        if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session && session.access_token && session.refresh_token) {
+          this._saveSession(session);
+        } else if (event === 'SIGNED_OUT') {
+          this._clearSession();
+        }
+      });
+      this._authSub = data && data.subscription ? data.subscription : null;
+    } catch {}
   }
 
   _encryptWithKey(value, key) {
@@ -427,6 +485,8 @@ class MuseSupabaseSync {
       this.syncToken = newAuthToken;
       this.e2eeSecret = newE2eeSecret;
       this.e2eeKey = newKey;
+      if (this.fileKey) { try { this.fileKey.fill(0); } catch {} }
+      this.fileKey = deriveFileKeyV1(newE2eeSecret);
       try { oldKey.fill(0); } catch {}
       return { ok: true, authToken: newAuthToken, e2eeSecret: newE2eeSecret };
     } catch {
@@ -488,8 +548,20 @@ class MuseSupabaseSync {
     this.syncToken = authToken;
     this.e2eeSecret = e2eeSecret;
     this.e2eeKey = deriveE2eeKeyV2(e2eeSecret);
+    this.fileKey = deriveFileKeyV1(e2eeSecret);
     this.legacyE2eeKey = legacyToken ? deriveLegacyE2eeKey(legacyToken) : null;
     return authToken;
+  }
+
+  getCombinedCredential() {
+    if (!this.syncToken || !this.e2eeSecret) return '';
+    return `${this.syncToken}.${this.e2eeSecret}`;
+  }
+
+  getMaskedCredential() {
+    const full = this.getCombinedCredential();
+    if (!full) return '';
+    return `${full.slice(0, 14)}••••••••${full.slice(-6)}`;
   }
 
   async getWhatsAppPairing(forceRotate = false) {
@@ -497,10 +569,8 @@ class MuseSupabaseSync {
       return { ok: false, error: 'Conecte sua conta na nuvem primeiro.' };
     }
     try {
-      const authToken = await this.ensureSyncToken(forceRotate);
-      const e2eeSecret = this.e2eeSecret;
+      await this.ensureSyncToken(forceRotate);
       const endpoint = `${this.config.url}/functions/v1/muse-sync`;
-      const combinedCredential = `${authToken}.${e2eeSecret}`;
       const promptText =
         `Muse, o servidor muse-sync agora aceita uma credencial única combinada no header x-muse-sync-token (E2EE v2 com Auth + Chave E2EE separadas internamente no servidor):\n\n` +
         `URL: ${endpoint}\n` +
@@ -516,14 +586,12 @@ class MuseSupabaseSync {
         errorCorrectionLevel: 'M',
         color: { dark: '#0f172a', light: '#ffffff' }
       });
+      // Nunca devolve o segredo E2EE em claro para o renderer
       return {
         ok: true,
         qrDataUrl,
-        waLink,
         promptText,
-        token: authToken,
-        e2eeKey: e2eeSecret,
-        combinedCredential,
+        maskedCredential: this.getMaskedCredential(),
         endpoint,
         e2ee: true
       };
@@ -548,6 +616,10 @@ class MuseSupabaseSync {
     for (const t of this._pullTimers.values()) clearTimeout(t);
     this._pullTimers.clear();
     this._unsubscribeRealtime();
+    if (this._authSub && typeof this._authSub.unsubscribe === 'function') {
+      try { this._authSub.unsubscribe(); } catch {}
+      this._authSub = null;
+    }
   }
 
   getStatus() {
@@ -589,6 +661,12 @@ class MuseSupabaseSync {
 
   _clearSession() {
     try { fs.unlinkSync(this.sessionPath); } catch {}
+    try { fs.unlinkSync(`${this.sessionPath}.bak`); } catch {}
+  }
+
+  _clearLocalCredentials() {
+    try { fs.unlinkSync(this.tokenPath); } catch {}
+    try { fs.unlinkSync(`${this.tokenPath}.bak`); } catch {}
   }
 
   async restoreSession() {
@@ -704,10 +782,13 @@ class MuseSupabaseSync {
     this.syncToken = '';
     this.e2eeSecret = '';
     if (this.e2eeKey) { try { this.e2eeKey.fill(0); } catch {} }
+    if (this.fileKey) { try { this.fileKey.fill(0); } catch {} }
     if (this.legacyE2eeKey) { try { this.legacyE2eeKey.fill(0); } catch {} }
     this.e2eeKey = null;
+    this.fileKey = null;
     this.legacyE2eeKey = null;
     this._clearSession();
+    this._clearLocalCredentials();
     return this.getStatus();
   }
 
@@ -1108,17 +1189,21 @@ class MuseSupabaseSync {
     }
 
     const fileId = crypto.randomUUID();
-    const safeExt = /^[a-z0-9.]{1,12}$/i.test(ext) ? ext : '.bin';
-    const storagePath = `${this.user.id}/${fileId}${safeExt}`;
+    const storagePath = `${this.user.id}/${fileId}.enc`;
     const mimeType = guessMimeType(resolved);
     const cleanName = String(displayName || path.basename(resolved)).trim().slice(0, 220) || 'arquivo';
+    const activeFileKey = this.fileKey || deriveFileKeyV1(this.e2eeSecret);
+    if (!activeFileKey) {
+      return { ok: false, error: 'Chave E2EE indisponível; upload abortado para evitar envio em texto puro.' };
+    }
 
     try {
-      const buffer = fs.readFileSync(resolved);
+      const plainBuffer = fs.readFileSync(resolved);
+      const encryptedBuffer = encryptFileBuffer(plainBuffer, activeFileKey);
       const { error: uploadErr } = await this.supabase.storage
         .from('user-files')
-        .upload(storagePath, buffer, {
-          contentType: mimeType,
+        .upload(storagePath, encryptedBuffer, {
+          contentType: 'application/octet-stream',
           upsert: false
         });
       if (uploadErr) {
@@ -1138,9 +1223,9 @@ class MuseSupabaseSync {
         await this.supabase.storage.from('user-files').remove([storagePath]).catch(() => {});
         return { ok: false, error: `Erro ao registrar arquivo: ${dbErr.message}` };
       }
-      return { ok: true, id: fileId, storagePath, name: cleanName, sizeBytes: stat.size };
+      return { ok: true, id: fileId, storagePath, name: cleanName, sizeBytes: stat.size, encrypted: true };
     } catch {
-      return { ok: false, error: 'Falha ao enviar arquivo para a nuvem.' };
+      return { ok: false, error: 'Falha ao cifrar ou enviar arquivo para a nuvem.' };
     }
   }
 
@@ -1173,4 +1258,9 @@ class MuseSupabaseSync {
   }
 }
 
-module.exports = { MuseSupabaseSync };
+module.exports = {
+  MuseSupabaseSync,
+  deriveFileKeyV1,
+  encryptFileBuffer,
+  decryptFileBuffer
+};

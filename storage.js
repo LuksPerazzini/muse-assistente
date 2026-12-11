@@ -27,6 +27,14 @@ class MuseStorage {
     this.storageWarnings = [];
     this.lastStorageError = '';
     this.vaultCorrupted = false;
+    this.dpapiProtectedPaths = new Set([
+      this.clipPath,
+      this.draftsPath,
+      this.contactsPath,
+      this.tasksPath,
+      this.remindersPath,
+      this.profilePath
+    ]);
 
     this.tombstones = this._readJson(this.tombstonesPath, { tasks: {}, contacts: {}, emailDrafts: {}, reminders: {} });
     this._pruneTombstones();
@@ -109,7 +117,16 @@ class MuseStorage {
   }
 
   _tryParseJsonFile(filePath, fallback) {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const rawBuf = fs.readFileSync(filePath);
+    let raw;
+    if (rawBuf.subarray(0, 7).toString('utf8') === 'DPAPI1:') {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error('DPAPI indisponível para decifrar dados locais.');
+      }
+      raw = safeStorage.decryptString(rawBuf.subarray(7));
+    } else {
+      raw = rawBuf.toString('utf8');
+    }
     const parsed = JSON.parse(raw);
     if (Array.isArray(fallback)) {
       if (!Array.isArray(parsed)) throw new Error('Expected JSON array');
@@ -152,7 +169,24 @@ class MuseStorage {
       this._logError(`write-blocked:${path.basename(filePath)}`, new Error('corrupted_file_protected'));
       return false;
     }
-    return this._writeFileAtomic(filePath, JSON.stringify(data, null, 2), { backup: true });
+    const jsonStr = JSON.stringify(data, null, 2);
+    if (this.dpapiProtectedPaths && this.dpapiProtectedPaths.has(filePath) && safeStorage.isEncryptionAvailable()) {
+      try {
+        // Backup reversível antes da primeira migração de JSON plano para DPAPI1
+        if (fs.existsSync(filePath)) {
+          const existingHeader = fs.readFileSync(filePath).subarray(0, 7).toString('utf8');
+          const preMigBak = `${filePath}.pre-dpapi.bak`;
+          if (existingHeader !== 'DPAPI1:' && !fs.existsSync(preMigBak)) {
+            try { fs.copyFileSync(filePath, preMigBak); } catch {}
+          }
+        }
+        const encBuf = Buffer.concat([Buffer.from('DPAPI1:'), safeStorage.encryptString(jsonStr)]);
+        return this._writeFileAtomic(filePath, encBuf, { backup: true });
+      } catch (err) {
+        this._logError(`dpapi-write:${path.basename(filePath)}`, err);
+      }
+    }
+    return this._writeFileAtomic(filePath, jsonStr, { backup: true });
   }
 
   _recordTombstone(collection, id) {
@@ -807,34 +841,216 @@ class MuseStorage {
     };
   }
 
+  _generateRecoveryCode() {
+    const raw = crypto.randomBytes(16).toString('hex').toUpperCase();
+    return `MUSE-${raw.slice(0, 8)}-${raw.slice(8, 16)}-${raw.slice(16, 24)}-${raw.slice(24, 32)}`;
+  }
+
+  _wrapVaultKeyWithRecovery(vaultKey, recoveryCode, recoverySalt, cost = 32768) {
+    const recKey = crypto.scryptSync(
+      String(recoveryCode).trim().toUpperCase(),
+      `muse-vault-rec:${recoverySalt}`,
+      32,
+      { N: cost, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
+    );
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', recKey, iv);
+    const enc = Buffer.concat([cipher.update(vaultKey), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    try { recKey.fill(0); } catch {}
+    return `${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
+  }
+
+  _unwrapVaultKeyWithRecovery(wrapped, recoveryCode, recoverySalt, cost = 32768) {
+    const parts = String(wrapped || '').split(':');
+    if (parts.length !== 3) throw new Error('Invalid recovery payload');
+    const recKey = crypto.scryptSync(
+      String(recoveryCode).trim().toUpperCase(),
+      `muse-vault-rec:${recoverySalt}`,
+      32,
+      { N: cost, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
+    );
+    try {
+      const iv = Buffer.from(parts[0], 'base64');
+      const tag = Buffer.from(parts[1], 'base64');
+      const enc = Buffer.from(parts[2], 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', recKey, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(enc), decipher.final()]);
+    } finally {
+      try { recKey.fill(0); } catch {}
+    }
+  }
+
   setupVaultPin(pin) {
     if (this.hasVaultPin()) {
-      return { ok: false, error: 'O cofre já possui um PIN configurado.' };
+      return { ok: false, error: 'O cofre já possui uma senha configurada. Use a troca de senha.' };
     }
     const clean = String(pin || '').trim();
-    if (clean.length < 6) {
-      return { ok: false, error: 'Use pelo menos 6 caracteres no PIN do cofre.' };
+    if (clean.length < 8) {
+      return { ok: false, error: 'Use uma senha ou frase-senha de pelo menos 8 caracteres.' };
     }
     const salt = crypto.randomBytes(16).toString('hex');
     const encSalt = crypto.randomBytes(16).toString('hex');
+    const recoverySalt = crypto.randomBytes(16).toString('hex');
     const cost = 32768;
     const hash = this._hashPin(clean, salt, cost);
+    const recoveryCode = this._generateRecoveryCode();
+    const recoveryHash = this._hashPin(recoveryCode, recoverySalt, cost);
+    const vaultKey = this._deriveVaultKey(clean, encSalt, cost);
+    const recoveryWrappedKey = this._wrapVaultKeyWithRecovery(vaultKey, recoveryCode, recoverySalt, cost);
+
     this._writeJson(this.vaultMetaPath, {
       version: 2,
       salt,
       encSalt,
+      recoverySalt,
+      recoveryHash,
+      recoveryWrappedKey,
       cost,
       hash,
       failedAttempts: 0,
       lockedUntil: 0,
       createdAt: Date.now()
     });
-    this._vaultKey = this._deriveVaultKey(clean, encSalt, cost);
+    this._vaultKey = vaultKey;
     this.vaultUnlocked = true;
     this.vaultEntries = [];
     this._saveVaultEncrypted();
     this._resetAutoLock();
-    return { ok: true, status: this.getVaultStatus() };
+    return { ok: true, status: this.getVaultStatus(), recoveryCode };
+  }
+
+  changeVaultPin(oldPin, newPin) {
+    const meta = this._readJson(this.vaultMetaPath, null);
+    if (!meta || !meta.salt || !meta.hash) {
+      return { ok: false, error: 'Cofre ainda não configurado.' };
+    }
+    const cleanNew = String(newPin || '').trim();
+    if (cleanNew.length < 8) {
+      return { ok: false, error: 'A nova senha precisa ter pelo menos 8 caracteres.' };
+    }
+    const unlockCheck = this.unlockVault(oldPin);
+    if (!unlockCheck.ok) {
+      return unlockCheck;
+    }
+
+    const prevVaultRaw = fs.existsSync(this.vaultPath) ? fs.readFileSync(this.vaultPath) : null;
+    const prevMeta = this._readJson(this.vaultMetaPath, null);
+    const prevKey = this._vaultKey ? Buffer.from(this._vaultKey) : null;
+
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    const newEncSalt = crypto.randomBytes(16).toString('hex');
+    const newRecoverySalt = crypto.randomBytes(16).toString('hex');
+    const newCost = 32768;
+    const newHash = this._hashPin(cleanNew, newSalt, newCost);
+    const newKey = this._deriveVaultKey(cleanNew, newEncSalt, newCost);
+    const recoveryCode = this._generateRecoveryCode();
+    const recoveryHash = this._hashPin(recoveryCode, newRecoverySalt, newCost);
+    const recoveryWrappedKey = this._wrapVaultKeyWithRecovery(newKey, recoveryCode, newRecoverySalt, newCost);
+
+    try {
+      this._vaultKey = newKey;
+      this._saveVaultEncrypted();
+      // Verifica leitura de volta com a nova chave antes de gravar o novo meta
+      const verify = this._loadVaultDecrypted(newKey);
+      if (!verify.ok || verify.entries.length !== this.vaultEntries.length) {
+        throw new Error('Verificação pós-recifragem falhou.');
+      }
+      const metaSaved = this._writeJson(this.vaultMetaPath, {
+        version: 2,
+        salt: newSalt,
+        encSalt: newEncSalt,
+        recoverySalt: newRecoverySalt,
+        recoveryHash,
+        recoveryWrappedKey,
+        cost: newCost,
+        hash: newHash,
+        failedAttempts: 0,
+        lockedUntil: 0,
+        createdAt: (prevMeta && prevMeta.createdAt) || Date.now(),
+        updatedAt: Date.now()
+      });
+      if (!metaSaved) throw new Error('Falha ao atualizar metadados do cofre.');
+      if (prevKey) { try { prevKey.fill(0); } catch {} }
+      this._resetAutoLock();
+      return { ok: true, status: this.getVaultStatus(), recoveryCode };
+    } catch (err) {
+      this._logError('vault-change-pin', err);
+      // Rollback completo
+      if (prevVaultRaw) {
+        try { this._writeFileAtomic(this.vaultPath, prevVaultRaw, { backup: false }); } catch {}
+      }
+      if (prevMeta) {
+        try { this._writeJson(this.vaultMetaPath, prevMeta); } catch {}
+      }
+      this._vaultKey = prevKey;
+      try { newKey.fill(0); } catch {}
+      return { ok: false, error: 'Falha ao trocar a senha do cofre. A senha anterior foi mantida.' };
+    }
+  }
+
+  recoverVaultWithCode(recoveryCode, newPin) {
+    const meta = this._readJson(this.vaultMetaPath, null);
+    if (!meta || !meta.recoveryHash || !meta.recoverySalt || !meta.recoveryWrappedKey) {
+      return { ok: false, error: 'Este cofre não possui código de recuperação configurado.' };
+    }
+    const cleanNew = String(newPin || '').trim();
+    if (cleanNew.length < 8) {
+      return { ok: false, error: 'A nova senha precisa ter pelo menos 8 caracteres.' };
+    }
+    const cleanCode = String(recoveryCode || '').trim().toUpperCase();
+    const cost = meta.cost || 32768;
+    const computed = this._hashPin(cleanCode, meta.recoverySalt, cost);
+    const a = Buffer.from(computed, 'hex');
+    const b = Buffer.from(meta.recoveryHash, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, error: 'Código de recuperação inválido.' };
+    }
+
+    let recoveredKey;
+    try {
+      recoveredKey = this._unwrapVaultKeyWithRecovery(meta.recoveryWrappedKey, cleanCode, meta.recoverySalt, cost);
+    } catch {
+      return { ok: false, error: 'Não foi possível validar o código de recuperação.' };
+    }
+
+    const loaded = this._loadVaultDecrypted(recoveredKey);
+    try { recoveredKey.fill(0); } catch {}
+    if (!loaded.ok) {
+      return { ok: false, error: 'Arquivo do cofre corrompido; recuperação abortada.' };
+    }
+
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    const newEncSalt = crypto.randomBytes(16).toString('hex');
+    const newRecoverySalt = crypto.randomBytes(16).toString('hex');
+    const newHash = this._hashPin(cleanNew, newSalt, 32768);
+    const newKey = this._deriveVaultKey(cleanNew, newEncSalt, 32768);
+    const nextRecoveryCode = this._generateRecoveryCode();
+    const nextRecoveryHash = this._hashPin(nextRecoveryCode, newRecoverySalt, 32768);
+    const nextWrappedKey = this._wrapVaultKeyWithRecovery(newKey, nextRecoveryCode, newRecoverySalt, 32768);
+
+    this.vaultEntries = loaded.entries;
+    this.vaultCorrupted = false;
+    this._vaultKey = newKey;
+    this._saveVaultEncrypted();
+    this._writeJson(this.vaultMetaPath, {
+      version: 2,
+      salt: newSalt,
+      encSalt: newEncSalt,
+      recoverySalt: newRecoverySalt,
+      recoveryHash: nextRecoveryHash,
+      recoveryWrappedKey: nextWrappedKey,
+      cost: 32768,
+      hash: newHash,
+      failedAttempts: 0,
+      lockedUntil: 0,
+      createdAt: meta.createdAt || Date.now(),
+      updatedAt: Date.now()
+    });
+    this.vaultUnlocked = true;
+    this._resetAutoLock();
+    return { ok: true, status: this.getVaultStatus(), entries: this.getVaultEntriesMasked(), recoveryCode: nextRecoveryCode };
   }
 
   unlockVault(pin) {

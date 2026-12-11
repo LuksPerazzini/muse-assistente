@@ -49,8 +49,10 @@ Arquivos dropados no avatar ficam em `%APPDATA%\muse-avatar-floating\inbox\`.
 - **Supabase + WhatsApp (`muse-sync`):** sincronização em tempo real de tarefas, lembretes, contatos, rascunhos, delegação de tarefas (`/delegated-tasks`) e arquivos privados (`/files`) usando E2EE v2 (`HKDF-SHA256` + `AES-256-GCM`) e credencial única combinada no header `x-muse-sync-token`.
 - **Outlook 365 / Outlook Web:** abertura de rascunhos prontos via `mailto:` ou deeplink do Outlook Web.
 
-## Avisos de segurança
+## Avisos de segurança e escopo da criptografia
 
 - **Nunca** commite arquivos `.env`, tokens, chaves de API, certificados (`.pem`, `.key`, `.p12`, `.pfx`) ou conteúdos de `userData` / `assistant-data` / `inbox`.
-- O cofre de senhas utiliza criptografia `AES-256-GCM` com chave derivada do PIN do usuário via `scrypt` (não depende de servidor).
+- **Cofre de senhas:** utiliza `AES-256-GCM` com chave derivada da senha do usuário via `scrypt` (`N=32768`) + código de recuperação offline gerado uma única vez (não depende de servidor). Cofres legados no formato `AES1` que nunca forem abertos permanecem no formato antigo até o primeiro desbloqueio bem-sucedido, quando são migrados automaticamente para `AES2`.
+- **Dados locais em repouso:** `clipboard.json`, `tasks.json`, `reminders.json`, `contacts.json`, `email-drafts.json` e `profile.json` são cifrados em disco via Windows DPAPI (`DPAPI1:`) com backup `.pre-dpapi.bak` na primeira migração.
+- **Exceções conscientes na nuvem (metadados não cifrados):** para permitir ordenação, filtragem, Realtime e delegação entre colegas no Supabase, os seguintes metadados permanecem em claro no banco (protegidos por RLS): `id`, `owner_id`, `status`, `priority`, `source`, timestamps (`created_at`, `updated_at`, `remind_at`), tabela `user_profiles` (`email`, `display_name`) e tabela `delegated_tasks` (título/prazo/remetente/destinatário enquanto aguarda aceite). Conteúdos pessoais sincronizados (`tasks`, `contacts`, `email_drafts`, `reminders`, `messages`, nomes e conteúdos de novos arquivos `MUSEF1`) são cifrados em E2EE v2.
 - Nunca cole tokens ou chaves E2EE diretamente em chats; utilize o cadastro seguro no cofre do cliente WhatsApp.
