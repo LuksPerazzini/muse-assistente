@@ -85,6 +85,12 @@ contextBridge.exposeInMainWorld('museDrawer', {
   connectorsConnect: (provider) => ipcRenderer.invoke('drawer:connectors-connect', provider),
   connectorsRevoke: (provider) => ipcRenderer.invoke('drawer:connectors-revoke', provider),
 
+  // Memória do Ecossistema e Briefing Unificado (Fase 4)
+  memoryList: () => ipcRenderer.invoke('drawer:memory-list'),
+  memorySave: (payload) => ipcRenderer.invoke('drawer:memory-save', payload),
+  memoryDelete: (id) => ipcRenderer.invoke('drawer:memory-delete', id),
+  hubBriefing: () => ipcRenderer.invoke('drawer:hub-briefing'),
+
   // Eventos
   onRefresh: (cb) => ipcRenderer.on('drawer:refresh', (_, data) => cb(data)),
   onSwitchTab: (cb) => ipcRenderer.on('drawer:switch-tab', (_, tab) => cb(tab)),

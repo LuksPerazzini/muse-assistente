@@ -1082,6 +1082,29 @@
             <summary style="cursor:pointer; user-select:none;">🔌 Conexões OAuth (Outlook / Google)</summary>
             <div id="hubConnectorsList" style="display:flex; flex-direction:column; gap:5px; margin-top:5px; max-height:135px; overflow:auto;"></div>
           </details>
+          <details style="font-size:10px; color:#9ca3af;">
+            <summary style="cursor:pointer; user-select:none;">🧠 Memória do Ecossistema</summary>
+            <div style="display:flex; flex-direction:column; gap:5px; margin-top:5px;">
+              <form id="hubMemoryForm" style="display:flex; flex-direction:column; gap:4px;">
+                <div style="display:flex; gap:4px;">
+                  <select id="hubMemCat" style="height:24px; border-radius:7px; border:1px solid rgba(255,255,255,0.12); background:rgba(0,0,0,0.35); color:#e5e7eb; font-size:10px; padding:0 5px;">
+                    <option value="preference">Preferência</option>
+                    <option value="project">Projeto</option>
+                    <option value="person">Pessoa</option>
+                    <option value="decision">Decisão</option>
+                    <option value="rule">Regra</option>
+                    <option value="profile">Perfil</option>
+                  </select>
+                  <input id="hubMemTitle" type="text" placeholder="Título curto" style="flex:1; height:24px; border-radius:7px; border:1px solid rgba(255,255,255,0.12); background:rgba(0,0,0,0.35); color:#e5e7eb; font-size:10px; padding:0 6px;">
+                </div>
+                <div style="display:flex; gap:4px;">
+                  <input id="hubMemContent" type="text" placeholder="Ex.: Prefiro e-mails diretos em tópicos" style="flex:1; height:24px; border-radius:7px; border:1px solid rgba(255,255,255,0.12); background:rgba(0,0,0,0.35); color:#e5e7eb; font-size:10px; padding:0 6px;">
+                  <button type="submit" class="btn primary" style="height:24px; padding:0 8px; font-size:10px;">+ Salvar</button>
+                </div>
+              </form>
+              <div id="hubMemoryList" style="display:flex; flex-direction:column; gap:4px; max-height:110px; overflow:auto;"></div>
+            </div>
+          </details>
         </div>
         <div class="row">
           <button type="button" class="btn" id="cloudSyncBtn" style="justify-content:center;">🔄 Sincronizar</button>
@@ -2841,6 +2864,68 @@
       const hubApprovalsList = document.getElementById('hubApprovalsList');
       const hubAuditList = document.getElementById('hubAuditList');
       const hubConnectorsList = document.getElementById('hubConnectorsList');
+      const hubMemoryForm = document.getElementById('hubMemoryForm');
+      const hubMemCat = document.getElementById('hubMemCat');
+      const hubMemTitle = document.getElementById('hubMemTitle');
+      const hubMemContent = document.getElementById('hubMemContent');
+      const hubMemoryList = document.getElementById('hubMemoryList');
+
+      async function refreshMemoryOverview() {
+        if (!hubMemoryList || !window.museDrawer || !window.museDrawer.memoryList) return;
+        const res = await window.museDrawer.memoryList();
+        const items = (res && Array.isArray(res.items)) ? res.items : [];
+        hubMemoryList.innerHTML = '';
+        if (items.length === 0) {
+          const empty = document.createElement('div');
+          empty.style.cssText = 'font-size:9.5px; color:#9ca3af;';
+          empty.textContent = 'Nenhuma memória cadastrada ainda.';
+          hubMemoryList.appendChild(empty);
+          return;
+        }
+        const catNames = { profile: 'Perfil', preference: 'Pref', project: 'Projeto', person: 'Pessoa', decision: 'Decisão', rule: 'Regra' };
+        for (const item of items.slice(0, 15)) {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex; align-items:flex-start; justify-content:space-between; gap:5px; padding:4px 6px; border-radius:7px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.06);';
+          const txt = document.createElement('div');
+          txt.style.cssText = 'font-size:9.5px; color:#cbd5e1; line-height:1.3;';
+          const prefix = `[${catNames[item.category] || item.category}]${item.title ? ` ${item.title}:` : ''} `;
+          txt.textContent = prefix + item.content;
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'mini-btn del';
+          delBtn.title = 'Apagar memória';
+          delBtn.textContent = '×';
+          delBtn.addEventListener('click', async () => {
+            await window.museDrawer.memoryDelete(item.id);
+            refreshMemoryOverview();
+            showToast('Item de memória removido.');
+          });
+          row.appendChild(txt);
+          row.appendChild(delBtn);
+          hubMemoryList.appendChild(row);
+        }
+      }
+
+      if (hubMemoryForm) {
+        hubMemoryForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const content = (hubMemContent && hubMemContent.value || '').trim();
+          if (!content) return;
+          const res = await window.museDrawer.memorySave({
+            category: hubMemCat ? hubMemCat.value : 'preference',
+            title: hubMemTitle ? hubMemTitle.value.trim() : '',
+            content
+          });
+          if (res && res.ok) {
+            if (hubMemTitle) hubMemTitle.value = '';
+            if (hubMemContent) hubMemContent.value = '';
+            refreshMemoryOverview();
+            showToast('🧠 Memória salva no ecossistema!');
+          } else {
+            showToast((res && res.error) || 'Erro ao salvar memória.');
+          }
+        });
+      }
 
       async function refreshConnectorsOverview() {
         if (!hubConnectorsList || !window.museDrawer || !window.museDrawer.connectorsList) return;
@@ -2986,6 +3071,7 @@
           } else {
             refreshHubOverview();
             refreshConnectorsOverview();
+            refreshMemoryOverview();
           }
         }
       });
