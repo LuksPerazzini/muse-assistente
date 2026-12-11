@@ -726,10 +726,6 @@
         document.documentElement.style.setProperty('--accent-soft', COLORS[state].soft);
         speech.textContent = currentMessage;
 
-        document.querySelectorAll('[data-set]').forEach((btn) => {
-          btn.classList.toggle('selected', btn.dataset.set === state);
-        });
-
         syncVisualLayer();
         if (shouldPeek) triggerPeek();
       }
@@ -939,15 +935,6 @@
       }, 26000);
 
       // Botões orbitais
-      document.querySelectorAll('[data-set]').forEach((btn) => {
-        btn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          const state = btn.dataset.set;
-          const updated = await window.museFloating.setState(state, DEFAULT_PHRASES[state]);
-          render(updated.state, updated.message, false);
-        });
-      });
-
       drawerBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         await window.museFloating.toggleDrawer();

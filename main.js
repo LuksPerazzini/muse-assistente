@@ -397,9 +397,41 @@ function startStateSync() {
   pollTimer = setInterval(checkStateUpdate, 3000);
 }
 
+let isQuitting = false;
+let sysMonitorRestartTimer = null;
+let sysMonitorRestarts = [];
+let activeAiAbort = null;
+
+function logMainError(context, err) {
+  try {
+    if (storage && typeof storage._logError === 'function') {
+      storage._logError(context, err);
+    }
+  } catch {}
+}
+
 // Monitor único e leve: app em primeiro plano + música tocando no Windows (SMTC) + strip Win32 caption
+function scheduleSystemMonitorRestart() {
+  if (isQuitting || process.platform !== 'win32') return;
+  const now = Date.now();
+  sysMonitorRestarts = sysMonitorRestarts.filter((t) => now - t < 5 * 60_000);
+  if (sysMonitorRestarts.length >= 5) {
+    logMainError('monitor.ps1', new Error('Limite de reinícios atingido; monitor degradado graciosamente.'));
+    return;
+  }
+  const attempt = sysMonitorRestarts.length;
+  sysMonitorRestarts.push(now);
+  const delayMs = Math.min(30_000, 2000 * Math.pow(2, attempt));
+  if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
+  sysMonitorRestartTimer = setTimeout(() => {
+    sysMonitorRestartTimer = null;
+    if (!isQuitting) startSystemMonitor();
+  }, delayMs);
+}
+
 function startSystemMonitor() {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32' || isQuitting) return;
+  if (sysMonitorProc) return;
   const monitorScript = getUnpackedPath('monitor.ps1');
   let rawHwnd = '0';
   try {
@@ -407,17 +439,26 @@ function startSystemMonitor() {
       const buf = mainWindow.getNativeWindowHandle();
       rawHwnd = buf.length >= 8 ? buf.readBigInt64LE(0).toString() : String(buf.readInt32LE(0));
     }
-  } catch {}
+  } catch (err) {
+    logMainError('monitor-hwnd', err);
+  }
   try {
     sysMonitorProc = spawn(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', monitorScript, '-Hwnd', rawHwnd],
       {
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore']
+        stdio: ['ignore', 'pipe', 'pipe']
       }
     );
     sysMonitorProc.stdout.setEncoding('utf8');
+    let stderrBuf = '';
+    if (sysMonitorProc.stderr) {
+      sysMonitorProc.stderr.setEncoding('utf8');
+      sysMonitorProc.stderr.on('data', (chunk) => {
+        if (stderrBuf.length < 400) stderrBuf += String(chunk || '').slice(0, 400 - stderrBuf.length);
+      });
+    }
     let buffer = '';
     sysMonitorProc.stdout.on('data', (chunk) => {
       buffer += chunk;
@@ -446,10 +487,20 @@ function startSystemMonitor() {
         } catch {}
       }
     });
-    sysMonitorProc.on('error', () => {
+    sysMonitorProc.on('error', (err) => {
+      logMainError('monitor.ps1:error', err);
       sysMonitorProc = null;
+      scheduleSystemMonitorRestart();
     });
-  } catch {
+    sysMonitorProc.on('close', (code) => {
+      if (!isQuitting && (code !== 0 || stderrBuf.trim())) {
+        logMainError('monitor.ps1:close', new Error(`exit=${code} ${stderrBuf.trim().slice(0, 140)}`));
+      }
+      sysMonitorProc = null;
+      if (!isQuitting) scheduleSystemMonitorRestart();
+    });
+  } catch (err) {
+    logMainError('monitor.ps1:spawn', err);
     sysMonitorProc = null;
   }
 }
@@ -1021,8 +1072,9 @@ function handleDroppedText(text) {
   const inboxDir = getInboxDir();
   fs.mkdirSync(inboxDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const dest = path.join(inboxDir, `nota_${stamp}.txt`);
-  fs.writeFileSync(dest, clean, 'utf8');
+  const rand = crypto.randomBytes(4).toString('hex');
+  const dest = path.join(inboxDir, `nota_${stamp}_${rand}.txt`);
+  fs.writeFileSync(dest, clean, { encoding: 'utf8', flag: 'wx' });
   clipboard.writeText(dest);
   return { ok: true, path: dest };
 }
@@ -1575,22 +1627,28 @@ ipcMain.handle('drawer:send-outlook', async (_, { id }) => {
   if (!draft) return { ok: false, error: 'Rascunho não encontrado.' };
   try {
     await shell.openExternal(buildMailtoUrl(draft));
-    const { drafts, draft: updated } = storage.updateEmailDraft(id, { status: 'sent' });
-    if (cloudSync && updated) cloudSync.upsertEmailDraft(updated);
-    broadcastBadge();
+    // Mantém status como 'draft' até confirmação manual do usuário ("Marcar enviado")
+    const { drafts } = storage.updateEmailDraft(id, { openedInOutlook: true });
     manualHoldUntil = Date.now() + 4000;
-    broadcastState({ state: 'celebrate', message: 'Rascunho aberto no Outlook 365!' }, 'auto');
+    broadcastState({ state: 'celebrate', message: 'Rascunho aberto no Outlook 365! Confirme quando enviar.' }, 'auto');
     return { ok: true, drafts };
   } catch (err) {
-    return { ok: false, error: err.message || 'Não foi possível abrir o Outlook 365.' };
+    logMainError('send-outlook', err);
+    return { ok: false, error: 'Não foi possível abrir o Outlook 365.' };
   }
 });
-ipcMain.handle('drawer:open-outlook-web', (_, id) => {
+ipcMain.handle('drawer:open-outlook-web', async (_, id) => {
   if (!storage) return { ok: false };
   const draft = storage.getEmailDrafts().find((d) => d.id === id);
   if (!draft) return { ok: false, error: 'Rascunho não encontrado.' };
-  shell.openExternal(buildOutlookWebUrl(draft));
-  return { ok: true };
+  try {
+    await shell.openExternal(buildOutlookWebUrl(draft));
+    const { drafts } = storage.updateEmailDraft(id, { openedInOutlook: true });
+    return { ok: true, drafts };
+  } catch (err) {
+    logMainError('open-outlook-web', err);
+    return { ok: false, error: 'Não foi possível abrir o Outlook Web.' };
+  }
 });
 
 // Tarefas (To-Do) IPCs
@@ -1910,6 +1968,8 @@ function extractAndApplyAiBlocks(rawReply) {
   let draftCreated = null;
   let reminderAdded = 0;
 
+  let pendingTaskActions = [];
+
   const taskRegex = /<<<TASKS_JSON>>>([\s\S]*?)<<<END_TASKS_JSON>>>/i;
   const taskMatch = cleanText.match(taskRegex);
   if (taskMatch) {
@@ -1918,17 +1978,27 @@ function extractAndApplyAiBlocks(rawReply) {
       const jsonStr = taskMatch[1].trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
       const actions = JSON.parse(jsonStr);
       if (storage && Array.isArray(actions)) {
-        const res = storage.applyTaskActions(actions.slice(0, 10));
-        changedCount = res.changedCount;
-        completedAny = res.completedAny;
-        if (changedCount > 0) {
-          notifyDrawer('drawer:tasks-updated', res.tasks);
-          if (cloudSync && cloudSync.getStatus().connected) {
-            for (const t of res.tasks) cloudSync.upsertTask(t);
+        const capped = actions.slice(0, 10);
+        const hasSensitiveOrBatch =
+          capped.length > 3 ||
+          capped.some((a) => a && ['delete', 'clear_done'].includes(String(a.op || '').toLowerCase()));
+        if (hasSensitiveOrBatch) {
+          pendingTaskActions = capped;
+        } else {
+          const res = storage.applyTaskActions(capped);
+          changedCount = res.changedCount;
+          completedAny = res.completedAny;
+          if (changedCount > 0) {
+            notifyDrawer('drawer:tasks-updated', res.tasks);
+            if (cloudSync && cloudSync.getStatus().connected) {
+              for (const t of res.tasks) cloudSync.upsertTask(t);
+            }
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      logMainError('ai-tasks-json', err);
+    }
   }
 
   const emailRegex = /<<<EMAIL_DRAFT_JSON>>>([\s\S]*?)<<<END_EMAIL_DRAFT_JSON>>>/i;
@@ -1994,7 +2064,8 @@ function extractAndApplyAiBlocks(rawReply) {
     changedCount,
     completedAny,
     draftCreated,
-    reminderAdded
+    reminderAdded,
+    pendingTaskActions
   };
 }
 
@@ -2062,99 +2133,112 @@ async function callGeminiFlash({ text, audioBase64, audioMime, history = [], use
   const prevMsg = currentMessage;
   broadcastState({ state: 'making', message: audioBase64 ? 'Ouvindo e pesquisando...' : 'Pesquisando...' }, 'auto');
 
-  const queue = buildModelQueue(preferredModel);
+  const queue = buildModelQueue(preferredModel).slice(0, 4);
   let lastError = 'Não foi possível conectar ao Gemini agora.';
+  let cancelledByUser = false;
+
+  const userCancelController = new AbortController();
+  activeAiAbort = userCancelController;
+  userCancelController.signal.addEventListener('abort', () => {
+    cancelledByUser = true;
+  });
 
   try {
-    for (let pass = 0; pass < 2; pass++) {
-      if (pass > 0) await sleep(1200);
-      for (const model of queue) {
-        for (const withTools of (useSearch ? [true, false] : [false])) {
-          const body = {
-            systemInstruction: { parts: [{ text: buildSystemInstructionWithTasks() }] },
-            contents
-          };
-          if (withTools) {
-            body.tools = [{ google_search: {} }];
-          }
+    for (const model of queue) {
+      if (cancelledByUser) break;
+      for (const withTools of (useSearch ? [true, false] : [false])) {
+        if (cancelledByUser) break;
+        const body = {
+          systemInstruction: { parts: [{ text: buildSystemInstructionWithTasks() }] },
+          contents
+        };
+        if (withTools) {
+          body.tools = [{ google_search: {} }];
+        }
 
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 14_000);
-          try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-            const res = await fetch(url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey
-              },
-              body: JSON.stringify(body),
-              signal: controller.signal
-            });
-            clearTimeout(timeout);
+        const controller = new AbortController();
+        const onUserCancel = () => controller.abort();
+        userCancelController.signal.addEventListener('abort', onUserCancel, { once: true });
+        const timeout = setTimeout(() => controller.abort(), 14_000);
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey
+            },
+            body: JSON.stringify(body),
+            signal: controller.signal
+          });
+          clearTimeout(timeout);
+          userCancelController.signal.removeEventListener('abort', onUserCancel);
 
-            if (res.ok) {
-              const data = await res.json();
-              const cand = data.candidates && data.candidates[0];
-              const parts = (cand && cand.content && cand.content.parts) || [];
-              const rawReplyText = parts.map((p) => p.text || '').join('').trim();
-              if (!rawReplyText) {
-                lastError = 'Resposta vazia do modelo.';
-                continue;
-              }
-              lastHealthyModel = model;
-              const { cleanText: cleanTextReply, changedCount, completedAny, draftCreated, reminderAdded } = extractAndApplyAiBlocks(rawReplyText);
-              const chunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
-              const sources = chunks
-                .filter((c) => c.web && c.web.uri)
-                .slice(0, 4)
-                .map((c) => ({ title: c.web.title || c.web.uri, uri: c.web.uri }));
-
-              if (cloudSync && cloudSync.getStatus().connected) {
-                if (cleanText) cloudSync.logMessage('user', cleanText);
-                cloudSync.logMessage('assistant', cleanTextReply);
-              }
-              if (completedAny) {
-                manualHoldUntil = Date.now() + 5000;
-                broadcastState({ state: 'celebrate', message: 'Boa! Tarefa concluída!' }, 'auto');
-              } else {
-                broadcastState({ state: prevState, message: prevMsg }, 'sync');
-              }
-              return {
-                ok: true,
-                text: cleanTextReply,
-                model,
-                sources,
-                taskChanges: changedCount,
-                draftCreated: Boolean(draftCreated),
-                reminderAdded
-              };
+          if (res.ok) {
+            const data = await res.json();
+            const cand = data.candidates && data.candidates[0];
+            const parts = (cand && cand.content && cand.content.parts) || [];
+            const rawReplyText = parts.map((p) => p.text || '').join('').trim();
+            if (!rawReplyText) {
+              lastError = 'Resposta vazia do modelo.';
+              continue;
             }
+            lastHealthyModel = model;
+            const { cleanText: cleanTextReply, changedCount, completedAny, draftCreated, reminderAdded, pendingTaskActions } = extractAndApplyAiBlocks(rawReplyText);
+            const chunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
+            const sources = chunks
+              .filter((c) => c.web && c.web.uri)
+              .slice(0, 4)
+              .map((c) => ({ title: c.web.title || c.web.uri, uri: c.web.uri }));
 
-            const errJson = await res.json().catch(() => ({}));
-            const errMsg = (errJson.error && errJson.error.message) || `HTTP ${res.status}`;
-            lastError = errMsg;
-
-            if ((res.status === 400 || res.status === 429) && withTools) continue;
-            if (res.status === 401 || res.status === 403) {
+            if (cloudSync && cloudSync.getStatus().connected) {
+              if (cleanText) cloudSync.logMessage('user', cleanText);
+              cloudSync.logMessage('assistant', cleanTextReply);
+            }
+            if (completedAny) {
+              manualHoldUntil = Date.now() + 5000;
+              broadcastState({ state: 'celebrate', message: 'Boa! Tarefa concluída!' }, 'auto');
+            } else {
               broadcastState({ state: prevState, message: prevMsg }, 'sync');
-              return { ok: false, error: 'Chave da Gemini API inválida ou sem permissão.' };
             }
-            lastError = res.status === 429
-              ? 'Limite de requisições atingido no momento. Tente novamente em instantes.'
-              : `Serviço de IA temporariamente indisponível (HTTP ${res.status}).`;
-            break;
-          } catch (err) {
-            clearTimeout(timeout);
-            lastError = err && err.name === 'AbortError'
-              ? 'Tempo esgotado ao consultar o Gemini. Tente novamente.'
-              : 'Erro de conexão ao consultar o Gemini.';
+            return {
+              ok: true,
+              text: cleanTextReply,
+              model,
+              sources,
+              taskChanges: changedCount,
+              pendingTaskActions,
+              draftCreated: Boolean(draftCreated),
+              reminderAdded
+            };
+          }
+
+          if ((res.status === 400 || res.status === 429) && withTools) continue;
+          if (res.status === 401 || res.status === 403) {
+            broadcastState({ state: prevState, message: prevMsg }, 'sync');
+            return { ok: false, error: 'Chave da Gemini API inválida ou sem permissão.' };
+          }
+          lastError = res.status === 429
+            ? 'Limite de requisições atingido no momento. Tente novamente em instantes.'
+            : `Serviço de IA temporariamente indisponível (HTTP ${res.status}).`;
+          break;
+        } catch (err) {
+          clearTimeout(timeout);
+          userCancelController.signal.removeEventListener('abort', onUserCancel);
+          if (cancelledByUser) {
+            lastError = 'Consulta cancelada pelo usuário.';
             break;
           }
+          logMainError('gemini-fetch', err);
+          lastError = err && err.name === 'AbortError'
+            ? 'Tempo esgotado ao consultar o Gemini. Tente novamente.'
+            : 'Erro de conexão ao consultar o Gemini.';
+          break;
         }
       }
     }
   } finally {
+    if (activeAiAbort === userCancelController) activeAiAbort = null;
     if (currentState === 'making' && (currentMessage.includes('Pesquisando') || currentMessage.includes('Ouvindo'))) {
       broadcastState({ state: prevState, message: prevMsg }, 'sync');
     }
@@ -2166,6 +2250,25 @@ async function callGeminiFlash({ text, audioBase64, audioMime, history = [], use
 ipcMain.handle('drawer:ai-status', () => ({ hasKey: storage ? storage.hasGeminiKey() : false }));
 ipcMain.handle('drawer:ai-set-key', (_, key) => storage ? storage.setGeminiKey(key) : { ok: false });
 ipcMain.handle('drawer:ai-ask', (_, payload) => callGeminiFlash(payload || {}));
+ipcMain.handle('drawer:ai-cancel', () => {
+  if (activeAiAbort) {
+    try { activeAiAbort.abort(); } catch {}
+    activeAiAbort = null;
+    return true;
+  }
+  return false;
+});
+ipcMain.handle('drawer:ai-confirm-tasks', (_, actions) => {
+  if (!storage || !Array.isArray(actions)) return { ok: false, tasks: [] };
+  const res = storage.applyTaskActions(actions.slice(0, 10));
+  if (res.changedCount > 0) {
+    notifyDrawer('drawer:tasks-updated', res.tasks);
+    if (cloudSync && cloudSync.getStatus().connected) {
+      for (const t of res.tasks) cloudSync.upsertTask(t);
+    }
+  }
+  return { ok: true, changedCount: res.changedCount, tasks: res.tasks };
+});
 ipcMain.handle('drawer:open-external', async (_, url) => {
   if (typeof url !== 'string') return false;
   try {
@@ -2309,6 +2412,9 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
+  if (activeAiAbort) { try { activeAiAbort.abort(); } catch {} }
   stopDragging();
   try { globalShortcut.unregisterAll(); } catch {}
   if (drawerIdleTimer) clearTimeout(drawerIdleTimer);

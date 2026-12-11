@@ -703,6 +703,7 @@ class MuseStorage {
     if (typeof patch.subject === 'string' && patch.subject.trim()) d.subject = patch.subject.trim().slice(0, 300);
     if (typeof patch.body === 'string' && patch.body.trim()) d.body = patch.body.trim().slice(0, 20000);
     if (['draft', 'sent', 'cancelled'].includes(patch.status)) d.status = patch.status;
+    if (typeof patch.openedInOutlook === 'boolean') d.openedInOutlook = patch.openedInOutlook;
     d.updatedAt = Date.now();
     this._writeJson(this.draftsPath, this.emailDrafts);
     return { drafts: this.emailDrafts, draft: d };

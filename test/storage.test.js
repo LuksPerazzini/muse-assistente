@@ -289,3 +289,49 @@ test('Cofre: troca de senha com verificação e recuperação offline via códig
   assert.equal(rec.ok, true);
   assert.equal(storage.getVaultSecret(entryId), 'segredo-unico-xyz');
 });
+
+test('Rascunho de e-mail: abrir no Outlook mantém status draft até confirmação manual de envio', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const storage = new MuseStorage(dir);
+  const { draft } = storage.addEmailDraft({
+    toName: 'Jean',
+    toEmail: 'jean@empresa.com',
+    subject: 'Relatório mensal',
+    body: 'Segue o relatório atualizado.'
+  });
+  assert.equal(draft.status, 'draft');
+
+  // Marcar como aberto no Outlook NÃO deve marcar como enviado
+  storage.updateEmailDraft(draft.id, { openedInOutlook: true });
+  const afterOpen = storage.getEmailDrafts().find((d) => d.id === draft.id);
+  assert.equal(afterOpen.openedInOutlook, true);
+  assert.equal(afterOpen.status, 'draft');
+
+  // Apenas confirmação explícita muda para sent
+  storage.updateEmailDraft(draft.id, { status: 'sent', openedInOutlook: true });
+  const afterConfirm = storage.getEmailDrafts().find((d) => d.id === draft.id);
+  assert.equal(afterConfirm.status, 'sent');
+});
+
+test('Tarefas: applyTaskActions aplica add/complete/delete corretamente', (t) => {
+  const dir = makeTempDir();
+  t.after(() => cleanupTempDir(dir));
+
+  const storage = new MuseStorage(dir);
+  const r1 = storage.applyTaskActions([
+    { op: 'add', title: 'Revisar orçamento', priority: 'high' },
+    { op: 'add', title: 'Enviar proposta', priority: 'medium' }
+  ]);
+  assert.equal(r1.changedCount, 2);
+  assert.equal(storage.getTasks().length, 2);
+
+  const r2 = storage.applyTaskActions([
+    { op: 'complete', match: 'Revisar orçamento' },
+    { op: 'delete', match: 'Enviar proposta' }
+  ]);
+  assert.equal(r2.changedCount, 2);
+  assert.equal(storage.getTasks().length, 1);
+  assert.equal(storage.getTasks()[0].done, true);
+});

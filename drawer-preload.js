@@ -74,6 +74,8 @@ contextBridge.exposeInMainWorld('museDrawer', {
   aiSetKey: (key) => ipcRenderer.invoke('drawer:ai-set-key', key),
   setProfile: (profile) => ipcRenderer.invoke('drawer:set-profile', profile),
   aiAsk: (payload) => ipcRenderer.invoke('drawer:ai-ask', payload),
+  aiCancel: () => ipcRenderer.invoke('drawer:ai-cancel'),
+  aiConfirmTasks: (actions) => ipcRenderer.invoke('drawer:ai-confirm-tasks', actions),
   openExternal: (url) => ipcRenderer.invoke('drawer:open-external', url),
 
   // Eventos

@@ -1517,7 +1517,9 @@
           for (const d of emailDrafts) {
             const card = document.createElement('div');
             card.className = `draft-card${d.status === 'sent' ? ' sent' : ''}`;
-            const statusText = d.status === 'sent' ? '✅ Enviado' : '📝 Rascunho pronto';
+            const statusText = d.status === 'sent'
+              ? '✅ Enviado'
+              : (d.openedInOutlook ? '📨 Aberto no Outlook (confirme o envio)' : '📝 Rascunho pronto');
             const srcBadge = d.source === 'whatsapp' || d.source === 'muse' ? ' · WhatsApp' : '';
             card.innerHTML = `
               <div class="draft-meta">
@@ -1531,6 +1533,7 @@
                 <button type="button" class="btn primary df-send">🚀 Abrir no Outlook 365</button>
                 <button type="button" class="btn df-web" title="Abrir no Outlook Web (Microsoft 365)">🌐 Web</button>
                 <button type="button" class="btn df-copy" title="Copiar texto do e-mail">📋 Copiar</button>
+                ${d.status !== 'sent' ? '<button type="button" class="btn df-mark-sent" title="Confirmar que o e-mail foi enviado">✓ Enviado</button>' : ''}
               </div>
             `;
             card.querySelector('.draft-meta-txt').textContent = `${statusText}${srcBadge}${d.toName ? ` · ${d.toName}` : ''}`;
@@ -1572,9 +1575,23 @@
 
             card.querySelector('.df-web').addEventListener('click', async () => {
               await saveEdits();
-              await window.museDrawer.openOutlookWeb(d.id);
-              showToast('Aberto no Outlook Web!');
+              const res = await window.museDrawer.openOutlookWeb(d.id);
+              if (res && res.drafts) {
+                emailDrafts = res.drafts;
+                renderMail();
+              }
+              showToast('Aberto no Outlook Web! Depois marque como enviado.');
             });
+
+            const markSentBtn = card.querySelector('.df-mark-sent');
+            if (markSentBtn) {
+              markSentBtn.addEventListener('click', async () => {
+                await saveEdits();
+                emailDrafts = await window.museDrawer.updateEmailDraft(d.id, { status: 'sent', openedInOutlook: true });
+                renderMail();
+                showToast('Rascunho marcado como enviado!');
+              });
+            }
 
             card.querySelector('.del').addEventListener('click', async () => {
               emailDrafts = await window.museDrawer.delEmailDraft(d.id);
@@ -1924,6 +1941,51 @@
             el.appendChild(pill);
           }
 
+          if (Array.isArray(msg.pendingTaskActions) && msg.pendingTaskActions.length > 0) {
+            const box = document.createElement('div');
+            box.style.cssText = 'display:flex; flex-direction:column; gap:6px; margin-top:6px; padding:8px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35);';
+            const info = document.createElement('div');
+            info.style.cssText = 'font-size:11px; color:#fde68a;';
+            info.textContent = `⚠️ A IA sugeriu ${msg.pendingTaskActions.length} ação(ões) sensível(is)/em lote nas tarefas. Deseja aplicar?`;
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; gap:6px;';
+            const confirmBtn = document.createElement('button');
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'btn primary';
+            confirmBtn.style.cssText = 'height:24px; padding:0 10px; font-size:11px;';
+            confirmBtn.textContent = '✓ Confirmar ações';
+            confirmBtn.addEventListener('click', async () => {
+              const res = await window.museDrawer.aiConfirmTasks(msg.pendingTaskActions);
+              if (res && res.ok) {
+                msg.pendingTaskActions = [];
+                msg.taskChanges = (msg.taskChanges || 0) + (res.applied || 0);
+                if (Array.isArray(res.tasks)) {
+                  tasks = res.tasks;
+                  renderTasks();
+                }
+                renderChat();
+                showToast(`✅ ${res.applied || 0} ação(ões) aplicada(s)!`);
+              } else {
+                showToast((res && res.error) || 'Não foi possível aplicar as ações.');
+              }
+            });
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'btn';
+            dismissBtn.style.cssText = 'height:24px; padding:0 10px; font-size:11px;';
+            dismissBtn.textContent = '× Ignorar';
+            dismissBtn.addEventListener('click', () => {
+              msg.pendingTaskActions = [];
+              renderChat();
+              showToast('Ações ignoradas.');
+            });
+            row.appendChild(confirmBtn);
+            row.appendChild(dismissBtn);
+            box.appendChild(info);
+            box.appendChild(row);
+            el.appendChild(box);
+          }
+
           if (msg.sources && msg.sources.length > 0) {
             const srcWrap = document.createElement('div');
             srcWrap.className = 'msg-sources';
@@ -1975,12 +2037,13 @@
           return;
         }
         aiBusy = true;
-        aiSendBtn.disabled = true;
+        aiSendBtn.textContent = '⏹';
+        aiSendBtn.title = 'Cancelar resposta da IA';
 
         const userLabel = displayUserText || text || '🎙️ Mensagem de voz';
         const historyToSend = chatHistory.filter((m) => !m.pending).map(({ role, text }) => ({ role, text }));
         chatHistory.push({ role: 'user', text: userLabel });
-        const pendingMsg = { role: 'model', text: audioBase64 ? 'Ouvindo e pensando...' : 'Pensando...', pending: true };
+        const pendingMsg = { role: 'model', text: audioBase64 ? 'Ouvindo e pensando... (clique em ⏹ para cancelar)' : 'Pensando... (clique em ⏹ para cancelar)', pending: true };
         chatHistory.push(pendingMsg);
         renderChat();
 
@@ -2001,6 +2064,7 @@
               model: res.model,
               sources: res.sources || [],
               taskChanges: res.taskChanges || 0,
+              pendingTaskActions: Array.isArray(res.pendingTaskActions) ? res.pendingTaskActions : [],
               draftCreated: Boolean(res.draftCreated),
               reminderAdded: res.reminderAdded || 0
             });
@@ -2012,13 +2076,19 @@
           chatHistory.push({ role: 'model', text: `⚠️ Erro: ${err.message}` });
         } finally {
           aiBusy = false;
-          aiSendBtn.disabled = false;
+          aiSendBtn.textContent = '➤';
+          aiSendBtn.title = 'Enviar';
           if (chatHistory.length > 30) {
             chatHistory = chatHistory.slice(-30);
           }
           renderChat();
         }
       }
+
+      const MAX_REC_SECONDS = 90;
+      const MAX_REC_BYTES = 10 * 1024 * 1024;
+      let recTotalBytes = 0;
+      let recAbortedReason = '';
 
       async function toggleVoiceRecording() {
         if (aiBusy) return;
@@ -2029,10 +2099,20 @@
         try {
           recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
           recordedChunks = [];
+          recTotalBytes = 0;
+          recAbortedReason = '';
           const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
           mediaRecorder = new MediaRecorder(recStream, { mimeType });
           mediaRecorder.ondataavailable = (e) => {
-            if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+            if (e.data && e.data.size > 0) {
+              recTotalBytes += e.data.size;
+              if (recTotalBytes > MAX_REC_BYTES) {
+                recAbortedReason = 'Áudio excedeu o limite de 10 MB e foi cancelado.';
+                if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+                return;
+              }
+              recordedChunks.push(e.data);
+            }
           };
           mediaRecorder.onstop = async () => {
             clearInterval(recTimer);
@@ -2043,8 +2123,17 @@
               recStream.getTracks().forEach((t) => t.stop());
               recStream = null;
             }
+            if (recAbortedReason) {
+              showToast(recAbortedReason, 3500);
+              recordedChunks = [];
+              return;
+            }
             const blob = new Blob(recordedChunks, { type: 'audio/webm' });
             if (blob.size < 400) return;
+            if (blob.size > MAX_REC_BYTES) {
+              showToast('Áudio excedeu o limite máximo de 10 MB.', 3500);
+              return;
+            }
             const secs = Math.max(1, Math.round((Date.now() - recStartAt) / 1000));
             const reader = new FileReader();
             reader.onloadend = () => {
@@ -2062,13 +2151,18 @@
           };
 
           recStartAt = Date.now();
-          mediaRecorder.start();
+          mediaRecorder.start(1000);
           aiMicBtn.classList.add('recording');
           aiMicBtn.textContent = '⏹';
-          aiInput.placeholder = '🔴 Gravando 0s... (clique em ⏹ para enviar)';
+          aiInput.placeholder = `🔴 Gravando 0s/${MAX_REC_SECONDS}s... (clique em ⏹ para enviar)`;
           recTimer = setInterval(() => {
             const s = Math.floor((Date.now() - recStartAt) / 1000);
-            aiInput.placeholder = `🔴 Gravando ${s}s... (clique em ⏹ para enviar)`;
+            if (s >= MAX_REC_SECONDS) {
+              showToast(`Limite de ${MAX_REC_SECONDS}s atingido — enviando áudio.`, 2600);
+              if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+              return;
+            }
+            aiInput.placeholder = `🔴 Gravando ${s}s/${MAX_REC_SECONDS}s... (clique em ⏹ para enviar)`;
           }, 500);
         } catch (err) {
           showToast('Microfone não disponível ou bloqueado.');
@@ -2512,7 +2606,12 @@
         renderChat();
       });
 
-      aiSendBtn.addEventListener('click', () => {
+      aiSendBtn.addEventListener('click', async () => {
+        if (aiBusy) {
+          await window.museDrawer.aiCancel();
+          showToast('Cancelando requisição...');
+          return;
+        }
         const txt = aiInput.value.trim();
         if (!txt) return;
         aiInput.value = '';
