@@ -7,6 +7,9 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { MuseStorage } = require('./storage.js');
 const { MuseSupabaseSync } = require('./supabase-sync.js');
+const { CommandEngine, computeIdempotencyKey } = require('./lib/command-engine.js');
+const { InMemoryHubProvider } = require('./lib/hub-provider.js');
+const { SupabaseHubProvider } = require('./lib/supabase-hub-provider.js');
 const {
   MAX_DROPPED_FILE_BYTES,
   BLOCKED_OPEN_EXTS,
@@ -417,6 +420,7 @@ function scheduleSystemMonitorRestart() {
   sysMonitorRestarts.push(now);
   const delayMs = Math.min(30_000, 2000 * Math.pow(2, attempt));
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
+  if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   sysMonitorRestartTimer = setTimeout(() => {
     sysMonitorRestartTimer = null;
     if (!isQuitting) startSystemMonitor();
@@ -2252,16 +2256,115 @@ ipcMain.handle('drawer:ai-cancel', () => {
   }
   return false;
 });
-ipcMain.handle('drawer:ai-confirm-tasks', (_, actions) => {
+let cloudHubProvider = null;
+let localHubProvider = null;
+let cloudCommandEngine = null;
+let localCommandEngine = null;
+let hubHeartbeatTimer = null;
+
+function getLocalDeviceKey() {
+  const raw = `${os.hostname()}|${os.platform()}|${os.arch()}`;
+  return `pc_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16)}`;
+}
+
+function getActiveHub() {
+  if (cloudHubProvider && cloudHubProvider.isReady() && !cloudHubProvider.schemaPending) {
+    return { provider: cloudHubProvider, engine: cloudCommandEngine, mode: 'cloud' };
+  }
+  return { provider: localHubProvider, engine: localCommandEngine, mode: 'local' };
+}
+
+function createHubHandlers() {
+  return {
+    'tasks.bulk_apply': async (params) => {
+      if (!storage || !params || !Array.isArray(params.actions)) {
+        throw new Error('Ações de tarefas inválidas.');
+      }
+      const res = storage.applyTaskActions(params.actions.slice(0, 50));
+      if (res.changedCount > 0) {
+        notifyDrawer('drawer:tasks-updated', res.tasks);
+        if (cloudSync && cloudSync.getStatus().connected) {
+          for (const t of res.tasks) cloudSync.upsertTask(t);
+        }
+      }
+      return { ok: true, changedCount: res.changedCount };
+    },
+    'email.confirm_sent': async (params) => {
+      if (!storage || !params || !params.draftId) throw new Error('Rascunho inválido.');
+      const drafts = storage.updateEmailDraft(params.draftId, { status: 'sent', openedInOutlook: true });
+      notifyDrawer('drawer:drafts-updated', drafts);
+      const updated = drafts.find((d) => d.id === params.draftId);
+      if (updated && cloudSync && cloudSync.getStatus().connected) {
+        cloudSync.upsertEmailDraft(updated);
+      }
+      return { ok: true, draftId: params.draftId };
+    }
+  };
+}
+
+async function syncHubDeviceHeartbeat() {
+  if (!cloudHubProvider || !cloudHubProvider.isReady()) return;
+  try {
+    await cloudHubProvider.registerDevice({
+      deviceKey: getLocalDeviceKey(),
+      name: os.hostname() || 'PC Windows',
+      platform: process.platform,
+      capabilities: ['tasks.bulk_apply', 'email.confirm_sent', 'docs.local']
+    });
+  } catch (err) {
+    logMainError('hub-device-register', err);
+  }
+}
+
+ipcMain.handle('drawer:hub-overview', async () => {
+  const { provider, mode } = getActiveHub();
+  if (!provider) return { ok: false, mode: 'offline', approvals: [], audit: [], schemaPending: false };
+  const [approvals, audit] = await Promise.all([
+    provider.listPendingApprovals(20),
+    provider.listAudit(20)
+  ]);
+  return {
+    ok: true,
+    mode,
+    schemaPending: Boolean(cloudHubProvider && cloudHubProvider.schemaPending),
+    approvals,
+    audit
+  };
+});
+
+ipcMain.handle('drawer:hub-decide-approval', async (_, approvalId, decision) => {
+  const { engine } = getActiveHub();
+  if (!engine) return { ok: false, error: 'Hub indisponível.' };
+  return engine.decideApproval(approvalId, decision, { channel: 'desktop', executeIfApproved: true });
+});
+
+ipcMain.handle('drawer:ai-confirm-tasks', async (_, actions) => {
   if (!storage || !Array.isArray(actions)) return { ok: false, tasks: [] };
-  const res = storage.applyTaskActions(actions.slice(0, 10));
+  const slice = actions.slice(0, 10);
+  const { engine } = getActiveHub();
+  if (engine) {
+    const idemKey = computeIdempotencyKey({ tool: 'tasks.bulk_apply', params: { actions: slice }, bucketKey: String(Math.floor(Date.now() / 60000)) });
+    const sub = await engine.submitCommand({
+      tool: 'tasks.bulk_apply',
+      params: { actions: slice },
+      sourceChannel: 'desktop',
+      idempotencyKey: idemKey
+    });
+    if (sub && sub.ok && sub.approval) {
+      const dec = await engine.decideApproval(sub.approval.id, 'approved', { channel: 'desktop', executeIfApproved: true });
+      if (dec && dec.ok) {
+        return { ok: true, applied: (dec.execution && dec.execution.result && dec.execution.result.changedCount) || slice.length, tasks: storage.getTasks() };
+      }
+    }
+  }
+  const res = storage.applyTaskActions(slice);
   if (res.changedCount > 0) {
     notifyDrawer('drawer:tasks-updated', res.tasks);
     if (cloudSync && cloudSync.getStatus().connected) {
       for (const t of res.tasks) cloudSync.upsertTask(t);
     }
   }
-  return { ok: true, changedCount: res.changedCount, tasks: res.tasks };
+  return { ok: true, applied: res.changedCount, changedCount: res.changedCount, tasks: res.tasks };
 });
 ipcMain.handle('drawer:open-external', async (_, url) => {
   if (typeof url !== 'string') return false;
@@ -2370,11 +2473,21 @@ app.whenReady().then(() => {
       }
     }
   });
+  const hubHandlers = createHubHandlers();
+  localHubProvider = new InMemoryHubProvider();
+  localCommandEngine = new CommandEngine(localHubProvider, { handlers: hubHandlers });
+  cloudHubProvider = new SupabaseHubProvider(cloudSync);
+  cloudCommandEngine = new CommandEngine(cloudHubProvider, { handlers: hubHandlers });
+
   cloudSync.restoreSession().then(() => {
     if (storage && cloudSync && cloudSync.getStatus().connected) {
       cloudSync.syncUserProfile(storage.getProfile().name);
+      syncHubDeviceHeartbeat();
     }
   });
+  hubHeartbeatTimer = setInterval(() => {
+    if (cloudSync && cloudSync.getStatus().connected) syncHubDeviceHeartbeat();
+  }, 3 * 60 * 1000);
 
   // Permite microfone apenas para a gaveta local do Muse (gravação de voz)
   const expectedDrawerUrl = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
@@ -2408,6 +2521,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   isQuitting = true;
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
+  if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (activeAiAbort) { try { activeAiAbort.abort(); } catch {} }
   stopDragging();
   try { globalShortcut.unregisterAll(); } catch {}
