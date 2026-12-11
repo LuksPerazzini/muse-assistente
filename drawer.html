@@ -2877,21 +2877,30 @@
       let cachedConnections = {};
 
       async function handleQuickAccountClick(provider, label) {
-        const curr = cachedConnections[provider];
-        if (curr && curr.status === 'active') {
-          const ok = window.confirm(`${label} está conectado (${curr.accountEmail || 'conta ativa'}).\n\nDeseja desconectar e revogar o acesso?`);
-          if (!ok) return;
-          const rev = await window.museDrawer.connectorsRevoke(provider);
-          if (rev && rev.ok) showToast(`${label} desconectado.`);
-          else showToast((rev && rev.error) || 'Erro ao desconectar.', 3200);
-          refreshConnectorsOverview();
-          return;
-        }
-        const st = await window.museDrawer.connectorsConnect(provider);
-        if (st && st.ok) {
-          showToast(`Abrindo login oficial do ${label} no navegador...`, 3600);
-        } else {
-          showToast((st && st.error) || `Configure as credenciais OAuth do ${label} no Supabase primeiro.`, 4000);
+        try {
+          if (!window.museDrawer || !window.museDrawer.connectorsConnect) {
+            showToast('Feche o Muse na bandeja e abra novamente para ativar os novos conectores.', 4000);
+            return;
+          }
+          const curr = cachedConnections[provider];
+          if (curr && curr.status === 'active') {
+            const ok = window.confirm(`${label} está conectado (${curr.accountEmail || 'conta ativa'}).\n\nDeseja desconectar e revogar o acesso?`);
+            if (!ok) return;
+            const rev = await window.museDrawer.connectorsRevoke(provider);
+            if (rev && rev.ok) showToast(`${label} desconectado.`);
+            else showToast((rev && rev.error) || 'Erro ao desconectar.', 3200);
+            refreshConnectorsOverview();
+            return;
+          }
+          showToast(`Iniciando login do ${label}...`, 2200);
+          const st = await window.museDrawer.connectorsConnect(provider);
+          if (st && st.ok) {
+            showToast(`Abrindo login oficial do ${label} no navegador...`, 3600);
+          } else {
+            showToast((st && st.error) || `Configure as credenciais OAuth do ${label} no Supabase primeiro.`, 4500);
+          }
+        } catch (err) {
+          showToast('Feche e reabra o Muse para carregar a nova versão do servidor local.', 4200);
         }
       }
 
