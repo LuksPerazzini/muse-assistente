@@ -1192,8 +1192,12 @@
         </div>
       </section>
 
-      <!-- ABA E-MAIL (OUTLOOK / MICROSOFT 365 + CONTATOS) -->
+      <!-- ABA E-MAIL (OUTLOOK / MICROSOFT 365 + GMAIL + CONTATOS) -->
       <section class="view" id="view-mail">
+        <div id="mailAccountsBar" style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding:6px 8px; border-radius:12px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.09);">
+          <button type="button" class="btn" id="mailConnectMsBtn" style="flex:1; height:28px; font-size:10.5px; justify-content:center;" title="Conectar ou gerenciar Outlook 365 do trabalho">🏢 Outlook Trabalho</button>
+          <button type="button" class="btn" id="mailConnectGoogleBtn" style="flex:1; height:28px; font-size:10.5px; justify-content:center;" title="Conectar ou gerenciar Gmail pessoal e Google Calendar">📧 Gmail Pessoal</button>
+        </div>
         <div class="toolbar">
           <div class="seg-bar">
             <button class="btn primary" id="mailSubDrafts">✉️ Rascunhos</button>
@@ -1531,7 +1535,8 @@
         if (tab === 'ai') {
           if (aiHasKey) aiInput.focus();
           else aiKeyInput.focus();
-        } else if (tab === 'tasks') taskInput.focus();
+        } else if (tab === 'mail') refreshConnectorsOverview();
+        else if (tab === 'tasks') taskInput.focus();
         else if (tab === 'clipboard') clipSearch.focus();
         else if (tab === 'docs') docSearch.focus();
         else if (tab === 'vault' && !vaultStatus.unlocked) vaultPinInput.focus();
@@ -2461,6 +2466,9 @@
         }
       });
       window.addEventListener('blur', () => clearRevealedSecrets(true));
+      window.addEventListener('focus', () => {
+        if (cloudStatus && cloudStatus.connected) refreshConnectorsOverview();
+      });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) clearSensitiveUi();
       });
@@ -2864,6 +2872,52 @@
       const hubApprovalsList = document.getElementById('hubApprovalsList');
       const hubAuditList = document.getElementById('hubAuditList');
       const hubConnectorsList = document.getElementById('hubConnectorsList');
+      const mailConnectMsBtn = document.getElementById('mailConnectMsBtn');
+      const mailConnectGoogleBtn = document.getElementById('mailConnectGoogleBtn');
+      let cachedConnections = {};
+
+      async function handleQuickAccountClick(provider, label) {
+        const curr = cachedConnections[provider];
+        if (curr && curr.status === 'active') {
+          const ok = window.confirm(`${label} está conectado (${curr.accountEmail || 'conta ativa'}).\n\nDeseja desconectar e revogar o acesso?`);
+          if (!ok) return;
+          const rev = await window.museDrawer.connectorsRevoke(provider);
+          if (rev && rev.ok) showToast(`${label} desconectado.`);
+          else showToast((rev && rev.error) || 'Erro ao desconectar.', 3200);
+          refreshConnectorsOverview();
+          return;
+        }
+        const st = await window.museDrawer.connectorsConnect(provider);
+        if (st && st.ok) {
+          showToast(`Abrindo login oficial do ${label} no navegador...`, 3600);
+        } else {
+          showToast((st && st.error) || `Configure as credenciais OAuth do ${label} no Supabase primeiro.`, 4000);
+        }
+      }
+
+      if (mailConnectMsBtn) {
+        mailConnectMsBtn.addEventListener('click', () => handleQuickAccountClick('microsoft', 'Outlook Trabalho'));
+      }
+      if (mailConnectGoogleBtn) {
+        mailConnectGoogleBtn.addEventListener('click', () => handleQuickAccountClick('google', 'Gmail Pessoal'));
+      }
+
+      function updateMailAccountButtons(connections) {
+        cachedConnections = {};
+        for (const c of connections) cachedConnections[c.provider] = c;
+        const ms = cachedConnections.microsoft;
+        const gg = cachedConnections.google;
+        if (mailConnectMsBtn) {
+          const on = Boolean(ms && ms.status === 'active');
+          mailConnectMsBtn.classList.toggle('primary', on);
+          mailConnectMsBtn.textContent = on ? `🟢 Outlook (${(ms.accountEmail || 'ON').split('@')[0]})` : '🏢 Conectar Outlook';
+        }
+        if (mailConnectGoogleBtn) {
+          const on = Boolean(gg && gg.status === 'active');
+          mailConnectGoogleBtn.classList.toggle('primary', on);
+          mailConnectGoogleBtn.textContent = on ? `🟢 Gmail (${(gg.accountEmail || 'ON').split('@')[0]})` : '📧 Conectar Gmail';
+        }
+      }
       const hubMemoryForm = document.getElementById('hubMemoryForm');
       const hubMemCat = document.getElementById('hubMemCat');
       const hubMemTitle = document.getElementById('hubMemTitle');
@@ -2931,6 +2985,7 @@
         if (!hubConnectorsList || !window.museDrawer || !window.museDrawer.connectorsList) return;
         const res = await window.museDrawer.connectorsList();
         if (!res || !res.ok || !Array.isArray(res.connections)) return;
+        updateMailAccountButtons(res.connections);
         hubConnectorsList.innerHTML = '';
         for (const conn of res.connections) {
           const row = document.createElement('div');
