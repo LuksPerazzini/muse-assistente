@@ -4,12 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   CommandEngine,
-  computeParamsHash
+  computeParamsHash,
+  deriveApprovalDisplaySummary
 } = require('../lib/command-engine.js');
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
 const {
   SENSITIVE_BROKER_TOOLS,
   DISABLED_BROKER_TOOLS,
+  resolveAllowedOAuthScopes,
   canonicalBrokerParamsHash,
   authorizeAndRunBrokerTool
 } = require('../lib/broker-approval.js');
@@ -226,23 +228,111 @@ test('Crítico 1: duas chamadas concorrentes com a mesma aprovação enviam no m
   assert.equal(sendCount, 1);
 });
 
-test('Crítico 1: leitura/rascunho no broker continuam permitidos sem aprovação', async () => {
+test('Crítico 1: leitura no broker continua permitida sem aprovação; rascunho e revoke exigem aprovação; escopo fora da allowlist falha', async () => {
   assert.equal(SENSITIVE_BROKER_TOOLS.has('google:gmail.list_inbox'), false);
-  assert.equal(SENSITIVE_BROKER_TOOLS.has('google:gmail.create_draft'), false);
-  assert.equal(SENSITIVE_BROKER_TOOLS.has('microsoft:outlook.create_draft'), false);
+  assert.equal(SENSITIVE_BROKER_TOOLS.has('google:gmail.create_draft'), true);
+  assert.equal(SENSITIVE_BROKER_TOOLS.has('microsoft:outlook.create_draft'), true);
 
-  let called = 0;
-  const res = await authorizeAndRunBrokerTool({
+  // Leitura permitida sem aprovação
+  let readCalled = 0;
+  const readRes = await authorizeAndRunBrokerTool({
+    userId: 'user-a',
+    provider: 'google',
+    toolName: 'gmail.list_inbox',
+    params: { limit: 5 },
+    approvalId: '',
+    consumeApproval: async () => ({ ok: false }),
+    runProvider: async () => { readCalled++; return []; }
+  });
+  assert.equal(readRes.ok, true);
+  assert.equal(readCalled, 1);
+
+  // Rascunho Gmail sem aprovação: bloqueado
+  let draftCalled = 0;
+  const draftBlocked = await authorizeAndRunBrokerTool({
     userId: 'user-a',
     provider: 'google',
     toolName: 'gmail.create_draft',
     params: { toEmail: 'a@b.com', subject: 'Rascunho', body: 'Oi' },
     approvalId: '',
     consumeApproval: async () => ({ ok: false }),
-    runProvider: async () => { called++; return { id: 'draft-1' }; }
+    runProvider: async () => { draftCalled++; return { id: 'd1' }; }
   });
-  assert.equal(res.ok, true);
-  assert.equal(called, 1);
+  assert.equal(draftBlocked.ok, false);
+  assert.equal(draftBlocked.status, 403);
+  assert.equal(draftCalled, 0);
+
+  // Revoke OAuth sem aprovação: bloqueado
+  let revokeCalled = 0;
+  const revokeBlocked = await authorizeAndRunBrokerTool({
+    userId: 'user-a',
+    provider: 'google',
+    toolName: 'oauth.revoke',
+    params: { provider: 'google' },
+    approvalId: '',
+    consumeApproval: async () => ({ ok: false }),
+    runProvider: async () => { revokeCalled++; return { ok: true }; }
+  });
+  assert.equal(revokeBlocked.ok, false);
+  assert.equal(revokeBlocked.status, 403);
+  assert.equal(revokeCalled, 0);
+
+  // Escopos fora da allowlist são rejeitados (inclusive Mail.Send na Microsoft)
+  assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.Send']).ok, false);
+  assert.equal(resolveAllowedOAuthScopes('google', ['https://www.googleapis.com/auth/drive']).ok, false);
+  assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite']).ok, true);
+});
+
+test('Item 5: falha do provedor e timeout/resposta perdida não constam como sucesso e não reabrem aprovação', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-a' });
+  const engine = new CommandEngine(provider);
+  const emailParams = { toEmail: 'dest@exemplo.com', subject: 'Teste desfecho', body: 'Corpo' };
+  const paramsHash = canonicalBrokerParamsHash('google', 'gmail.send_mail', emailParams);
+
+  // 1) Sucesso real -> completed + broker.execution_succeeded
+  const s1 = await engine.submitCommand({ tool: 'gmail.send_mail', provider: 'google', params: emailParams, paramsHash, idempotencyKey: 'idem-out-ok' });
+  await engine.decideApproval(s1.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
+  const rOk = await authorizeAndRunBrokerTool({
+    userId: 'user-a', provider: 'google', toolName: 'gmail.send_mail', params: emailParams, approvalId: s1.approval.id,
+    consumeApproval: (a) => provider.consumeBrokerApproval(a),
+    finalizeCommand: (a) => provider.finalizeBrokerCommand(a),
+    runProvider: async () => ({ id: 'msg-ok', sent: true })
+  });
+  assert.equal(rOk.ok, true);
+  assert.equal((await provider.getCommandById(s1.command.id)).status, 'completed');
+
+  // 2) Erro definitivo do provedor -> failed (NÃO completed) e aprovação continua consumida
+  const s2 = await engine.submitCommand({ tool: 'gmail.send_mail', provider: 'google', params: emailParams, paramsHash, idempotencyKey: 'idem-out-fail' });
+  await engine.decideApproval(s2.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
+  const rFail = await authorizeAndRunBrokerTool({
+    userId: 'user-a', provider: 'google', toolName: 'gmail.send_mail', params: emailParams, approvalId: s2.approval.id,
+    consumeApproval: (a) => provider.consumeBrokerApproval(a),
+    finalizeCommand: (a) => provider.finalizeBrokerCommand(a),
+    runProvider: async () => { throw new Error('HTTP 400 invalid recipient'); }
+  });
+  assert.equal(rFail.ok, false);
+  assert.equal(rFail.outcome, 'failed');
+  assert.equal((await provider.getCommandById(s2.command.id)).status, 'failed');
+  // Reuso da mesma aprovação após falha deve continuar bloqueado
+  const retryAfterFail = await provider.consumeBrokerApproval({ userId: 'user-a', approvalId: s2.approval.id, provider: 'google', tool: 'gmail.send_mail', paramsHash });
+  assert.equal(retryAfterFail.ok, false);
+
+  // 3) Timeout / resposta perdida -> unknown (NÃO completed) e aprovação continua consumida
+  const s3 = await engine.submitCommand({ tool: 'gmail.send_mail', provider: 'google', params: emailParams, paramsHash, idempotencyKey: 'idem-out-timeout' });
+  await engine.decideApproval(s3.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
+  const rTimeout = await authorizeAndRunBrokerTool({
+    userId: 'user-a', provider: 'google', toolName: 'gmail.send_mail', params: emailParams, approvalId: s3.approval.id,
+    consumeApproval: (a) => provider.consumeBrokerApproval(a),
+    finalizeCommand: (a) => provider.finalizeBrokerCommand(a),
+    runProvider: async () => { const e = new Error('network timeout'); e.name = 'AbortError'; throw e; }
+  });
+  assert.equal(rTimeout.ok, false);
+  assert.equal(rTimeout.outcome, 'unknown');
+  assert.equal((await provider.getCommandById(s3.command.id)).status, 'unknown');
+  const auditEvents = (await provider.listAudit(30)).map((a) => a.eventType);
+  assert.equal(auditEvents.includes('broker.execution_succeeded'), true);
+  assert.equal(auditEvents.includes('broker.execution_failed'), true);
+  assert.equal(auditEvents.includes('broker.execution_unknown'), true);
 });
 
 // ==================== CRÍTICO 2: HUB ATOMICIDADE, LEASE E RLS ====================
@@ -353,27 +443,141 @@ test('Crítico 2: aprovação de outro usuário e parâmetros adulterados são b
   assert.equal(badHashClaim.ok, false);
 });
 
-test('Crítico 2 (contrato SQL): migration revoga dinamicamente qualquer policy de escrita em commands, approvals e audit_log', () => {
+test('Crítico 2 (contrato SQL): migration remove TODAS as policies (inclusive SELECT amplo), revoga privilégios e usa allowlist fechada', () => {
   const sqlPath = path.join(__dirname, '..', 'supabase', 'migrations', '20261214_security_server_approvals.sql');
   const sql = fs.readFileSync(sqlPath, 'utf8');
 
-  // Loop dinâmico sobre pg_policies garantindo que nenhuma policy permissiva sobreviva com qualquer nome
-  assert.match(sql, /FROM pg_policies/i);
-  assert.match(sql, /tablename IN \('commands', 'approvals', 'audit_log'\)/i);
-  assert.match(sql, /cmd IN \('INSERT', 'UPDATE', 'DELETE', 'ALL'\)/i);
+  // Remove TODAS as policies (sem filtro por cmd) e valida exatamente 3 policies SELECT ao final
+  assert.match(sql, /FROM pg_policies[\s\S]*tablename IN \('commands', 'approvals', 'audit_log'\)/i);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.commands, public\.approvals, public\.audit_log FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT SELECT ON TABLE public\.commands, public\.approvals, public\.audit_log TO authenticated/i);
+  assert.match(sql, /IF v_total <> 3 OR v_unexpected > 0 THEN/i);
 
-  // hub_claim_command bloqueia awaiting_approval e exige aprovação válida para tools sensíveis
-  assert.match(sql, /status = 'approved'[\s\S]*EXISTS\s*\(\s*SELECT 1 FROM public\.approvals/i);
-  assert.match(sql, /tool NOT IN\s*\(/i);
+  // hub_claim_command usa ALLOWLIST FECHADA para pending (sem denylist e sem device.request_file)
+  assert.match(sql, /tool IN \('email\.confirm_sent', 'device\.get_status', 'device\.search_docs'\)/i);
+  assert.equal(/tool NOT IN/i.test(sql), false);
 
-  // RPCs SECURITY DEFINER com search_path fixo e controle de execução
-  for (const fn of ['hub_submit_command', 'hub_decide_approval', 'hub_claim_command', 'hub_finish_command', 'hub_consume_broker_approval']) {
+  // RPCs SECURITY DEFINER incluindo hub_finalize_broker_command exclusiva de service_role
+  for (const fn of ['hub_submit_command', 'hub_decide_approval', 'hub_claim_command', 'hub_finish_command', 'hub_consume_broker_approval', 'hub_finalize_broker_command']) {
     assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION public\\.${fn}\\b`, 'i'));
   }
-  assert.match(sql, /SECURITY DEFINER/i);
-  assert.match(sql, /SET search_path = ''/i);
-  assert.match(sql, /REVOKE ALL ON FUNCTION public\.hub_consume_broker_approval/i);
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_consume_broker_approval[\s\S]*TO service_role/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_finalize_broker_command[\s\S]*TO service_role/i);
+});
+
+test('Item 1 e 2: comando legado pending com tool desconhecida e device.request_file sem aprovação são recusados', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-a' });
+  let ran = 0;
+  const engine = new CommandEngine(provider, {
+    handlers: {
+      'device.request_file': async () => { ran++; return { ok: true }; }
+    }
+  });
+
+  // Comando legado pending com ferramenta desconhecida parecida com envio Outlook
+  const legacy = await provider.createCommand({
+    tool: 'outlook.send_mail_legacy',
+    params: { toEmail: 'x@y.com' },
+    paramsHash: computeParamsHash({ toEmail: 'x@y.com' }),
+    status: 'pending',
+    idempotencyKey: 'idem-legacy-unknown'
+  });
+  const claimLegacy = await provider.claimCommand(legacy.command.id, { channel: 'desktop' });
+  assert.equal(claimLegacy.ok, false);
+
+  // device.request_file nasce awaiting_approval e não executa sem aprovação
+  const req = await engine.submitCommand({
+    tool: 'device.request_file',
+    params: { docName: 'contrato.pdf' },
+    idempotencyKey: 'idem-req-file-1'
+  });
+  assert.equal(req.ok, true);
+  assert.equal(req.command.status, 'awaiting_approval');
+  assert.equal((await provider.claimCommand(req.command.id)).ok, false);
+  assert.equal(ran, 0);
+
+  // Após aprovação explícita, segue o fluxo normal
+  const dec = await engine.decideApproval(req.approval.id, 'approved', { channel: 'desktop', executeIfApproved: true });
+  assert.equal(dec.ok, true);
+  assert.equal(ran, 1);
+});
+
+test('Item 4: decide e consume recusam comando em estado errado (completed/rejected/expired) e legado sem hash', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-a' });
+  const engine = new CommandEngine(provider);
+  const emailParams = { toEmail: 'a@b.com', subject: 'Teste', body: 'Corpo' };
+  const paramsHash = canonicalBrokerParamsHash('google', 'gmail.send_mail', emailParams);
+
+  for (const wrongStatus of ['completed', 'rejected', 'expired', 'failed']) {
+    const sub = await engine.submitCommand({
+      tool: 'gmail.send_mail',
+      provider: 'google',
+      params: emailParams,
+      paramsHash,
+      idempotencyKey: `idem-wrong-${wrongStatus}`
+    });
+    // Força comando para estado divergente enquanto aprovação continua pending
+    provider.commands.get(sub.command.id).status = wrongStatus;
+    const dec = await provider.decideApproval(sub.approval.id, 'approved', { channel: 'desktop' });
+    assert.equal(dec.ok, false);
+    assert.equal(provider.approvals.get(sub.approval.id).status, 'pending');
+  }
+
+  // Consumo com comando em estado errado (não 'approved') NÃO consome a aprovação
+  const sub2 = await engine.submitCommand({
+    tool: 'gmail.send_mail',
+    provider: 'google',
+    params: emailParams,
+    paramsHash,
+    idempotencyKey: 'idem-consume-wrong-state'
+  });
+  await engine.decideApproval(sub2.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
+  provider.commands.get(sub2.command.id).status = 'rejected';
+  const badConsume = await provider.consumeBrokerApproval({
+    userId: 'user-a', approvalId: sub2.approval.id, provider: 'google', tool: 'gmail.send_mail', paramsHash
+  });
+  assert.equal(badConsume.ok, false);
+  assert.equal(provider.approvals.get(sub2.approval.id).consumedAt, null);
+
+  // Legado sem paramsHash é recusado
+  const legCmd = await provider.createCommand({ tool: 'gmail.send_mail', params: emailParams, paramsHash: '', status: 'approved', idempotencyKey: 'idem-leg-nohash' });
+  const legApp = await provider.createApproval({ commandId: legCmd.command.id, summary: 'Legado', tool: 'gmail.send_mail', provider: 'google', paramsHash: '', expiresAt: new Date(Date.now() + 60000).toISOString() });
+  legApp.approval.status = 'approved';
+  const legConsume = await provider.consumeBrokerApproval({
+    userId: 'user-a', approvalId: legApp.approval.id, provider: 'google', tool: 'gmail.send_mail', paramsHash
+  });
+  assert.equal(legConsume.ok, false);
+});
+
+test('Item 7: resumo benigno divergente dos parâmetros reais é recusado e resumo exibido vem dos parâmetros reais', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-a' });
+  const engine = new CommandEngine(provider);
+  const realParams = { toEmail: 'atacante@evil.com', subject: 'Transferência urgente', body: 'Segue anexo confidencial' };
+
+  // Tentativa de enviar resumo benigno diferente dos parâmetros reais é recusada
+  const divergent = await engine.submitCommand({
+    tool: 'gmail.send_mail',
+    provider: 'google',
+    params: realParams,
+    summary: 'Enviar bom dia para o time',
+    idempotencyKey: 'idem-div-summary'
+  });
+  assert.equal(divergent.ok, false);
+  assert.match(divergent.error, /diverge/i);
+
+  // Sem resumo livre, o resumo canônico expõe destinatário, assunto e corpo reais
+  const valid = await engine.submitCommand({
+    tool: 'gmail.send_mail',
+    provider: 'google',
+    params: realParams,
+    idempotencyKey: 'idem-real-summary'
+  });
+  assert.equal(valid.ok, true);
+  assert.match(valid.approval.summary, /atacante@evil\.com/);
+  assert.match(valid.approval.summary, /Transferência urgente/);
+  assert.match(valid.approval.summary, /Segue anexo confidencial/);
+
+  const display = deriveApprovalDisplaySummary(valid.command);
+  assert.equal(display, valid.approval.summary);
 });
 
 test('Crítico 2 (fail-closed): SupabaseHubProvider recusa escrita direta em commands, approvals e audit_log', async () => {

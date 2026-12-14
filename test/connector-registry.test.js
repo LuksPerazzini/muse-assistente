@@ -21,13 +21,13 @@ test('ConnectorRegistry: todos os conectores seguem contrato válido e respeitam
 test('ConnectorRegistry: leitura não exige aprovação, envio/escrita sensível exige aprovação', () => {
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.list_events'), false);
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.list_inbox'), false);
-  assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_draft'), false);
+  assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_draft'), true);
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.send_mail'), true);
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_event'), true);
   assert.equal(requiresApprovalForTool('google', 'gcal.list_events'), false);
   assert.equal(requiresApprovalForTool('google', 'gcal.create_event'), true);
   assert.equal(requiresApprovalForTool('google', 'gmail.list_inbox'), false);
-  assert.equal(requiresApprovalForTool('google', 'gmail.create_draft'), false);
+  assert.equal(requiresApprovalForTool('google', 'gmail.create_draft'), true);
   assert.equal(requiresApprovalForTool('google', 'gmail.send_mail'), true);
   // Fail-closed para ferramenta desconhecida
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.delete_all'), true);

@@ -40,7 +40,7 @@ test('LocalDeviceAgent: pedido de arquivo via WhatsApp envia doc registrado e re
   assert.equal(reg.ok, true);
   assert.equal(isDeviceOnline(reg.device), true);
 
-  // WhatsApp solicita o arquivo do PC
+  // WhatsApp solicita o arquivo do PC (agora nasce awaiting_approval por padrão)
   const dispatched = await dispatchToDevice(engine, provider, {
     tool: 'device.request_file',
     params: { docName: 'relatorio-q4.pdf' },
@@ -49,6 +49,10 @@ test('LocalDeviceAgent: pedido de arquivo via WhatsApp envia doc registrado e re
   });
   assert.equal(dispatched.ok, true);
   assert.equal(dispatched.deviceOffline, false);
+  assert.equal(dispatched.command.status, 'awaiting_approval');
+
+  // Aprova explicitamente antes do agente executar
+  await engine.decideApproval(dispatched.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
 
   // Agente no PC processa a fila
   const poll = await agent.pollAndExecute();
@@ -109,7 +113,7 @@ test('LocalDeviceAgent: rejeita ações fora da allowlist e bloqueia extensões 
   });
   assert.equal(arbitrary.ok, false);
 
-  // Tentativa de pedir arquivo .ps1 falha com erro de segurança
+  // Tentativa de pedir arquivo .ps1 falha com erro de segurança mesmo após aprovação
   const reqBad = await dispatchToDevice(engine, provider, {
     tool: 'device.request_file',
     params: { docId: 'doc-bad' },
@@ -117,6 +121,7 @@ test('LocalDeviceAgent: rejeita ações fora da allowlist e bloqueia extensões 
     sourceChannel: 'whatsapp'
   });
   assert.equal(reqBad.ok, true);
+  await engine.decideApproval(reqBad.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
 
   const poll = await agent.pollAndExecute();
   assert.equal(poll.processed, 1);

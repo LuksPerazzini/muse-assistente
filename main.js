@@ -11,6 +11,7 @@ const { CommandEngine, computeIdempotencyKey } = require('./lib/command-engine.j
 const { InMemoryHubProvider } = require('./lib/hub-provider.js');
 const { SupabaseHubProvider } = require('./lib/supabase-hub-provider.js');
 const { MuseHubConnectors } = require('./lib/hub-connectors.js');
+const { canonicalBrokerParamsHash } = require('./lib/broker-approval.js');
 const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const { MuseMemoryStore } = require('./lib/memory-store.js');
 const { AutomationEngine, buildUnifiedBriefing } = require('./lib/automation-engine.js');
@@ -2377,7 +2378,29 @@ ipcMain.handle('drawer:connectors-connect', async (_, provider) => {
 
 ipcMain.handle('drawer:connectors-revoke', async (_, provider) => {
   if (!hubConnectors) return { ok: false, error: 'Conectores indisponíveis.' };
-  return hubConnectors.revokeConnection(provider);
+  const cleanProvider = String(provider || '').toLowerCase();
+  const { engine, mode } = getActiveHub();
+  if (!engine || mode !== 'cloud') {
+    return { ok: false, error: 'Hub na nuvem indisponível para aprovar revogação.' };
+  }
+  const params = { provider: cleanProvider };
+  const paramsHash = canonicalBrokerParamsHash(cleanProvider, 'oauth.revoke', params);
+  const sub = await engine.submitCommand({
+    tool: 'oauth.revoke',
+    provider: cleanProvider,
+    params,
+    paramsHash,
+    sourceChannel: 'desktop',
+    idempotencyKey: computeIdempotencyKey({ tool: 'oauth.revoke', params, bucketKey: String(Math.floor(Date.now() / 15000)) })
+  });
+  if (!sub || !sub.ok || !sub.approval) {
+    return { ok: false, error: (sub && sub.error) || 'Não foi possível registrar aprovação de revogação.' };
+  }
+  const dec = await engine.decideApproval(sub.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
+  if (!dec || !dec.ok) {
+    return { ok: false, error: (dec && dec.error) || 'Não foi possível aprovar revogação no servidor.' };
+  }
+  return hubConnectors.revokeConnection(cleanProvider, { approvalId: sub.approval.id });
 });
 
 ipcMain.handle('drawer:memory-list', () => {
