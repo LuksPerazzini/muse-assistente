@@ -146,25 +146,15 @@ test('sanitizeAuditMetadata: remove segredos e conteúdo sensível antes de grav
   assert.equal(clean.nested.count, 3);
 });
 
-test('SupabaseHubProvider: degrada graciosamente com schemaPending quando tabela ainda não existe', async () => {
+test('SupabaseHubProvider: degrada graciosamente com schemaPending quando RPC/tabela ainda não existe', async () => {
   const fakeSync = {
     user: { id: 'user-fake-1' },
     e2eeKey: crypto.randomBytes(32),
     _encrypt: (s) => `enc:${s}`,
     _decrypt: (s) => String(s).replace(/^enc:/, ''),
     supabase: {
-      from() {
-        return {
-          insert() {
-            return {
-              select() {
-                return {
-                  single: async () => ({ data: null, error: { code: '42P01', message: 'relation "public.commands" does not exist' } })
-                };
-              }
-            };
-          }
-        };
+      async rpc() {
+        return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.hub_submit_command' } };
       }
     }
   };
