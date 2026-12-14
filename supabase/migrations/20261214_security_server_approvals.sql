@@ -25,17 +25,43 @@ CREATE INDEX IF NOT EXISTS idx_approvals_broker_consume
   WHERE status = 'approved' AND consumed_at IS NULL;
 
 -- ==================== 2. RLS RESTRITIVA (SOMENTE LEITURA PARA CLIENTE) ====================
--- commands: cliente só pode SELECT dos próprios registros; toda escrita passa por RPC.
-DROP POLICY IF EXISTS commands_insert_own ON public.commands;
-DROP POLICY IF EXISTS commands_update_own ON public.commands;
-DROP POLICY IF EXISTS commands_delete_own ON public.commands;
+-- Remove QUALQUER policy permissiva de INSERT/UPDATE/DELETE/ALL existente em produção
+-- (independente do nome) em commands, approvals e audit_log.
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT tablename, policyname
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('commands', 'approvals', 'audit_log')
+      AND cmd IN ('INSERT', 'UPDATE', 'DELETE', 'ALL')
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
+  END LOOP;
+END;
+$$;
 
--- approvals: cliente só pode SELECT das próprias aprovações; toda escrita passa por RPC.
-DROP POLICY IF EXISTS approvals_insert_own ON public.approvals;
-DROP POLICY IF EXISTS approvals_update_own ON public.approvals;
+-- Garante RLS ativa e políticas mínimas de SELECT apenas para o dono autenticado
+ALTER TABLE public.commands ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
 
--- audit_log: cliente só pode SELECT; escrita exclusiva do servidor/RPCs (append-only real).
-DROP POLICY IF EXISTS audit_log_insert_own ON public.audit_log;
+DROP POLICY IF EXISTS commands_select_own ON public.commands;
+CREATE POLICY commands_select_own ON public.commands
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id);
+
+DROP POLICY IF EXISTS approvals_select_own ON public.approvals;
+CREATE POLICY approvals_select_own ON public.approvals
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id);
+
+DROP POLICY IF EXISTS audit_log_select_own ON public.audit_log;
+CREATE POLICY audit_log_select_own ON public.audit_log
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id);
 
 -- ==================== 3. RPCs SECURITY DEFINER ATÔMICAS ====================
 
@@ -257,7 +283,11 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Comando expirado.');
   END IF;
 
-  -- Compare-and-swap atômico: apenas 1 executor ganha o lease
+  -- Compare-and-swap atômico: apenas 1 executor ganha o lease.
+  -- Regras estritas de status:
+  --   * awaiting_approval: NUNCA pode ser reivindicado.
+  --   * tools sensíveis: EXIGEM status='approved' E aprovação válida (approved, não consumida, não expirada).
+  --   * tools não-sensíveis: aceitam status='pending' somente se não houver aprovação pendente/recusada/expirada.
   UPDATE public.commands
   SET status = 'running',
       execution_lease = v_lease,
@@ -265,9 +295,33 @@ BEGIN
       approval_consumed_at = CASE WHEN status = 'approved' THEN now() ELSE approval_consumed_at END
   WHERE id = p_command_id
     AND user_id = v_uid
-    AND status IN ('pending', 'approved')
     AND (expires_at IS NULL OR expires_at > now())
     AND (p_expected_params_hash IS NULL OR params_hash = p_expected_params_hash)
+    AND (
+      (
+        status = 'approved'
+        AND EXISTS (
+          SELECT 1 FROM public.approvals a
+          WHERE a.command_id = public.commands.id
+            AND a.user_id = v_uid
+            AND a.status = 'approved'
+            AND a.consumed_at IS NULL
+            AND a.expires_at > now()
+        )
+      )
+      OR (
+        status = 'pending'
+        AND tool NOT IN (
+          'tasks.bulk_apply', 'email.send_draft', 'credentials.rotate',
+          'gmail.send_mail', 'gcal.create_event', 'outlook.create_event',
+          'tasks.delegate', 'device.open_outlook_draft'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.approvals a
+          WHERE a.command_id = public.commands.id
+        )
+      )
+    )
   RETURNING * INTO v_cmd;
 
   IF NOT FOUND THEN

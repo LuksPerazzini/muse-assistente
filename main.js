@@ -2284,7 +2284,7 @@ function getLocalDeviceKey() {
 }
 
 function getActiveHub() {
-  if (cloudHubProvider && cloudHubProvider.isReady() && !cloudHubProvider.schemaPending) {
+  if (cloudHubProvider && cloudHubProvider.isReady()) {
     return { provider: cloudHubProvider, engine: cloudCommandEngine, mode: 'cloud' };
   }
   return { provider: localHubProvider, engine: localCommandEngine, mode: 'local' };
@@ -2411,7 +2411,7 @@ ipcMain.handle('drawer:hub-briefing', async () => {
 ipcMain.handle('drawer:ai-confirm-tasks', async (_, actions) => {
   if (!storage || !Array.isArray(actions)) return { ok: false, tasks: [] };
   const slice = actions.slice(0, 10);
-  const { engine } = getActiveHub();
+  const { engine, mode } = getActiveHub();
   if (engine) {
     const idemKey = computeIdempotencyKey({ tool: 'tasks.bulk_apply', params: { actions: slice }, bucketKey: String(Math.floor(Date.now() / 60000)) });
     const sub = await engine.submitCommand({
@@ -2425,14 +2425,20 @@ ipcMain.handle('drawer:ai-confirm-tasks', async (_, actions) => {
       if (dec && dec.ok) {
         return { ok: true, applied: (dec.execution && dec.execution.result && dec.execution.result.changedCount) || slice.length, tasks: storage.getTasks() };
       }
+      // Fail-closed quando conectado à nuvem (nunca contorna aprovação do servidor)
+      if (mode === 'cloud') {
+        return { ok: false, error: (dec && dec.error) || 'Aprovação no servidor falhou.', tasks: storage.getTasks() };
+      }
+    } else if (mode === 'cloud') {
+      return { ok: false, schemaPending: Boolean(sub && sub.schemaPending), error: (sub && sub.error) || 'Hub na nuvem indisponível para ação sensível.', tasks: storage.getTasks() };
     }
+  }
+  if (mode === 'cloud') {
+    return { ok: false, error: 'Ação sensível bloqueada: Hub na nuvem indisponível.', tasks: storage.getTasks() };
   }
   const res = storage.applyTaskActions(slice);
   if (res.changedCount > 0) {
     notifyDrawer('drawer:tasks-updated', res.tasks);
-    if (cloudSync && cloudSync.getStatus().connected) {
-      for (const t of res.tasks) cloudSync.upsertTask(t);
-    }
   }
   return { ok: true, applied: res.changedCount, changedCount: res.changedCount, tasks: res.tasks };
 });

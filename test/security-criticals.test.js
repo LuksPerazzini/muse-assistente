@@ -353,17 +353,18 @@ test('Crítico 2: aprovação de outro usuário e parâmetros adulterados são b
   assert.equal(badHashClaim.ok, false);
 });
 
-test('Crítico 2 (contrato SQL): migration revoga INSERT/UPDATE/DELETE direto em commands, approvals e audit_log', () => {
+test('Crítico 2 (contrato SQL): migration revoga dinamicamente qualquer policy de escrita em commands, approvals e audit_log', () => {
   const sqlPath = path.join(__dirname, '..', 'supabase', 'migrations', '20261214_security_server_approvals.sql');
   const sql = fs.readFileSync(sqlPath, 'utf8');
 
-  // Revoga políticas permissivas antigas
-  assert.match(sql, /DROP POLICY IF EXISTS commands_insert_own ON public\.commands/i);
-  assert.match(sql, /DROP POLICY IF EXISTS commands_update_own ON public\.commands/i);
-  assert.match(sql, /DROP POLICY IF EXISTS commands_delete_own ON public\.commands/i);
-  assert.match(sql, /DROP POLICY IF EXISTS approvals_insert_own ON public\.approvals/i);
-  assert.match(sql, /DROP POLICY IF EXISTS approvals_update_own ON public\.approvals/i);
-  assert.match(sql, /DROP POLICY IF EXISTS audit_log_insert_own ON public\.audit_log/i);
+  // Loop dinâmico sobre pg_policies garantindo que nenhuma policy permissiva sobreviva com qualquer nome
+  assert.match(sql, /FROM pg_policies/i);
+  assert.match(sql, /tablename IN \('commands', 'approvals', 'audit_log'\)/i);
+  assert.match(sql, /cmd IN \('INSERT', 'UPDATE', 'DELETE', 'ALL'\)/i);
+
+  // hub_claim_command bloqueia awaiting_approval e exige aprovação válida para tools sensíveis
+  assert.match(sql, /status = 'approved'[\s\S]*EXISTS\s*\(\s*SELECT 1 FROM public\.approvals/i);
+  assert.match(sql, /tool NOT IN\s*\(/i);
 
   // RPCs SECURITY DEFINER com search_path fixo e controle de execução
   for (const fn of ['hub_submit_command', 'hub_decide_approval', 'hub_claim_command', 'hub_finish_command', 'hub_consume_broker_approval']) {
@@ -373,4 +374,27 @@ test('Crítico 2 (contrato SQL): migration revoga INSERT/UPDATE/DELETE direto em
   assert.match(sql, /SET search_path = ''/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.hub_consume_broker_approval/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_consume_broker_approval[\s\S]*TO service_role/i);
+});
+
+test('Crítico 2 (fail-closed): SupabaseHubProvider recusa escrita direta em commands, approvals e audit_log', async () => {
+  const { SupabaseHubProvider } = require('../lib/supabase-hub-provider.js');
+  let tableWriteAttempted = 0;
+  const fakeSync = {
+    user: { id: 'u1' },
+    e2eeKey: Buffer.alloc(32, 1),
+    _encrypt: (s) => s,
+    _decrypt: (s) => s,
+    supabase: {
+      from() {
+        tableWriteAttempted++;
+        throw new Error('Não deveria tocar na tabela diretamente!');
+      }
+    }
+  };
+  const hub = new SupabaseHubProvider(fakeSync);
+  assert.equal((await hub.updateCommand('id1', { status: 'approved' })).ok, false);
+  assert.equal((await hub.createApproval({ commandId: 'id1' })).ok, false);
+  assert.equal((await hub.updateApproval('a1', { status: 'approved' })).ok, false);
+  assert.equal((await hub.appendAudit({ eventType: 'fake' })).ok, false);
+  assert.equal(tableWriteAttempted, 0);
 });
