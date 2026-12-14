@@ -63,6 +63,27 @@ CREATE POLICY audit_log_select_own ON public.audit_log
   FOR SELECT TO authenticated
   USING ((SELECT auth.uid()) = user_id);
 
+-- Verificação explícita pós-limpeza: falha a migration se sobrar qualquer policy de escrita
+-- ou qualquer policy para anon/PUBLIC em commands, approvals ou audit_log.
+DO $$
+DECLARE
+  v_bad_count integer;
+BEGIN
+  SELECT count(*) INTO v_bad_count
+  FROM pg_policies
+  WHERE schemaname = 'public'
+    AND tablename IN ('commands', 'approvals', 'audit_log')
+    AND (
+      cmd IN ('INSERT', 'UPDATE', 'DELETE', 'ALL')
+      OR 'anon' = ANY(roles)
+      OR 'public' = ANY(roles)
+    );
+  IF v_bad_count > 0 THEN
+    RAISE EXCEPTION 'Migration abortada: encontradas % policies permissivas residuais em commands/approvals/audit_log.', v_bad_count;
+  END IF;
+END;
+$$;
+
 -- ==================== 3. RPCs SECURITY DEFINER ATÔMICAS ====================
 
 -- 3.1 Criar comando (nunca permite cliente criar já aprovado; valida tool e calcula estado no servidor)

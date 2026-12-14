@@ -22,6 +22,22 @@ Com um JWT de usuário `authenticated` (sem `service_role`):
 6. `POST /functions/v1/oauth-broker/tools/microsoft/outlook.send_mail` → deve retornar `403` (ação desabilitada).
 7. Fluxo legítimo: `hub_submit_command` → `hub_decide_approval('approved')` → 1ª chamada `gmail.send_mail` com `approvalId` e mesmos parâmetros envia 1x; 2ª chamada com mesmo `approvalId` retorna `403`.
 
+## Consulta de verificação de RLS (`pg_policies`)
+Após aplicar a migration, executar:
+```sql
+SELECT tablename, policyname, roles, cmd, qual, with_check
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN ('commands', 'approvals', 'audit_log')
+ORDER BY tablename, cmd, policyname;
+```
+**Resultado esperado:** exatamente **3 linhas**, todas com `cmd = 'SELECT'`, `roles = '{authenticated}'`, `qual = '(( SELECT auth.uid() AS uid) = user_id)'` e `with_check = NULL` (`commands_select_own`, `approvals_select_own`, `audit_log_select_own`). Nenhuma policy de `INSERT`, `UPDATE`, `DELETE` ou `ALL`, e nenhuma policy para `anon`/`public`.
+
+## Modelo de ameaça e limite declarado (JWT roubado)
+- **Fluxo atual:** o cliente autenticado (JWT do usuário) chama `hub_submit_command` (o servidor cria o comando `awaiting_approval` + registro `approvals` `pending` + `audit_log`); o usuário chama `hub_decide_approval(approval_id, 'approved')`; o `oauth-broker` (com `service_role`) chama `hub_consume_broker_approval` antes de enviar ao Google.
+- **Limite declarado:** com apenas um **JWT válido roubado do usuário**, ainda é possível encadear `hub_submit_command` → `hub_decide_approval('approved')` → envio pelo broker (deixando rastro imutável em `audit_log`). Portanto, a aprovação atual protege contra a IA/ferramenta pular a confirmação, contra reuso/corrida, contra adulteração de parâmetros e contra forja de auditoria, **mas não protege contra roubo da própria sessão/JWT do usuário**.
+- **Proteção proposta para próxima rodada (não implementada aqui):** exigir em `hub_decide_approval` (ou Edge Function de aprovação) uma assinatura **Ed25519** gerada por chave privada do dispositivo armazenada no **Windows DPAPI** (com `public_key` registrada em `public.devices`), ou confirmação out-of-band pelo WhatsApp (`x-muse-sync-token`).
+
 ## Plano de Rollback (se necessário)
 ```sql
 BEGIN;

@@ -398,3 +398,82 @@ test('Crítico 2 (fail-closed): SupabaseHubProvider recusa escrita direta em com
   assert.equal((await hub.appendAudit({ eventType: 'fake' })).ok, false);
   assert.equal(tableWriteAttempted, 0);
 });
+
+test('Crítico 2 (abuso ponto 1): reivindicar/executar comando sensível ainda não aprovado é recusado', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-a' });
+  let handlerRan = 0;
+  const engine = new CommandEngine(provider, {
+    handlers: {
+      'tasks.bulk_apply': async () => {
+        handlerRan++;
+        return { changedCount: 1 };
+      }
+    }
+  });
+
+  const sub = await engine.submitCommand({
+    tool: 'tasks.bulk_apply',
+    params: { actions: [{ op: 'clear_done' }] },
+    idempotencyKey: 'idem-unapproved-claim'
+  });
+  assert.equal(sub.ok, true);
+  assert.equal(sub.command.status, 'awaiting_approval');
+
+  // Tentativa de claim direto enquanto aguardando aprovação
+  const directClaim = await provider.claimCommand(sub.command.id, { channel: 'desktop' });
+  assert.equal(directClaim.ok, false);
+
+  // Tentativa de execução via engine sem aprovação
+  const execBlocked = await engine.executeCommand(sub.command.id, { channel: 'desktop' });
+  assert.equal(execBlocked.ok, false);
+  assert.equal(handlerRan, 0);
+
+  // Mesmo se um registro legado/adulterado de tool sensível estivesse em 'pending', claimCommand recusa
+  const stored = provider.commands.get(sub.command.id);
+  stored.status = 'pending';
+  const tamperedPendingClaim = await provider.claimCommand(sub.command.id, { channel: 'desktop' });
+  assert.equal(tamperedPendingClaim.ok, false);
+  assert.equal(handlerRan, 0);
+});
+
+test('Crítico 2 (abuso ponto 2): com schemaPending, ação sensível falha fechado sem cair para escrita direta', async () => {
+  const { SupabaseHubProvider } = require('../lib/supabase-hub-provider.js');
+  let directFromCalled = 0;
+  let handlerRan = 0;
+  const fakeSync = {
+    user: { id: 'u-schema-pending' },
+    e2eeKey: Buffer.alloc(32, 2),
+    _encrypt: (s) => `enc:${s}`,
+    _decrypt: (s) => String(s).replace(/^enc:/, ''),
+    supabase: {
+      async rpc() {
+        return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.hub_submit_command' } };
+      },
+      from() {
+        directFromCalled++;
+        throw new Error('Fallback para escrita direta em tabela não pode acontecer!');
+      }
+    }
+  };
+
+  const hub = new SupabaseHubProvider(fakeSync);
+  const engine = new CommandEngine(hub, {
+    handlers: {
+      'tasks.bulk_apply': async () => {
+        handlerRan++;
+        return { changedCount: 1 };
+      }
+    }
+  });
+
+  const sub = await engine.submitCommand({
+    tool: 'tasks.bulk_apply',
+    params: { actions: [{ op: 'delete', match: 'X' }] },
+    idempotencyKey: 'idem-schema-pending-1'
+  });
+  assert.equal(sub.ok, false);
+  assert.equal(sub.schemaPending, true);
+  assert.equal(hub.schemaPending, true);
+  assert.equal(directFromCalled, 0);
+  assert.equal(handlerRan, 0);
+});
