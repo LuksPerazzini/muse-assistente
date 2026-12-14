@@ -64,7 +64,10 @@ test('MuseHubConnectors: bloqueia escrita sensível sem aprovação e degrada se
     assert.equal('refresh_token' in c, false);
   }
 
-  const blocked = await connectors.invokeTool('microsoft', 'outlook.send_mail', { toEmail: 'a@b.com' }, { approved: false });
+  const blocked = await connectors.invokeTool('google', 'gmail.send_mail', { toEmail: 'a@b.com' }, { approvalId: '' });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.requiresApproval, true);
+
+  const disabledOutlook = await connectors.invokeTool('microsoft', 'outlook.send_mail', { toEmail: 'a@b.com' }, { approvalId: '00000000-0000-0000-0000-000000000001' });
+  assert.equal(disabledOutlook.ok, false);
 });

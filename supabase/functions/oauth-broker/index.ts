@@ -44,6 +44,51 @@ function b64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const DISABLED_BROKER_TOOLS = new Set([
+  'microsoft:outlook.send_mail'
+]);
+
+const SENSITIVE_BROKER_TOOLS = new Set([
+  'google:gmail.send_mail',
+  'google:gcal.create_event',
+  'microsoft:outlook.create_event'
+]);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function canonicalBrokerParamsHash(provider: string, toolName: string, params: Record<string, unknown>): Promise<string> {
+  const cleanProvider = String(provider || '').toLowerCase();
+  const key = `${cleanProvider}:${toolName}`;
+  const p = params && typeof params === 'object' ? params : {};
+  let canonical: Record<string, string> = {};
+  if (key === 'google:gmail.send_mail') {
+    canonical = {
+      toEmail: String(p.toEmail || '').trim().toLowerCase(),
+      subject: String(p.subject || '').trim(),
+      body: String(p.body || '')
+    };
+  } else if (key === 'google:gcal.create_event') {
+    canonical = {
+      subject: String(p.subject || 'Compromisso').trim(),
+      startIso: String(p.startIso || '').trim(),
+      endIso: String(p.endIso || '').trim()
+    };
+  } else if (key === 'microsoft:outlook.create_event') {
+    canonical = {
+      subject: String(p.subject || 'Compromisso').trim(),
+      startIso: String(p.startIso || '').trim(),
+      endIso: String(p.endIso || '').trim(),
+      timeZone: String(p.timeZone || 'America/Sao_Paulo').trim()
+    };
+  }
+  return sha256Hex(`${cleanProvider}|${toolName}|${JSON.stringify(canonical)}`);
+}
+
 async function sha256B64Url(input: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
   return b64url(new Uint8Array(digest));
@@ -185,25 +230,6 @@ async function runProviderTool(provider: string, toolName: string, accessToken: 
       const d = await r.json();
       if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar rascunho no Outlook 365.');
       return { id: d.id, webLink: d.webLink };
-    }
-    if (toolName === 'outlook.send_mail') {
-      const r = await fetch('https://graph.microsoft.com/v1.0/me/sendMail', {
-        method: 'POST',
-        headers: graphHeaders,
-        body: JSON.stringify({
-          message: {
-            subject: String(params.subject || ''),
-            body: { contentType: 'Text', content: String(params.body || '') },
-            toRecipients: [{ emailAddress: { address: String(params.toEmail || '') } }]
-          },
-          saveToSentItems: true
-        })
-      });
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        throw new Error(d?.error?.message || 'Erro ao enviar e-mail pelo Outlook 365.');
-      }
-      return { sent: true };
     }
     if (toolName === 'outlook.create_event') {
       const r = await fetch('https://graph.microsoft.com/v1.0/me/events', {
@@ -512,21 +538,48 @@ Deno.serve(async (req) => {
       return jsonRes({ ok: true });
     }
 
-    // 4. Executar ferramenta do conector
+    // 4. Executar ferramenta do conector (com aprovação atômica server-side para ações sensíveis)
     const toolMatch = path.match(/^\/tools\/(microsoft|google)\/([^/]+)$/);
     if (req.method === 'POST' && toolMatch) {
       const user = await getAuthenticatedUser(req);
       if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
       const provider = toolMatch[1];
       const toolName = decodeURIComponent(toolMatch[2]);
+      const toolKey = `${provider}:${toolName}`;
+
+      if (DISABLED_BROKER_TOOLS.has(toolKey)) {
+        return jsonRes({ ok: false, error: 'Ação desabilitada no servidor. Use rascunho e confirmação manual.' }, 403);
+      }
+
       const body = await req.json().catch(() => ({}));
+      const params = (body && typeof body.params === 'object' && body.params !== null) ? body.params : {};
+
+      if (SENSITIVE_BROKER_TOOLS.has(toolKey)) {
+        // Nunca confia em approved/status/paramsHash vindos do cliente.
+        const approvalId = String((body && body.approvalId) || '').trim();
+        if (!approvalId || !UUID_RE.test(approvalId)) {
+          return jsonRes({ ok: false, error: 'Aprovação válida e não utilizada é obrigatória para esta ação.' }, 403);
+        }
+        const paramsHash = await canonicalBrokerParamsHash(provider, toolName, params);
+        const { data: consumed, error: consumeErr } = await supa.rpc('hub_consume_broker_approval', {
+          p_user_id: user.id,
+          p_approval_id: approvalId,
+          p_provider: provider,
+          p_tool: toolName,
+          p_params_hash: paramsHash
+        });
+        if (consumeErr || !consumed || !consumed.ok) {
+          return jsonRes({ ok: false, error: 'Aprovação inválida, expirada, já utilizada ou incompatível com os parâmetros.' }, 403);
+        }
+      }
+
       const accessToken = await ensureValidAccessToken(supa, user.id, provider);
-      const result = await runProviderTool(provider, toolName, accessToken, body.params || {});
+      const result = await runProviderTool(provider, toolName, accessToken, params);
       return jsonRes({ ok: true, data: result });
     }
 
     return jsonRes({ ok: false, error: 'Rota não encontrada.' }, 404);
-  } catch (err) {
-    return jsonRes({ ok: false, error: String((err as Error)?.message || 'Erro interno no oauth-broker.') }, 500);
+  } catch {
+    return jsonRes({ ok: false, error: 'Não foi possível processar a solicitação no momento.' }, 500);
   }
 });
