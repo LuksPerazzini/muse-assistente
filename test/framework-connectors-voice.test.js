@@ -228,9 +228,10 @@ test('Framework 6, 7 e 8: comandos de voz seguros/sensíveis, confirmação amb�
     openPanelFn: () => { openedPanel++; }
   });
 
-  // Comando seguro executa direto
+  // Comando seguro executa direto (com confiança real do STT)
   const safeRes = await voice.handleVoiceUtterance({
     transcript: 'status do pc',
+    confidence: 0.95,
     structuredIntent: { tool: 'device.get_status', params: {}, idempotencyKey: 'voice-status-1' }
   });
   assert.equal(safeRes.ok, true);
@@ -250,6 +251,7 @@ test('Framework 6, 7 e 8: comandos de voz seguros/sensíveis, confirmação amb�
   // Comando sensível lê resumo derivado dos parâmetros reais e recusa "sim" ambíguo
   const sens = await voice.handleVoiceUtterance({
     transcript: 'enviar email para jean',
+    confidence: 0.95,
     structuredIntent: {
       tool: 'gmail.send_mail',
       provider: 'google',
@@ -282,6 +284,7 @@ test('Framework 6, 7 e 8: comandos de voz seguros/sensíveis, confirmação amb�
   failTts = true;
   const ttsDegraded = await voice.handleVoiceUtterance({
     transcript: 'status de novo',
+    confidence: 0.95,
     structuredIntent: { tool: 'device.get_status', params: {}, idempotencyKey: 'voice-status-2' }
   });
   assert.equal(ttsDegraded.ok, true);
@@ -347,6 +350,7 @@ test('Framework 9 (Ponta a Ponta): evento do conector mock -> aviso falado -> vo
   assert.equal(ev.suggestedCommand.params, undefined);
   const reqRes = await voice.handleVoiceUtterance({
     transcript: 'responder o Jean confirmando',
+    confidence: 0.95,
     structuredIntent: {
       tool: ev.suggestedCommand.tool,
       provider: ev.suggestedCommand.provider,
@@ -694,6 +698,7 @@ test('Revisão2-1 e 2: sem confidence do STT confirmação sensível não aprova
 
   await voice.handleVoiceUtterance({
     transcript: 'enviar email',
+    confidence: 0.95,
     structuredIntent: {
       tool: 'gmail.send_mail',
       provider: 'google',
@@ -755,16 +760,25 @@ test('Revisão2-3: ConnectorRuntime checa adapter antes de consumir aprovação 
 
   const sub = await engine.submitCommand({
     tool: 'connector.execute_write',
-    params: { connectorId: 'mock_workspace', toolName: 'mock.send_reply', toolParams: { msg: 'ok' } },
+    params: { connectorId: 'google', toolName: 'gmail.create_draft', toolParams: { toEmail: 'a@b.com', subject: 'Teste' } },
     sourceChannel: 'desktop',
     idempotencyKey: 'conn-write-1'
   });
   assert.equal(sub.command.status, 'awaiting_approval');
   assert.equal(executedArgs, null);
 
+  // Registra adapter de escrita mockado para google nesta instância de runtime de teste
+  runtime.register(getConnector('google'), {
+    executeWrite: async (toolName, params) => {
+      executedArgs = { toolName, params };
+      return { delivered: true };
+    }
+  });
+  runtime.connect('google', { accountEmail: 'lucas@gmail.com' });
+
   const dec = await engine.decideApproval(sub.approval.id, 'approved', { channel: 'desktop', executeIfApproved: true });
   assert.equal(dec.ok, true);
-  assert.equal(executedArgs.toolName, 'mock.send_reply');
+  assert.equal(executedArgs.toolName, 'gmail.create_draft');
 });
 
 test('Revisão2-4: OAuth sem escopos pedidos devolve APENAS leitura mínima (menor privilégio)', () => {
@@ -911,4 +925,245 @@ test('Revisão2-7 e 8: broker /revoke checa finalize, persona vem do system prom
   const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'staging-rls-runbook.md'), 'utf8');
   assert.match(runbook, /PENDENTE DE EXECUÇÃO EM BANCO DE TESTE/i);
   assert.match(runbook, /20261211_fase1_hub_comandos\.sql/);
+});
+
+test('Revisão3-1: assinatura de hub_emit_event na migration bate com rls_validation.sql e CI valida Deno', () => {
+  const migSql = fs.readFileSync(
+    path.join(__dirname, '..', 'supabase', 'migrations', '20261215_framework_events_connectors.sql'),
+    'utf8'
+  );
+  const rlsSql = fs.readFileSync(
+    path.join(__dirname, '..', 'supabase', 'tests', 'rls_validation.sql'),
+    'utf8'
+  );
+  const fnMatch = migSql.match(/CREATE OR REPLACE FUNCTION public\.hub_emit_event\(([\s\S]*?)\)\s*RETURNS jsonb/i);
+  assert.ok(fnMatch, 'Assinatura de hub_emit_event não encontrada na migration');
+  const migParams = Array.from(fnMatch[1].matchAll(/\b(p_[a-z0-9_]+)\b/g)).map((m) => m[1]);
+  assert.deepEqual(migParams.slice(0, 4), ['p_user_id', 'p_dedup_key', 'p_type', 'p_source']);
+
+  // Confirma que rls_validation.sql usa parâmetros nomeados compatíveis com a migration e lê eventId
+  for (const p of ['p_user_id', 'p_dedup_key', 'p_type', 'p_source', 'p_category', 'p_priority', 'p_sensitivity', 'p_title_enc', 'p_safe_summary_enc', 'p_external_ref']) {
+    assert.equal(migParams.includes(p), true, `Parâmetro ${p} ausente na migration`);
+    assert.match(rlsSql, new RegExp(`${p}\\s*=>`), `Parâmetro ${p} ausente em rls_validation.sql`);
+  }
+  assert.match(rlsSql, /->>'eventId'/);
+  assert.match(rlsSql, /FROM auth\.users/i);
+  assert.match(rlsSql, /UPDATE public\.hub_events/i);
+  assert.match(rlsSql, /DELETE FROM public\.hub_events/i);
+  assert.match(rlsSql, /public\.oauth_connections/i);
+  assert.match(rlsSql, /public\.oauth_tokens/i);
+
+  const ciYml = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ciYml, /deno check supabase\/functions\/oauth-broker\/index\.ts/);
+});
+
+test('Revisão3-2 e 3: handler ok:false nunca vira completed; connector.execute_write valida toolParams e mascara resumo', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  const engine = new CommandEngine(provider, {
+    handlers: {
+      'device.get_status': async () => ({ ok: false, error: 'Falha controlada do executor' })
+    }
+  });
+
+  const sub = await engine.submitCommand({
+    tool: 'device.get_status',
+    params: {},
+    sourceChannel: 'desktop',
+    idempotencyKey: 'ok-false-1'
+  });
+  const exec = await engine.executeCommand(sub.command.id, { channel: 'desktop' });
+  assert.equal(exec.ok, false);
+  assert.equal(exec.command.status, 'failed');
+
+  // Validações estritas de connector.execute_write
+  const badParams = await engine.submitCommand({
+    tool: 'connector.execute_write',
+    params: { connectorId: 'google', toolName: 'gmail.create_draft', toolParams: ['array-invalido'] },
+    sourceChannel: 'desktop',
+    idempotencyKey: 'bad-cw-1'
+  });
+  assert.equal(badParams.ok, false);
+
+  const readToolAsWrite = await engine.submitCommand({
+    tool: 'connector.execute_write',
+    params: { connectorId: 'microsoft', toolName: 'outlook.list_events', toolParams: {} },
+    sourceChannel: 'desktop',
+    idempotencyKey: 'bad-cw-2'
+  });
+  assert.equal(readToolAsWrite.ok, false);
+
+  // Resumo canônico mostra parâmetros reais relevantes e mascara segredo/e-mail
+  const goodWrite = await engine.submitCommand({
+    tool: 'connector.execute_write',
+    params: {
+      connectorId: 'google',
+      toolName: 'gmail.create_draft',
+      toolParams: { subject: 'Relatório GEOP', recipient: 'jean@empresa.com', token: 'segredo-123' }
+    },
+    sourceChannel: 'desktop',
+    idempotencyKey: 'good-cw-1'
+  });
+  assert.equal(goodWrite.ok, true);
+  assert.match(goodWrite.approval.summary, /Relatório GEOP/);
+  assert.match(goodWrite.approval.summary, /\[e-mail oculto\]/);
+  assert.match(goodWrite.approval.summary, /token=\[oculto\]/);
+  assert.equal(goodWrite.approval.summary.includes('segredo-123'), false);
+});
+
+test('Revisão3-4: re-sanitização legada descarta campos desconhecidos top-level e mascara accountId/externalRef', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-evstrict-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(tmpDir, 'hub-events.json'), JSON.stringify([{
+    id: 'leg-strict-1',
+    dedupKey: 'dk-1',
+    type: 'mail.new',
+    source: 'google',
+    accountId: 'lucas@empresa.com',
+    externalRef: 'mail:lucas@empresa.com',
+    priority: 'important',
+    sensitivity: 'personal',
+    title: 'Aviso',
+    safeSummary: 'Resumo',
+    rawEmailDump: 'CAMPO_DESCONHECIDO_CRU',
+    extraSecretField: 'VAZAMENTO_TOP_LEVEL'
+  }]), 'utf8');
+
+  fs.writeFileSync(path.join(tmpDir, 'hub-events-audit.json'), JSON.stringify([{
+    eventId: 'leg-strict-1',
+    action: 'event.received',
+    at: '2026-12-15T10:00:00Z',
+    rawTokenDump: 'TOKEN_AUDIT_LEGADO'
+  }]), 'utf8');
+
+  const diskStorage = {
+    dir: tmpDir,
+    _readJson: (fp, fallback) => (fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, 'utf8')) : fallback),
+    _writeJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data, null, 2), 'utf8')
+  };
+
+  const bus = new HubEventBus({ storage: diskStorage });
+  const eventsDisk = fs.readFileSync(path.join(tmpDir, 'hub-events.json'), 'utf8');
+  const auditDisk = fs.readFileSync(path.join(tmpDir, 'hub-events-audit.json'), 'utf8');
+
+  assert.equal(eventsDisk.includes('CAMPO_DESCONHECIDO_CRU'), false);
+  assert.equal(eventsDisk.includes('VAZAMENTO_TOP_LEVEL'), false);
+  assert.equal(eventsDisk.includes('lucas@empresa.com'), false);
+  assert.equal(auditDisk.includes('TOKEN_AUDIT_LEGADO'), false);
+
+  const listed = bus.list();
+  assert.equal(listed[0].rawEmailDump, undefined);
+  assert.equal(listed[0].accountId.includes('lucas@empresa.com'), false);
+  assert.equal(listed[0].externalRef.includes('lucas@empresa.com'), false);
+});
+
+test('Revisão3-5 e 6: broker recusa escrita no primeiro consentimento; revoke checa erros de persistência e erro+finalizeFailed retorna unknown', async () => {
+  // Primeiro consentimento RECUSA escopo de escrita mesmo chamado direto
+  const msWriteFirst = resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite']);
+  assert.equal(msWriteFirst.ok, false);
+  assert.equal(msWriteFirst.status, 403);
+
+  const ggWriteFirst = resolveAllowedOAuthScopes('google', ['https://www.googleapis.com/auth/gmail.send']);
+  assert.equal(ggWriteFirst.ok, false);
+  assert.equal(ggWriteFirst.status, 403);
+
+  // Incremental sem conexão ativa -> recusado; com conexão ativa -> permitido
+  const incNoConn = resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite'], { consentMode: 'incremental', hasActiveConnection: false });
+  assert.equal(incNoConn.ok, false);
+  assert.equal(incNoConn.status, 403);
+
+  const incActive = resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite'], { consentMode: 'incremental', hasActiveConnection: true });
+  assert.equal(incActive.ok, true);
+
+  // Caminho de erro do provedor + finalizeFailed -> outcome 'unknown' consistente
+  const params = { toEmail: 'a@b.com', subject: 'Oi', body: 'Corpo' };
+  const errAndFinFail = await authorizeAndRunBrokerTool({
+    userId: 'user-lucas',
+    provider: 'google',
+    toolName: 'gmail.send_mail',
+    params,
+    approvalId: '11111111-1111-4111-8111-111111111111',
+    consumeApproval: async () => ({ ok: true, commandId: 'cmd-2', lease: 'lease-2' }),
+    runProvider: async () => { throw new Error('Provider 500'); },
+    finalizeCommand: async () => ({ ok: false, error: 'DB down' })
+  });
+  assert.equal(errAndFinFail.ok, false);
+  assert.equal(errAndFinFail.outcome, 'unknown');
+  assert.equal(errAndFinFail.finalizeFailed, true);
+
+  // Contrato do revoke no oauth-broker checa erros de delete/update/provider
+  const brokerSrc = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'oauth-broker', 'index.ts'), 'utf8');
+  assert.match(brokerSrc, /if \(delErr\) throw new Error/);
+  assert.match(brokerSrc, /if \(updErr\) throw new Error/);
+  assert.match(brokerSrc, /if \(!revRes\.ok && revRes\.status !== 400\)/);
+});
+
+test('Revisão3-7: dedup combina ocorrência+horário+atualização+versão; structuredIntent exige confiança e não ignora pending sensível', async () => {
+  const bus = new HubEventBus();
+  // Mesmo externalRef e mesmo occurrenceKey, mas updatedAt diferente -> NÃO suprime!
+  const a1 = bus.emit({
+    type: 'calendar.event_upcoming',
+    source: 'google',
+    title: 'Alinhamento',
+    externalRef: 'google:event:55',
+    occurrenceKey: 'occ-1',
+    scheduledAt: '2026-12-16T10:00Z',
+    updatedAt: '2026-12-15T10:00Z',
+    version: 1,
+    priority: 'important'
+  });
+  const a2 = bus.emit({
+    type: 'calendar.event_upcoming',
+    source: 'google',
+    title: 'Alinhamento',
+    externalRef: 'google:event:55',
+    occurrenceKey: 'occ-1',
+    scheduledAt: '2026-12-16T10:00Z',
+    updatedAt: '2026-12-15T11:30Z',
+    version: 2,
+    priority: 'important'
+  });
+  assert.equal(a1.deduplicated, false);
+  assert.equal(a2.deduplicated, false);
+
+  // structuredIntent sem aprovação NÃO executa sem confiança real
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  let statusRuns = 0;
+  const engine = new CommandEngine(provider, {
+    handlers: {
+      'device.get_status': async () => { statusRuns++; return { ok: true }; },
+      'gmail.send_mail': async () => ({ ok: true })
+    }
+  });
+  const voice = new VoiceOrchestrator({ eventBus: bus, commandEngine: engine, speakFn: async () => ({ ok: true }) });
+
+  const noConfSafe = await voice.handleVoiceUtterance({
+    transcript: 'status do pc',
+    structuredIntent: { tool: 'device.get_status', params: {}, idempotencyKey: 'no-conf-safe-1' }
+  });
+  assert.equal(noConfSafe.ok, false);
+  assert.equal(noConfSafe.missingConfidenceRefused, true);
+  assert.equal(statusRuns, 0);
+
+  // Nova structuredIntent NÃO ignora confirmação pendente sensível ativa
+  const sensReq = await voice.handleVoiceUtterance({
+    transcript: 'enviar email',
+    confidence: 0.95,
+    structuredIntent: {
+      tool: 'gmail.send_mail',
+      provider: 'google',
+      params: { toEmail: 'a@b.com', subject: 'S', body: 'B' },
+      idempotencyKey: 'sens-pend-1'
+    }
+  });
+  assert.equal(sensReq.awaitingExplicitConfirmation, true);
+
+  const hijacked = await voice.handleVoiceUtterance({
+    transcript: 'status do pc',
+    confidence: 0.99,
+    structuredIntent: { tool: 'device.get_status', params: {}, idempotencyKey: 'hijack-1' }
+  });
+  assert.equal(hijacked.ok, false);
+  assert.equal(hijacked.pendingConfirmationActive, true);
+  assert.equal(statusRuns, 0);
 });

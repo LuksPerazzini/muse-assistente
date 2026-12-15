@@ -280,7 +280,10 @@ test('Crítico 1: leitura no broker continua permitida sem aprovação; rascunho
   // Escopos fora da allowlist são rejeitados (inclusive Mail.Send na Microsoft)
   assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.Send']).ok, false);
   assert.equal(resolveAllowedOAuthScopes('google', ['https://www.googleapis.com/auth/drive']).ok, false);
-  assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite']).ok, true);
+  // Primeiro consentimento só permite leitura mínima; escrita exige consentMode incremental com conexão ativa
+  assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.Read']).ok, true);
+  assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite']).ok, false);
+  assert.equal(resolveAllowedOAuthScopes('microsoft', ['User.Read', 'Mail.ReadWrite'], { consentMode: 'incremental', hasActiveConnection: true }).ok, true);
 });
 
 test('Item 5: falha do provedor e timeout/resposta perdida não constam como sucesso e não reabrem aprovação', async () => {
