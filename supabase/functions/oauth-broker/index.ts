@@ -80,6 +80,14 @@ const PROVIDER_ALLOWED_SCOPES: Record<string, string[]> = {
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.compose',
     'https://www.googleapis.com/auth/gmail.send'
+  ],
+  github: [
+    'read:user',
+    'public_repo'
+  ],
+  meta: [
+    'instagram_basic',
+    'pages_show_list'
   ]
 };
 
@@ -662,31 +670,35 @@ Deno.serve(async (req) => {
       try {
         const accessToken = await ensureValidAccessToken(supa, user.id, provider);
         const result = await runProviderTool(provider, toolName, accessToken, params);
+        let finalizeFailed = false;
         if (brokerLease) {
-          await supa.rpc('hub_finalize_broker_command', {
+          const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
             p_user_id: user.id,
             p_command_id: brokerLease.commandId,
             p_lease: brokerLease.lease,
             p_outcome: 'completed'
           });
+          if (finErr || !finData || !finData.ok) finalizeFailed = true;
         }
-        return jsonRes({ ok: true, outcome: 'completed', data: result });
+        return jsonRes({ ok: true, outcome: 'completed', finalizeFailed, data: result });
       } catch (provErr) {
         const unknown = isUnknownOutcomeError(provErr);
         const outcome = unknown ? 'unknown' : 'failed';
         const safeMsg = unknown
           ? 'Resultado desconhecido (timeout ou falha de comunicação com o provedor).'
           : 'O provedor recusou ou falhou ao processar a solicitação.';
+        let finalizeFailed = false;
         if (brokerLease) {
-          await supa.rpc('hub_finalize_broker_command', {
+          const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
             p_user_id: user.id,
             p_command_id: brokerLease.commandId,
             p_lease: brokerLease.lease,
             p_outcome: outcome,
             p_error_message: safeMsg
-          }).catch(() => {});
+          });
+          if (finErr || !finData || !finData.ok) finalizeFailed = true;
         }
-        return jsonRes({ ok: false, outcome, error: safeMsg }, unknown ? 504 : 502);
+        return jsonRes({ ok: false, outcome, finalizeFailed, error: safeMsg }, unknown ? 504 : 502);
       }
     }
 
