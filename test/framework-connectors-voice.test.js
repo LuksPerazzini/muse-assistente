@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
+  getConnector,
   registerConnector,
   unregisterConnector,
   validateConnectorManifest
@@ -11,6 +15,7 @@ const { HubEventBus } = require('../lib/event-bus.js');
 const { VoiceOrchestrator } = require('../lib/voice-orchestrator.js');
 const { CommandEngine } = require('../lib/command-engine.js');
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
+const { authorizeAndRunBrokerTool, canonicalBrokerParamsHash } = require('../lib/broker-approval.js');
 
 test('Framework 1: registra conector válido e recusa manifest incompleto ou escopo fora da allowlist', (t) => {
   t.after(() => unregisterConnector('mock_workspace'));
@@ -188,7 +193,7 @@ test('Framework 4 e 5: prioridade, silêncio, reunião/foco, agrupamento e masca
   const rUnlocked = await voice.processEvent(evSens, { screenLocked: false, nowDate: new Date(2026, 11, 15, 10, 0) });
   assert.equal(rUnlocked.spoken, true);
   assert.equal(rUnlocked.spokenText.includes('948210'), false);
-  assert.match(rUnlocked.spokenText, /Aviso sensível/i);
+  assert.match(rUnlocked.spokenText, /notificação sensível|aviso sensível/i);
 });
 
 test('Framework 6, 7 e 8: comandos de voz seguros/sensíveis, confirmação ambígua recusada, interrupções e falha TTS/mic', async () => {
@@ -333,10 +338,17 @@ test('Framework 9 (Ponta a Ponta): evento do conector mock -> aviso falado -> vo
   assert.equal(alertRes.spoken, true);
   assert.equal(spoken.length, 1);
 
-  // 3. Usuário responde por voz pedindo a ação sugerida -> recebe resumo real e confirma explicitamente
+  // 3. Evento salvo NÃO retém params crus em suggestedCommand; usuário responde por voz com intenção explícita
+  assert.equal(ev.suggestedCommand.tool, 'gmail.send_mail');
+  assert.equal(ev.suggestedCommand.params, undefined);
   const reqRes = await voice.handleVoiceUtterance({
     transcript: 'responder o Jean confirmando',
-    structuredIntent: { ...ev.suggestedCommand, idempotencyKey: 'e2e-reply-jean' }
+    structuredIntent: {
+      tool: ev.suggestedCommand.tool,
+      provider: ev.suggestedCommand.provider,
+      params: { toEmail: 'jean@empresa.com', subject: 'Passagem de cabos', body: 'Confirmado para 13h.' },
+      idempotencyKey: 'e2e-reply-jean'
+    }
   });
   assert.equal(reqRes.awaitingExplicitConfirmation, true);
   assert.equal(executedMail, null);
@@ -353,4 +365,314 @@ test('Framework 9 (Ponta a Ponta): evento do conector mock -> aviso falado -> vo
   assert.equal(cmdAudit.includes('command.completed'), true);
   const evAudit = bus.listAudit(10).map((a) => a.action);
   assert.equal(evAudit.includes('delivery.voice.spoken'), true);
+});
+
+test('Revisão 1: payload com OTP/token/e-mail não aparece no renderer nem no arquivo persistido em disco', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-evbus-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // Storage em disco sem depender de Electron safeStorage — garante que segredos são removidos ANTES da gravação
+  const diskStorage = {
+    dir: tmpDir,
+    _readJson: (fp, fallback) => (fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, 'utf8')) : fallback),
+    _writeJson: (fp, data) => {
+      fs.writeFileSync(fp, JSON.stringify(data, null, 2), 'utf8');
+    }
+  };
+  const bus = new HubEventBus({ storage: diskStorage });
+  const em = bus.emit({
+    type: 'mail.security_alert',
+    source: 'google',
+    priority: 'urgent',
+    sensitivity: 'sensitive',
+    title: 'Seu código 839201 de acesso',
+    summary: 'Token secreto Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig enviado para lucas@empresa.com',
+    payload: {
+      otp: '839201',
+      access_token: 'sk-secret-token-999',
+      emailBody: 'Corpo confidencial com senha 445566 e R$ 12.500,00'
+    },
+    suggestedCommand: {
+      tool: 'gmail.send_mail',
+      provider: 'google',
+      params: { toEmail: 'secret@empresa.com', body: 'Corpo privado 839201' }
+    }
+  });
+  assert.equal(em.ok, true);
+
+  // Renderer recebe apenas listClientSafe sem payload cru nem suggestedCommand.params
+  const clientSafe = bus.listClientSafe({ limit: 5 });
+  const safeJson = JSON.stringify(clientSafe);
+  assert.equal(safeJson.includes('839201'), false);
+  assert.equal(safeJson.includes('sk-secret-token-999'), false);
+  assert.equal(safeJson.includes('Corpo confidencial'), false);
+  assert.equal(safeJson.includes('secret@empresa.com'), false);
+  assert.equal(clientSafe[0].payload, undefined);
+
+  // Arquivo persistido em disco (hub-events.json e hub-events-audit.json) também não contém segredos crus
+  const eventsDisk = fs.readFileSync(path.join(tmpDir, 'hub-events.json'), 'utf8');
+  assert.equal(eventsDisk.includes('839201'), false);
+  assert.equal(eventsDisk.includes('sk-secret-token-999'), false);
+  assert.equal(eventsDisk.includes('Corpo confidencial'), false);
+  assert.equal(eventsDisk.includes('secret@empresa.com'), false);
+
+  const auditDisk = fs.readFileSync(path.join(tmpDir, 'hub-events-audit.json'), 'utf8');
+  assert.equal(auditDisk.includes('839201'), false);
+  assert.equal(auditDisk.includes('sk-secret-token-999'), false);
+});
+
+test('Revisão 2: provedor OAuth novo sem allowlist é recusado; GitHub leitura não pede escopo repo', () => {
+  const unknownOAuth = validateConnectorManifest({
+    ...MOCK_REFERENCE_MANIFEST,
+    id: 'unknown_saas',
+    provider: 'unknown_saas',
+    authType: 'oauth',
+    minScopes: ['read']
+  });
+  assert.equal(unknownOAuth.ok, false);
+  assert.match(unknownOAuth.error, /allowlist/i);
+
+  const gh = getConnector('github');
+  assert.ok(gh);
+  assert.equal(gh.minScopes.includes('repo'), false);
+  assert.deepEqual(gh.minScopes, ['read:user']);
+  assert.equal(gh.writeTools['github.create_issue'].approvalLevel, 'required');
+});
+
+test('Revisão 3: write tool sem aprovação/risco/efeito é recusada no manifest e no executor', async () => {
+  const badWrite = validateConnectorManifest({
+    ...MOCK_REFERENCE_MANIFEST,
+    id: 'bad_write_conn',
+    writeTools: [
+      { tool: 'bad.delete_all', approvalLevel: 'none', riskLevel: 'high', externalEffect: 'Apaga tudo' }
+    ]
+  });
+  assert.equal(badWrite.ok, false);
+  assert.match(badWrite.error, /approvalLevel/i);
+
+  const missingEffect = validateConnectorManifest({
+    ...MOCK_REFERENCE_MANIFEST,
+    id: 'bad_write_conn_2',
+    writeTools: [
+      { tool: 'bad.post', approvalLevel: 'required', riskLevel: 'high', externalEffect: '' }
+    ]
+  });
+  assert.equal(missingEffect.ok, false);
+
+  // Executor real recusa write tool sem approvalId ou sem consumeApproval aprovado
+  const bus = new HubEventBus();
+  const runtime = new ConnectorRuntime({ eventBus: bus });
+  let providerCalled = 0;
+  runtime.register(MOCK_REFERENCE_MANIFEST, {
+    executeWrite: async () => { providerCalled++; return { ok: true }; }
+  });
+  runtime.connect('mock_workspace', { accountEmail: 'lucas@empresa.com' });
+
+  const noApproval = await runtime.executeWriteTool('mock_workspace', 'mock.send_reply', { to: 'x', text: 'oi' }, {});
+  assert.equal(noApproval.ok, false);
+  assert.equal(noApproval.requiresApproval, true);
+  assert.equal(providerCalled, 0);
+
+  const rejectedApproval = await runtime.executeWriteTool(
+    'mock_workspace',
+    'mock.send_reply',
+    { to: 'x', text: 'oi' },
+    { approvalId: 'appr-1', consumeApproval: async () => ({ ok: false, error: 'Aprovação inválida.' }) }
+  );
+  assert.equal(rejectedApproval.ok, false);
+  assert.equal(providerCalled, 0);
+
+  const okApproval = await runtime.executeWriteTool(
+    'mock_workspace',
+    'mock.send_reply',
+    { to: 'x', text: 'oi' },
+    { approvalId: 'appr-2', consumeApproval: async () => ({ ok: true }) }
+  );
+  assert.equal(okApproval.ok, true);
+  assert.equal(providerCalled, 1);
+});
+
+test('Revisão 4: confirmação por voz com baixa confiança e pending expirado não aprovam', async () => {
+  let fakeNow = Date.parse('2026-12-15T15:00:00Z');
+  const bus = new HubEventBus({ now: () => fakeNow });
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  let sentCount = 0;
+  const engine = new CommandEngine(provider, {
+    handlers: { 'gmail.send_mail': async () => { sentCount++; return { ok: true }; } }
+  });
+  const voice = new VoiceOrchestrator({
+    eventBus: bus,
+    commandEngine: engine,
+    speakFn: async () => ({ ok: true }),
+    now: () => fakeNow
+  });
+
+  const req = await voice.handleVoiceUtterance({
+    transcript: 'enviar email',
+    confidence: 0.95,
+    structuredIntent: {
+      tool: 'gmail.send_mail',
+      provider: 'google',
+      params: { toEmail: 'a@b.com', subject: 'Teste', body: 'Oi' },
+      idempotencyKey: 'voice-conf-1'
+    }
+  });
+  assert.equal(req.awaitingExplicitConfirmation, true);
+
+  // Baixa confiança na frase de confirmação -> recusado
+  const lowConf = await voice.handleVoiceUtterance({ transcript: 'confirmar envio', confidence: 0.55 });
+  assert.equal(lowConf.ok, false);
+  assert.equal(lowConf.lowConfidenceRefused, true);
+  assert.equal(sentCount, 0);
+
+  // Avança relógio além do TTL (90s) -> pending expira e não aprova
+  fakeNow += 95_000;
+  const expired = await voice.handleVoiceUtterance({ transcript: 'confirmar envio', confidence: 0.99 });
+  assert.equal(expired.ok, false);
+  assert.equal(expired.expired, true);
+  assert.equal(sentCount, 0);
+});
+
+test('Revisão 5: pausar Google/Microsoft impede sync real e revogar para sync e limpa estado', async () => {
+  const bus = new HubEventBus();
+  const runtime = new ConnectorRuntime({ eventBus: bus });
+  let googleCalls = 0;
+  let revokedCalls = 0;
+  runtime.register(getConnector('google'), {
+    sync: async () => {
+      googleCalls++;
+      return { events: [{ type: 'calendar.event_upcoming', title: 'Daily', priority: 'important' }], nextCursor: 'c1' };
+    },
+    onRevoke: async () => { revokedCalls++; }
+  });
+
+  runtime.connect('google', { accountEmail: 'lucas@gmail.com', grantedScopes: ['https://www.googleapis.com/auth/gmail.readonly'] });
+  const r1 = await runtime.sync('google');
+  assert.equal(r1.ok, true);
+  assert.equal(googleCalls, 1);
+
+  runtime.setPaused('google', true);
+  const rPaused = await runtime.sync('google');
+  assert.equal(rPaused.ok, false);
+  assert.equal(rPaused.reason, 'paused');
+  assert.equal(googleCalls, 1);
+
+  await runtime.revoke('google', { deleteDerived: true });
+  assert.equal(revokedCalls, 1);
+  const rRevoked = await runtime.sync('google');
+  assert.equal(rRevoked.ok, false);
+  assert.equal(googleCalls, 1);
+});
+
+test('Revisão 6: eventos distintos sem dedupKey/externalRef não são suprimidos indevidamente', () => {
+  const fakeNow = Date.parse('2026-12-15T16:00:00Z');
+  const bus = new HubEventBus({ now: () => fakeNow });
+
+  const e1 = bus.emit({ type: 'mail.new', source: 'google', title: 'Fatura de energia', priority: 'important' });
+  const e2 = bus.emit({ type: 'mail.new', source: 'google', title: 'Convite reunião GEOP', priority: 'important' });
+  assert.equal(e1.deduplicated, false);
+  assert.equal(e2.deduplicated, false);
+  assert.equal(bus.list().length, 2);
+
+  // Mesmo título dentro da janela curta de 60s dedupa
+  const e3 = bus.emit({ type: 'mail.new', source: 'google', title: 'Convite reunião GEOP', priority: 'important' });
+  assert.equal(e3.deduplicated, true);
+  assert.equal(bus.list().length, 2);
+});
+
+test('Revisão 7: aviso adiado drena ao sair de foco/reunião/silêncio e urgent respeita silêncio absoluto', async () => {
+  const fakeNow = Date.parse('2026-12-15T16:10:00Z');
+  const bus = new HubEventBus({ now: () => fakeNow });
+  const spoken = [];
+  const voice = new VoiceOrchestrator({
+    eventBus: bus,
+    speakFn: async (txt) => { spoken.push(txt); return { ok: true }; },
+    now: () => fakeNow
+  });
+
+  // Urgent em silêncio absoluto (sem regra explícita allowUrgentDuringAbsoluteSilence) -> NÃO fura
+  const evUrg = bus.emit({ type: 'system.alert', source: 'hub', title: 'Alerta urgente', priority: 'urgent' }).event;
+  const rAbs = await voice.processEvent(evUrg, { absoluteSilence: true, nowDate: new Date(2026, 11, 15, 13, 10) });
+  assert.equal(rAbs.decision, 'deferred');
+  assert.equal(rAbs.reason, 'absolute_silence');
+  assert.equal(spoken.length, 0);
+
+  // Important em reunião -> adiado
+  const evImp = bus.emit({ type: 'calendar.event_upcoming', source: 'google', title: 'Revisão sprint', priority: 'important' }).event;
+  const rMeet = await voice.processEvent(evImp, { inMeeting: true, nowDate: new Date(2026, 11, 15, 13, 10) });
+  assert.equal(rMeet.decision, 'deferred');
+  assert.equal(voice.deferredQueue.length, 2);
+
+  // Saiu de silêncio e reunião -> drainDeferred entrega os avisos pendentes em resumo consolidado
+  const drained = await voice.drainDeferred({ inMeeting: false, absoluteSilence: false, nowDate: new Date(2026, 11, 15, 13, 15) });
+  assert.equal(drained.drained, 2);
+  assert.equal(drained.spoken, true);
+  assert.equal(voice.deferredQueue.length, 0);
+  assert.equal(spoken.length, 1);
+  assert.match(spoken[0], /senhor/i);
+});
+
+test('Revisão 8: persona J.A.R.V.I.S. chama de "senhor", varia formulação e só comenta entorno autorizado', async () => {
+  const fakeNow = Date.parse('2026-12-15T16:30:00Z');
+  const bus = new HubEventBus({ now: () => fakeNow });
+  const spoken = [];
+  const voice = new VoiceOrchestrator({
+    eventBus: bus,
+    speakFn: async (txt) => { spoken.push(txt); return { ok: true }; },
+    now: () => fakeNow
+  });
+
+  const e1 = bus.emit({ type: 'calendar.meeting', source: 'google', title: 'Alinhamento com Jean', priority: 'important' }).event;
+  const e2 = bus.emit({ type: 'calendar.meeting', source: 'google', title: 'Revisão de orçamento', priority: 'important' }).event;
+
+  // Entorno NÃO autorizado não deve entrar na fala
+  const r1 = await voice.processEvent(e1, {
+    nowDate: new Date(2026, 11, 15, 13, 30),
+    verifiedEnvironment: { authorized: false, note: 'Câmera detectou xícara' }
+  });
+  const r2 = await voice.processEvent(e2, {
+    nowDate: new Date(2026, 11, 15, 13, 31),
+    verifiedEnvironment: { authorized: true, note: 'Agenda livre nos próximos 30 minutos' }
+  });
+
+  assert.match(r1.spokenText, /senhor/i);
+  assert.match(r2.spokenText, /senhor/i);
+  assert.equal(r1.spokenText.includes('xícara'), false);
+  assert.equal(r2.spokenText.includes('Agenda livre'), true);
+  // Verifica variação de formulação (aberturas diferentes entre falas consecutivas)
+  assert.notEqual(r1.spokenText.slice(0, 18), r2.spokenText.slice(0, 18));
+});
+
+test('Revisão 9: authorizeAndRunBrokerTool detecta erro retornado pela RPC finalizeCommand (não só throw)', async () => {
+  const params = { toEmail: 'dest@empresa.com', subject: 'Assunto', body: 'Corpo' };
+  const hash = canonicalBrokerParamsHash('google', 'gmail.send_mail', params);
+  const res = await authorizeAndRunBrokerTool({
+    userId: 'user-lucas',
+    provider: 'google',
+    toolName: 'gmail.send_mail',
+    params,
+    approvalId: '11111111-1111-4111-8111-111111111111',
+    consumeApproval: async ({ paramsHash }) => {
+      assert.equal(paramsHash, hash);
+      return { ok: true, commandId: 'cmd-1', lease: 'lease-1' };
+    },
+    runProvider: async () => ({ id: 'msg-1' }),
+    finalizeCommand: async () => ({ ok: false, error: 'RPC finalize falhou no banco' })
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.finalizeFailed, true);
+});
+
+test('Revisão 10 (contrato SQL): migration hub_events bloqueia escrita direta e usa RPCs service_role', () => {
+  const sql = fs.readFileSync(
+    path.join(__dirname, '..', 'supabase', 'migrations', '20261215_framework_events_connectors.sql'),
+    'utf8'
+  );
+  assert.match(sql, /REVOKE ALL ON TABLE public\.hub_events FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT SELECT ON TABLE public\.hub_events TO authenticated/i);
+  assert.match(sql, /CREATE POLICY hub_events_select_own/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.hub_emit_event/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.hub_mark_event_delivery/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_emit_event.*TO service_role/i);
+  assert.equal(/ALTER TABLE\s+public\.(tasks|reminders|email_drafts|contacts|delegated_tasks|user_files|messages|user_sync_tokens|user_profiles)/i.test(sql), false);
 });

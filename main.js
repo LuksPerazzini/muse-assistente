@@ -463,6 +463,7 @@ function scheduleSystemMonitorRestart() {
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (agentPollTimer) clearInterval(agentPollTimer);
+  if (connectorSyncTimer) clearInterval(connectorSyncTimer);
   if (localAgent) { try { localAgent.markOffline(); } catch {} }
   sysMonitorRestartTimer = setTimeout(() => {
     sysMonitorRestartTimer = null;
@@ -703,13 +704,29 @@ function startActivityBrain() {
       }
     }
 
-    // Lembrete suave de hidratação a cada ~45 min de atividade
+    // Lembrete suave de hidratação a cada ~45 min de atividade (via EventBus + VoiceOrchestrator)
     if (hydrationSeconds >= 2700 && isActivelyUsing) {
       hydrationSeconds = 0;
       sendToRenderer('muse:fx', { type: 'water', text: '💧 Hora de beber água e alongar!' });
-      const userFirst = (storage && storage.getProfile().name || '').split(/\s+/)[0];
-      const who = userFirst ? `${userFirst}, ` : '';
-      speakWithMuse(`${who}você já está há um tempo no computador. Faz uma pausa rápida e bebe água.`, { reason: 'water' }).catch(() => {});
+      if (hubEventBus && voiceOrchestrator) {
+        const em = hubEventBus.emit({
+          type: 'health.hydration_reminder',
+          source: 'local-activity',
+          priority: 'important',
+          sensitivity: 'public',
+          title: 'Pausa para água e alongamento',
+          summary: 'Já faz cerca de 45 minutos seguidos no computador.',
+          suggestedAction: 'Fazer uma pausa rápida e beber água'
+        });
+        if (em && em.ok && em.event) {
+          voiceOrchestrator.processEvent(em.event, getVoiceContext()).catch(() => {});
+        }
+      }
+    }
+
+    // Drena fila de avisos adiados assim que sair de foco/reunião/silêncio/tela bloqueada
+    if (voiceOrchestrator && voiceOrchestrator.deferredQueue.length > 0) {
+      voiceOrchestrator.drainDeferred(getVoiceContext()).catch(() => {});
     }
 
     if (pomodoro.mode !== 'off' || Date.now() < manualHoldUntil) return;
@@ -1249,7 +1266,22 @@ function startReminderLoop() {
       }
       if (peekState.peeking) unpeekFromEdge();
       sendToRenderer('muse:fx', { type: 'reminder', text: `⏰ ${r.title}` });
-      speakWithMuse(`Lembrete agora: ${r.title}.`, { reason: 'reminder' }).catch(() => {});
+      if (hubEventBus && voiceOrchestrator) {
+        const em = hubEventBus.emit({
+          type: 'reminder.due',
+          source: 'local-reminders',
+          priority: 'urgent',
+          sensitivity: 'personal',
+          title: r.title,
+          summary: `Lembrete programado para agora: ${r.title}.`,
+          externalRef: r.id ? `reminder:${r.id}` : null
+        });
+        if (em && em.ok && em.event) {
+          voiceOrchestrator.processEvent(em.event, getVoiceContext()).catch(() => {});
+        }
+      } else {
+        speakWithMuse(`Lembrete agora: ${r.title}.`, { reason: 'reminder' }).catch(() => {});
+      }
       manualHoldUntil = Date.now() + 8000;
       broadcastState({ state: 'celebrate', message: `⏰ Lembrete: ${r.title}` }, 'auto');
       try {
@@ -2310,6 +2342,15 @@ ipcMain.handle('drawer:voice-stop', () => {
   sendToRenderer('muse:speak-stop');
   return true;
 });
+ipcMain.handle('drawer:voice-command', async (_, payload) => {
+  if (!voiceOrchestrator) return { ok: false, error: 'Orquestrador de voz indisponível.' };
+  const p = payload && typeof payload === 'object' ? payload : {};
+  return voiceOrchestrator.handleVoiceUtterance({
+    transcript: String(p.transcript || '').slice(0, 600),
+    confidence: typeof p.confidence === 'number' ? p.confidence : 0.9,
+    context: getVoiceContext()
+  });
+});
 ipcMain.handle('drawer:ai-set-key', (_, key) => storage ? storage.setGeminiKey(key) : { ok: false });
 ipcMain.handle('drawer:ai-ask', (_, payload) => callGeminiFlash(payload || {}));
 ipcMain.handle('drawer:ai-cancel', () => {
@@ -2333,6 +2374,20 @@ let memoryStore = null;
 let automationEngine = null;
 let hubHeartbeatTimer = null;
 let agentPollTimer = null;
+let connectorSyncTimer = null;
+
+function getVoiceContext() {
+  let screenLocked = false;
+  try {
+    screenLocked = powerMonitor.getSystemIdleState(60) === 'locked';
+  } catch {}
+  return {
+    inFocus: pomodoro.mode === 'focus',
+    inMeeting: /(teams|zoom|meet|discord|webex)/i.test(currentForegroundApp || ''),
+    screenLocked,
+    nowDate: new Date()
+  };
+}
 
 function getLocalDeviceKey() {
   const raw = `${os.hostname()}|${os.platform()}|${os.arch()}`;
@@ -2430,7 +2485,7 @@ ipcMain.handle('drawer:connectors-framework-state', async () => {
     return {
       ...snap,
       status: row.status === 'active' ? 'connected' : row.status,
-      accountMasked: maskAccountEmail(row.accountEmail || ''),
+      accountMasked: row.accountMasked || maskAccountEmail(row.accountEmail || ''),
       grantedScopes: Array.isArray(row.scopes) && row.scopes.length > 0 ? row.scopes : snap.grantedScopes,
       health: {
         ...snap.health,
@@ -2441,7 +2496,7 @@ ipcMain.handle('drawer:connectors-framework-state', async () => {
   return {
     ok: true,
     connectors: snapshots,
-    recentEvents: hubEventBus ? hubEventBus.list({ limit: 8 }) : [],
+    recentEvents: hubEventBus ? hubEventBus.listClientSafe({ limit: 8 }) : [],
     pendingVoiceCount: voiceOrchestrator ? voiceOrchestrator.deferredQueue.length : 0
   };
 });
@@ -2485,7 +2540,11 @@ ipcMain.handle('drawer:connectors-revoke', async (_, provider) => {
   if (!dec || !dec.ok) {
     return { ok: false, error: (dec && dec.error) || 'Não foi possível aprovar revogação no servidor.' };
   }
-  return hubConnectors.revokeConnection(cleanProvider, { approvalId: sub.approval.id });
+  const rev = await hubConnectors.revokeConnection(cleanProvider, { approvalId: sub.approval.id });
+  if (rev && rev.ok && connectorRuntime) {
+    await connectorRuntime.revoke(cleanProvider, { deleteDerived: true });
+  }
+  return rev;
 });
 
 ipcMain.handle('drawer:memory-list', () => {
@@ -2665,8 +2724,34 @@ app.whenReady().then(() => {
   hubConnectors = new MuseHubConnectors(cloudSync);
   hubEventBus = new HubEventBus({ storage });
   connectorRuntime = new ConnectorRuntime({ eventBus: hubEventBus });
+  const createOAuthCalendarAdapter = (provider, toolName) => ({
+    sync: async () => {
+      if (!hubConnectors || !cloudSync || !cloudSync.getStatus().connected) {
+        return { events: [], nextCursor: null };
+      }
+      const res = await hubConnectors.invokeTool(provider, toolName, { maxResults: 5 });
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || `Falha na sincronização ${provider}.`);
+      }
+      const rawItems = Array.isArray(res.data && res.data.items)
+        ? res.data.items
+        : (Array.isArray(res.data && res.data.value) ? res.data.value : []);
+      const events = rawItems.slice(0, 5).map((item) => ({
+        type: 'calendar.event_upcoming',
+        priority: 'important',
+        sensitivity: 'personal',
+        title: String(item.summary || item.subject || 'Compromisso na agenda').slice(0, 120),
+        summary: 'Compromisso identificado na agenda conectada.',
+        externalRef: item.id ? `${provider}:event:${item.id}` : null
+      }));
+      return { events, nextCursor: new Date().toISOString() };
+    }
+  });
   for (const manifest of listConnectors()) {
-    connectorRuntime.register(manifest);
+    const adapter = manifest.id === 'google'
+      ? createOAuthCalendarAdapter('google', 'gcal.list_events')
+      : (manifest.id === 'microsoft' ? createOAuthCalendarAdapter('microsoft', 'outlook.list_events') : null);
+    connectorRuntime.register(manifest, adapter);
   }
   voiceOrchestrator = new VoiceOrchestrator({
     eventBus: hubEventBus,
@@ -2736,6 +2821,33 @@ app.whenReady().then(() => {
   agentPollTimer = setInterval(() => {
     if (localAgent && cloudSync && cloudSync.getStatus().connected) localAgent.pollAndExecute();
   }, 45 * 1000);
+  connectorSyncTimer = setInterval(async () => {
+    if (!connectorRuntime || !hubConnectors || !cloudSync || !cloudSync.getStatus().connected) return;
+    try {
+      const live = await hubConnectors.listConnections();
+      const rows = (live && Array.isArray(live.connections)) ? live.connections : [];
+      for (const row of rows) {
+        if (row.status !== 'active') continue;
+        const snap = connectorRuntime.getSnapshot(row.provider);
+        if (!snap || snap.paused) continue;
+        if (snap.status !== 'connected') {
+          connectorRuntime.setConnected(row.provider, {
+            accountMasked: row.accountMasked || '',
+            grantedScopes: Array.isArray(row.scopes) ? row.scopes : []
+          });
+        }
+        const syncRes = await connectorRuntime.sync(row.provider);
+        if (syncRes && syncRes.ok && syncRes.emitted > 0 && voiceOrchestrator) {
+          const recent = hubEventBus.list({ source: row.provider, limit: syncRes.emitted });
+          for (const ev of recent) {
+            voiceOrchestrator.processEvent(ev, getVoiceContext()).catch(() => {});
+          }
+        }
+      }
+    } catch (err) {
+      logMainError('connector-sync', err);
+    }
+  }, 5 * 60 * 1000);
 
   // Permite microfone apenas para a gaveta local do Muse (gravação de voz)
   const expectedDrawerUrl = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
@@ -2771,6 +2883,7 @@ app.on('before-quit', () => {
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (agentPollTimer) clearInterval(agentPollTimer);
+  if (connectorSyncTimer) clearInterval(connectorSyncTimer);
   if (localAgent) { try { localAgent.markOffline(); } catch {} }
   if (activeAiAbort) { try { activeAiAbort.abort(); } catch {} }
   stopDragging();

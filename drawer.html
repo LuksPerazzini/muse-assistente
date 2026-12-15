@@ -2918,7 +2918,7 @@
           }
           const curr = cachedConnections[provider];
           if (curr && curr.status === 'active') {
-            const ok = window.confirm(`${label} está conectado (${curr.accountEmail || 'conta ativa'}).\n\nDeseja desconectar e revogar o acesso?`);
+            const ok = window.confirm(`${label} está conectado (${curr.accountMasked || 'conta ativa'}).\n\nDeseja desconectar e revogar o acesso?`);
             if (!ok) return;
             const rev = await window.museDrawer.connectorsRevoke(provider);
             if (rev && rev.ok) showToast(`${label} desconectado.`);
@@ -2953,12 +2953,12 @@
         if (mailConnectMsBtn) {
           const on = Boolean(ms && ms.status === 'active');
           mailConnectMsBtn.classList.toggle('primary', on);
-          mailConnectMsBtn.textContent = on ? `🟢 Outlook (${(ms.accountEmail || 'ON').split('@')[0]})` : '🏢 Conectar Outlook';
+          mailConnectMsBtn.textContent = on ? `🟢 Outlook (${ms.accountMasked || 'ON'})` : '🏢 Conectar Outlook';
         }
         if (mailConnectGoogleBtn) {
           const on = Boolean(gg && gg.status === 'active');
           mailConnectGoogleBtn.classList.toggle('primary', on);
-          mailConnectGoogleBtn.textContent = on ? `🟢 Gmail (${(gg.accountEmail || 'ON').split('@')[0]})` : '📧 Conectar Gmail';
+          mailConnectGoogleBtn.textContent = on ? `🟢 Gmail (${gg.accountMasked || 'ON'})` : '📧 Conectar Gmail';
         }
       }
       const hubMemoryForm = document.getElementById('hubMemoryForm');
@@ -3065,7 +3065,7 @@
 
           const meta = document.createElement('div');
           meta.style.cssText = 'font-size:9px; color:#9ca3af; line-height:1.3;';
-          const acct = conn.accountMasked || conn.accountEmail || '';
+          const acct = conn.accountMasked || '';
           const scopesCount = Array.isArray(conn.grantedScopes) ? conn.grantedScopes.length : (Array.isArray(conn.scopes) ? conn.scopes.length : 0);
           meta.textContent = acct
             ? `Conta: ${acct} · ${scopesCount} escopo(s)${conn.paused ? ' · Sync pausado' : ''}`

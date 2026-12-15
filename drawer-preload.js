@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('museDrawer', {
   voiceToggle: (forced) => ipcRenderer.invoke('drawer:voice-toggle', forced),
   voiceSpeak: (text, reason) => ipcRenderer.invoke('drawer:voice-speak', text, reason),
   voiceStop: () => ipcRenderer.invoke('drawer:voice-stop'),
+  voiceCommand: (payload) => ipcRenderer.invoke('drawer:voice-command', payload),
 
   // Eventos
   onRefresh: (cb) => ipcRenderer.on('drawer:refresh', (_, data) => cb(data)),
