@@ -61,6 +61,32 @@ const SENSITIVE_BROKER_TOOLS = new Set([
   'microsoft:outlook.create_event'
 ]);
 
+const PROVIDER_MIN_READ_SCOPES: Record<string, string[]> = {
+  microsoft: [
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'User.Read',
+    'Mail.Read',
+    'Calendars.Read',
+    'Contacts.Read'
+  ],
+  google: [
+    'openid',
+    'email',
+    'https://www.googleapis.com/auth/calendar.readonly',
+    'https://www.googleapis.com/auth/gmail.readonly'
+  ],
+  github: [
+    'read:user'
+  ],
+  meta: [
+    'instagram_basic',
+    'pages_show_list'
+  ]
+};
+
 const PROVIDER_ALLOWED_SCOPES: Record<string, string[]> = {
   microsoft: [
     'openid',
@@ -68,6 +94,8 @@ const PROVIDER_ALLOWED_SCOPES: Record<string, string[]> = {
     'email',
     'offline_access',
     'User.Read',
+    'Mail.Read',
+    'Calendars.Read',
     'Mail.ReadWrite',
     'Calendars.ReadWrite',
     'Contacts.Read'
@@ -95,9 +123,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function resolveAllowedOAuthScopes(provider: string, requestedScopes: unknown): { ok: true; scopes: string[] } | { ok: false; error: string } {
   const allowed = PROVIDER_ALLOWED_SCOPES[provider];
-  if (!allowed) return { ok: false, error: 'Provedor OAuth inválido.' };
+  const minRead = PROVIDER_MIN_READ_SCOPES[provider];
+  if (!allowed || !minRead) return { ok: false, error: 'Provedor OAuth inválido.' };
+  // Menor privilégio: conexão inicial sem lista explícita pede APENAS leitura mínima.
   if (requestedScopes === undefined || requestedScopes === null || (Array.isArray(requestedScopes) && requestedScopes.length === 0)) {
-    return { ok: true, scopes: [...allowed] };
+    return { ok: true, scopes: [...minRead] };
   }
   if (!Array.isArray(requestedScopes)) return { ok: false, error: 'Lista de escopos inválida.' };
   const allowedSet = new Set(allowed);
@@ -609,24 +639,39 @@ Deno.serve(async (req) => {
           last_error: null
         }).eq('user_id', user.id).eq('provider', provider);
 
-        await supa.rpc('hub_finalize_broker_command', {
+        const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
           p_user_id: user.id,
           p_command_id: consumed.commandId,
           p_lease: consumed.lease,
           p_outcome: 'completed'
         });
+        if (finErr || !finData || !finData.ok) {
+          return jsonRes({
+            ok: false,
+            outcome: 'unknown',
+            finalizeFailed: true,
+            providerSucceeded: true,
+            error: 'Revogação executada, mas falhou ao finalizar o registro de auditoria no servidor.'
+          }, 502);
+        }
 
-        return jsonRes({ ok: true });
+        return jsonRes({ ok: true, outcome: 'completed', finalizeFailed: false });
       } catch (revErr) {
         const outcome = isUnknownOutcomeError(revErr) ? 'unknown' : 'failed';
-        await supa.rpc('hub_finalize_broker_command', {
-          p_user_id: user.id,
-          p_command_id: consumed.commandId,
-          p_lease: consumed.lease,
-          p_outcome: outcome,
-          p_error_message: 'Falha ao revogar conexão OAuth.'
-        }).catch(() => {});
-        return jsonRes({ ok: false, outcome, error: 'Não foi possível concluir a revogação.' }, outcome === 'unknown' ? 504 : 502);
+        let finalizeFailed = false;
+        try {
+          const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
+            p_user_id: user.id,
+            p_command_id: consumed.commandId,
+            p_lease: consumed.lease,
+            p_outcome: outcome,
+            p_error_message: 'Falha ao revogar conexão OAuth.'
+          });
+          if (finErr || !finData || !finData.ok) finalizeFailed = true;
+        } catch {
+          finalizeFailed = true;
+        }
+        return jsonRes({ ok: false, outcome, finalizeFailed, error: 'Não foi possível concluir a revogação.' }, outcome === 'unknown' ? 504 : 502);
       }
     }
 
@@ -680,7 +725,17 @@ Deno.serve(async (req) => {
           });
           if (finErr || !finData || !finData.ok) finalizeFailed = true;
         }
-        return jsonRes({ ok: true, outcome: 'completed', finalizeFailed, data: result });
+        if (finalizeFailed) {
+          return jsonRes({
+            ok: false,
+            outcome: 'unknown',
+            finalizeFailed: true,
+            providerSucceeded: true,
+            error: 'Ação executada no provedor, mas falhou ao finalizar o registro de auditoria no servidor.',
+            data: result
+          }, 502);
+        }
+        return jsonRes({ ok: true, outcome: 'completed', finalizeFailed: false, data: result });
       } catch (provErr) {
         const unknown = isUnknownOutcomeError(provErr);
         const outcome = unknown ? 'unknown' : 'failed';
