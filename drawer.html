@@ -1166,6 +1166,7 @@
               <option value="gemini-3.1-flash-lite">3.1 Flash Lite</option>
             </select>
             <button class="btn" id="aiWebToggle" title="Usar busca na web (Google Search)">🌐 Web: OFF</button>
+            <button class="btn primary" id="aiVoiceToggle" title="Ativar/silenciar voz do Muse (masculina calma)">🔊 Voz</button>
             <div style="flex:1;"></div>
             <button class="btn" id="aiClearBtn" title="Limpar conversa">🧹</button>
             <button class="btn" id="aiKeyCfgBtn" title="Trocar chave API">⚙️</button>
@@ -2056,6 +2057,17 @@
             footer.className = 'msg-footer';
             const modelSpan = document.createElement('span');
             modelSpan.textContent = msg.model || 'Gemini Flash';
+            const rightActions = document.createElement('div');
+            rightActions.style.cssText = 'display:flex; gap:4px;';
+            const speakBtn = document.createElement('button');
+            speakBtn.className = 'mini-btn';
+            speakBtn.title = 'Ouvir resposta com a voz do Muse';
+            speakBtn.textContent = '🔊';
+            speakBtn.addEventListener('click', async () => {
+              if (!window.museDrawer.voiceSpeak) return;
+              showToast('🔊 Muse falando...');
+              await window.museDrawer.voiceSpeak(msg.text, 'manual');
+            });
             const copyBtn = document.createElement('button');
             copyBtn.className = 'mini-btn';
             copyBtn.title = 'Copiar resposta';
@@ -2064,8 +2076,10 @@
               await window.museDrawer.copyClip(msg.text);
               showToast('Resposta copiada!');
             });
+            rightActions.appendChild(speakBtn);
+            rightActions.appendChild(copyBtn);
             footer.appendChild(modelSpan);
-            footer.appendChild(copyBtn);
+            footer.appendChild(rightActions);
             el.appendChild(footer);
           }
           chatFeed.appendChild(el);
@@ -2111,6 +2125,10 @@
               draftCreated: Boolean(res.draftCreated),
               reminderAdded: res.reminderAdded || 0
             });
+            const isBriefing = /briefing/i.test(String(displayUserText || text || ''));
+            if (window.museDrawer.voiceSpeak && (audioBase64 || isBriefing)) {
+              window.museDrawer.voiceSpeak(res.text, audioBase64 ? 'voice_reply' : 'briefing').catch(() => {});
+            }
           } else {
             chatHistory.push({ role: 'model', text: `⚠️ ${res && res.error ? res.error : 'Não foi possível responder.'}` });
           }
@@ -2646,6 +2664,22 @@
         aiWebToggle.textContent = aiUseSearch ? '🌐 Web: ON' : '🌐 Web: OFF';
         aiWebToggle.classList.toggle('primary', aiUseSearch);
       });
+
+      const aiVoiceToggle = document.getElementById('aiVoiceToggle');
+      function renderVoiceToggle(enabled) {
+        if (!aiVoiceToggle) return;
+        aiVoiceToggle.textContent = enabled ? '🔊 Voz' : '🔇 Mudo';
+        aiVoiceToggle.classList.toggle('primary', Boolean(enabled));
+      }
+      if (aiVoiceToggle && window.museDrawer.voiceToggle) {
+        window.museDrawer.voiceStatus().then((st) => renderVoiceToggle(Boolean(st && st.enabled))).catch(() => {});
+        aiVoiceToggle.addEventListener('click', async () => {
+          const st = await window.museDrawer.voiceToggle();
+          const on = Boolean(st && st.enabled);
+          renderVoiceToggle(on);
+          showToast(on ? '🔊 Voz do Muse ativada!' : '🔇 Voz do Muse silenciada.');
+        });
+      }
 
       aiClearBtn.addEventListener('click', () => {
         chatHistory = [];

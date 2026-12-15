@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
   <title></title>
   <style>
     :root {
@@ -997,6 +997,67 @@
       });
 
       window.museFloating.onBadge((badge) => applyBadge(badge));
+
+      // ==================== VOZ DO MUSE (GEMINI TTS + FALLBACK WINDOWS) ====================
+      let activeVoiceAudio = null;
+      function stopMuseVoice() {
+        if (activeVoiceAudio) {
+          try {
+            activeVoiceAudio.pause();
+            activeVoiceAudio.src = '';
+          } catch {}
+          activeVoiceAudio = null;
+        }
+        try {
+          if (window.speechSynthesis) window.speechSynthesis.cancel();
+        } catch {}
+      }
+
+      function pickCalmPtBrMaleVoice() {
+        if (!window.speechSynthesis) return null;
+        const voices = window.speechSynthesis.getVoices() || [];
+        const ptVoices = voices.filter((v) => /^pt(-|_)?br/i.test(v.lang || '') || /^pt/i.test(v.lang || ''));
+        const maleHint = /(antonio|daniel|fabio|humberto|julio|nicolau|donato|valerio|male)/i;
+        return ptVoices.find((v) => maleHint.test(v.name || '')) || ptVoices[0] || null;
+      }
+
+      function speakWithWindowsFallback(text) {
+        if (!text || !window.speechSynthesis) return;
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(String(text));
+          utter.lang = 'pt-BR';
+          utter.rate = 0.96;
+          utter.pitch = 0.92;
+          const voice = pickCalmPtBrMaleVoice();
+          if (voice) utter.voice = voice;
+          window.speechSynthesis.speak(utter);
+        } catch {}
+      }
+
+      if (window.museFloating.onSpeakStop) {
+        window.museFloating.onSpeakStop(() => stopMuseVoice());
+      }
+      if (window.museFloating.onSpeak) {
+        window.museFloating.onSpeak(({ audioBase64, mimeType, text }) => {
+          stopMuseVoice();
+          if (audioBase64 && typeof audioBase64 === 'string') {
+            try {
+              const safeMime = /^audio\/(wav|mpeg|mp3|ogg|webm)$/i.test(String(mimeType || '')) ? mimeType : 'audio/wav';
+              const audio = new Audio(`data:${safeMime};base64,${audioBase64}`);
+              activeVoiceAudio = audio;
+              audio.onended = () => { if (activeVoiceAudio === audio) activeVoiceAudio = null; };
+              audio.onerror = () => {
+                if (activeVoiceAudio === audio) activeVoiceAudio = null;
+                speakWithWindowsFallback(text);
+              };
+              audio.play().catch(() => speakWithWindowsFallback(text));
+              return;
+            } catch {}
+          }
+          speakWithWindowsFallback(text);
+        });
+      }
 
       window.museFloating.onVisibility((visible) => {
         isOrbVisible = Boolean(visible);
