@@ -11,6 +11,10 @@ const { CommandEngine, computeIdempotencyKey } = require('./lib/command-engine.j
 const { InMemoryHubProvider } = require('./lib/hub-provider.js');
 const { SupabaseHubProvider } = require('./lib/supabase-hub-provider.js');
 const { MuseHubConnectors } = require('./lib/hub-connectors.js');
+const { listConnectors, maskAccountEmail } = require('./lib/connector-registry.js');
+const { ConnectorRuntime } = require('./lib/connector-runtime.js');
+const { HubEventBus } = require('./lib/event-bus.js');
+const { VoiceOrchestrator } = require('./lib/voice-orchestrator.js');
 const { canonicalBrokerParamsHash } = require('./lib/broker-approval.js');
 const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const { MuseMemoryStore } = require('./lib/memory-store.js');
@@ -2321,6 +2325,9 @@ let localHubProvider = null;
 let cloudCommandEngine = null;
 let localCommandEngine = null;
 let hubConnectors = null;
+let hubEventBus = null;
+let connectorRuntime = null;
+let voiceOrchestrator = null;
 let localAgent = null;
 let memoryStore = null;
 let automationEngine = null;
@@ -2412,6 +2419,36 @@ ipcMain.handle('drawer:hub-decide-approval', async (_, approvalId, decision) => 
 ipcMain.handle('drawer:connectors-list', async () => {
   if (!hubConnectors) return { ok: false, connections: [] };
   return hubConnectors.listConnections();
+});
+
+ipcMain.handle('drawer:connectors-framework-state', async () => {
+  const live = hubConnectors ? await hubConnectors.listConnections() : { ok: true, connections: [] };
+  const byId = new Map(((live && live.connections) || []).map((c) => [c.provider, c]));
+  const snapshots = (connectorRuntime ? connectorRuntime.listSnapshots() : []).map((snap) => {
+    const row = byId.get(snap.id);
+    if (!row) return snap;
+    return {
+      ...snap,
+      status: row.status === 'active' ? 'connected' : row.status,
+      accountMasked: maskAccountEmail(row.accountEmail || ''),
+      grantedScopes: Array.isArray(row.scopes) && row.scopes.length > 0 ? row.scopes : snap.grantedScopes,
+      health: {
+        ...snap.health,
+        lastError: row.lastError || snap.health.lastError
+      }
+    };
+  });
+  return {
+    ok: true,
+    connectors: snapshots,
+    recentEvents: hubEventBus ? hubEventBus.list({ limit: 8 }) : [],
+    pendingVoiceCount: voiceOrchestrator ? voiceOrchestrator.deferredQueue.length : 0
+  };
+});
+
+ipcMain.handle('drawer:connectors-pause', (_, provider, paused) => {
+  if (!connectorRuntime) return { ok: false, error: 'Runtime indisponível.' };
+  return connectorRuntime.setPaused(String(provider || '').toLowerCase(), Boolean(paused));
 });
 
 ipcMain.handle('drawer:connectors-connect', async (_, provider) => {
@@ -2626,6 +2663,18 @@ app.whenReady().then(() => {
   cloudHubProvider = new SupabaseHubProvider(cloudSync);
   cloudCommandEngine = new CommandEngine(cloudHubProvider, { handlers: hubHandlers });
   hubConnectors = new MuseHubConnectors(cloudSync);
+  hubEventBus = new HubEventBus({ storage });
+  connectorRuntime = new ConnectorRuntime({ eventBus: hubEventBus });
+  for (const manifest of listConnectors()) {
+    connectorRuntime.register(manifest);
+  }
+  voiceOrchestrator = new VoiceOrchestrator({
+    eventBus: hubEventBus,
+    commandEngine: cloudCommandEngine,
+    speakFn: (txt) => speakWithMuse(txt, { reason: 'manual' }),
+    stopFn: () => sendToRenderer('muse:speak-stop'),
+    openPanelFn: () => toggleDrawer('ai')
+  });
   memoryStore = new MuseMemoryStore(storage, cloudSync);
   automationEngine = new AutomationEngine({
     engine: cloudCommandEngine,

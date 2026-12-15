@@ -82,6 +82,8 @@ contextBridge.exposeInMainWorld('museDrawer', {
   hubOverview: () => ipcRenderer.invoke('drawer:hub-overview'),
   hubDecideApproval: (approvalId, decision) => ipcRenderer.invoke('drawer:hub-decide-approval', approvalId, decision),
   connectorsList: () => ipcRenderer.invoke('drawer:connectors-list'),
+  connectorsFrameworkState: () => ipcRenderer.invoke('drawer:connectors-framework-state'),
+  connectorsPause: (provider, paused) => ipcRenderer.invoke('drawer:connectors-pause', provider, paused),
   connectorsConnect: (provider) => ipcRenderer.invoke('drawer:connectors-connect', provider),
   connectorsRevoke: (provider) => ipcRenderer.invoke('drawer:connectors-revoke', provider),
 
