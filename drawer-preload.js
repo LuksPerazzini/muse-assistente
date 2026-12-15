@@ -91,6 +91,12 @@ contextBridge.exposeInMainWorld('museDrawer', {
   memoryDelete: (id) => ipcRenderer.invoke('drawer:memory-delete', id),
   hubBriefing: () => ipcRenderer.invoke('drawer:hub-briefing'),
 
+  // Voz do Muse (Gemini TTS + fallback Windows)
+  voiceStatus: () => ipcRenderer.invoke('drawer:voice-status'),
+  voiceToggle: (forced) => ipcRenderer.invoke('drawer:voice-toggle', forced),
+  voiceSpeak: (text, reason) => ipcRenderer.invoke('drawer:voice-speak', text, reason),
+  voiceStop: () => ipcRenderer.invoke('drawer:voice-stop'),
+
   // Eventos
   onRefresh: (cb) => ipcRenderer.on('drawer:refresh', (_, data) => cb(data)),
   onSwitchTab: (cb) => ipcRenderer.on('drawer:switch-tab', (_, tab) => cb(tab)),

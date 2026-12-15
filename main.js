@@ -15,6 +15,12 @@ const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const { MuseMemoryStore } = require('./lib/memory-store.js');
 const { AutomationEngine, buildUnifiedBriefing } = require('./lib/automation-engine.js');
 const {
+  DEFAULT_VOICE_CONFIG,
+  cleanTextForSpeech,
+  shouldSpeakEvent,
+  synthesizeGeminiTts
+} = require('./lib/voice-engine.js');
+const {
   MAX_DROPPED_FILE_BYTES,
   BLOCKED_OPEN_EXTS,
   ALLOWED_AUDIO_MIMES,
@@ -229,8 +235,34 @@ let prefs = {
   y: null,
   alwaysOnTop: true,
   autoLife: true,
-  edgePeek: true
+  edgePeek: true,
+  voiceEnabled: true
 };
+
+async function speakWithMuse(text, { reason = 'manual' } = {}) {
+  const cfg = { ...DEFAULT_VOICE_CONFIG, enabled: prefs.voiceEnabled !== false };
+  if (!shouldSpeakEvent({ config: cfg, reason })) {
+    return { ok: false, skipped: true };
+  }
+  const clean = cleanTextForSpeech(text);
+  if (!clean) return { ok: false, skipped: true };
+
+  const apiKey = storage ? storage.getGeminiKey() : '';
+  const res = await synthesizeGeminiTts({
+    apiKey,
+    text: clean,
+    voice: cfg.voice,
+    style: cfg.style
+  });
+
+  sendToRenderer('muse:speak', {
+    audioBase64: res.ok ? res.audioBase64 : '',
+    mimeType: res.ok ? (res.mimeType || 'audio/wav') : '',
+    text: res.text || clean,
+    reason
+  });
+  return { ok: true, usedGemini: Boolean(res.ok), fallback: res.fallback || null };
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -670,6 +702,9 @@ function startActivityBrain() {
     if (hydrationSeconds >= 2700 && isActivelyUsing) {
       hydrationSeconds = 0;
       sendToRenderer('muse:fx', { type: 'water', text: '💧 Hora de beber água e alongar!' });
+      const userFirst = (storage && storage.getProfile().name || '').split(/\s+/)[0];
+      const who = userFirst ? `${userFirst}, ` : '';
+      speakWithMuse(`${who}você já está há um tempo no computador. Faz uma pausa rápida e bebe água.`, { reason: 'water' }).catch(() => {});
     }
 
     if (pomodoro.mode !== 'off' || Date.now() < manualHoldUntil) return;
@@ -1209,6 +1244,7 @@ function startReminderLoop() {
       }
       if (peekState.peeking) unpeekFromEdge();
       sendToRenderer('muse:fx', { type: 'reminder', text: `⏰ ${r.title}` });
+      speakWithMuse(`Lembrete agora: ${r.title}.`, { reason: 'reminder' }).catch(() => {});
       manualHoldUntil = Date.now() + 8000;
       broadcastState({ state: 'celebrate', message: `⏰ Lembrete: ${r.title}` }, 'auto');
       try {
@@ -2257,6 +2293,18 @@ async function callGeminiFlash({ text, audioBase64, audioMime, history = [], use
 }
 
 ipcMain.handle('drawer:ai-status', () => ({ hasKey: storage ? storage.hasGeminiKey() : false }));
+ipcMain.handle('drawer:voice-status', () => ({ enabled: prefs.voiceEnabled !== false, voice: DEFAULT_VOICE_CONFIG.voice }));
+ipcMain.handle('drawer:voice-toggle', (_, forced) => {
+  prefs.voiceEnabled = typeof forced === 'boolean' ? forced : !(prefs.voiceEnabled !== false);
+  savePrefs();
+  if (!prefs.voiceEnabled) sendToRenderer('muse:speak-stop');
+  return { enabled: prefs.voiceEnabled };
+});
+ipcMain.handle('drawer:voice-speak', (_, text, reason = 'manual') => speakWithMuse(text, { reason }));
+ipcMain.handle('drawer:voice-stop', () => {
+  sendToRenderer('muse:speak-stop');
+  return true;
+});
 ipcMain.handle('drawer:ai-set-key', (_, key) => storage ? storage.setGeminiKey(key) : { ok: false });
 ipcMain.handle('drawer:ai-ask', (_, payload) => callGeminiFlash(payload || {}));
 ipcMain.handle('drawer:ai-cancel', () => {

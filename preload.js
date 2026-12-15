@@ -59,5 +59,15 @@ contextBridge.exposeInMainWorld('museFloating', {
     const handler = (_, badge) => callback(badge);
     ipcRenderer.on('muse:badge', handler);
     return () => ipcRenderer.removeListener('muse:badge', handler);
+  },
+  onSpeak: (callback) => {
+    const handler = (_, payload) => callback(payload);
+    ipcRenderer.on('muse:speak', handler);
+    return () => ipcRenderer.removeListener('muse:speak', handler);
+  },
+  onSpeakStop: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('muse:speak-stop', handler);
+    return () => ipcRenderer.removeListener('muse:speak-stop', handler);
   }
 });
