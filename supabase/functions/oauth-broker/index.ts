@@ -121,21 +121,39 @@ const PROVIDER_ALLOWED_SCOPES: Record<string, string[]> = {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function resolveAllowedOAuthScopes(provider: string, requestedScopes: unknown): { ok: true; scopes: string[] } | { ok: false; error: string } {
+function resolveAllowedOAuthScopes(
+  provider: string,
+  requestedScopes: unknown,
+  opts: { consentMode?: string; hasActiveConnection?: boolean } = {}
+): { ok: true; scopes: string[] } | { ok: false; status: number; error: string } {
   const allowed = PROVIDER_ALLOWED_SCOPES[provider];
   const minRead = PROVIDER_MIN_READ_SCOPES[provider];
-  if (!allowed || !minRead) return { ok: false, error: 'Provedor OAuth inválido.' };
+  if (!allowed || !minRead) return { ok: false, status: 400, error: 'Provedor OAuth inválido.' };
+
+  const isIncremental = opts.consentMode === 'incremental';
+  if (isIncremental && !opts.hasActiveConnection) {
+    return { ok: false, status: 403, error: 'Consentimento incremental exige uma conexão ativa em modo leitura primeiro.' };
+  }
+
   // Menor privilégio: conexão inicial sem lista explícita pede APENAS leitura mínima.
   if (requestedScopes === undefined || requestedScopes === null || (Array.isArray(requestedScopes) && requestedScopes.length === 0)) {
     return { ok: true, scopes: [...minRead] };
   }
-  if (!Array.isArray(requestedScopes)) return { ok: false, error: 'Lista de escopos inválida.' };
+  if (!Array.isArray(requestedScopes)) return { ok: false, status: 400, error: 'Lista de escopos inválida.' };
   const allowedSet = new Set(allowed);
+  const minReadSet = new Set(minRead);
   const out: string[] = [];
   for (const s of requestedScopes) {
     const clean = String(s || '').trim();
     if (!clean || !allowedSet.has(clean)) {
-      return { ok: false, error: 'Escopo OAuth fora da allowlist do servidor.' };
+      return { ok: false, status: 400, error: 'Escopo OAuth fora da allowlist do servidor.' };
+    }
+    if (!isIncremental && !minReadSet.has(clean)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Escopo de escrita recusado no primeiro consentimento. Conecte primeiro em leitura mínima e solicite consentimento incremental separado.'
+      };
     }
     if (!out.includes(clean)) out.push(clean);
   }
@@ -443,8 +461,16 @@ Deno.serve(async (req) => {
       if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
       const provider = startMatch[1];
       const body = await req.json().catch(() => ({}));
-      const scopeRes = resolveAllowedOAuthScopes(provider, body.scopes);
-      if (!scopeRes.ok) return jsonRes({ ok: false, error: scopeRes.error }, 400);
+      const { data: existingConn } = await supa
+        .from('oauth_connections')
+        .select('status')
+        .eq('user_id', user.id)
+        .eq('provider', provider)
+        .maybeSingle();
+      const hasActiveConnection = Boolean(existingConn && existingConn.status === 'active');
+      const consentMode = body && body.consentMode === 'incremental' ? 'incremental' : 'initial';
+      const scopeRes = resolveAllowedOAuthScopes(provider, body.scopes, { consentMode, hasActiveConnection });
+      if (!scopeRes.ok) return jsonRes({ ok: false, error: scopeRes.error }, scopeRes.status);
       const scopes = scopeRes.scopes;
 
       const state = b64url(crypto.getRandomValues(new Uint8Array(24)));
@@ -623,21 +649,31 @@ Deno.serve(async (req) => {
 
       try {
         if (provider === 'google') {
-          const { data: tok } = await supa.from('oauth_tokens').select('refresh_token_enc, access_token_enc').eq('user_id', user.id).eq('provider', provider).maybeSingle();
+          const { data: tok, error: tokErr } = await supa
+            .from('oauth_tokens')
+            .select('refresh_token_enc, access_token_enc')
+            .eq('user_id', user.id)
+            .eq('provider', provider)
+            .maybeSingle();
+          if (tokErr) throw new Error('Falha ao consultar token para revogação.');
           if (tok?.refresh_token_enc || tok?.access_token_enc) {
-            try {
-              const raw = await decryptSecret(tok.refresh_token_enc || tok.access_token_enc);
-              await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(raw)}`, { method: 'POST' });
-            } catch {}
+            const raw = await decryptSecret(tok.refresh_token_enc || tok.access_token_enc);
+            const revRes = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(raw)}`, { method: 'POST' });
+            if (!revRes.ok && revRes.status !== 400) {
+              throw new Error(`Provedor Google recusou revogação (HTTP ${revRes.status}).`);
+            }
           }
         }
 
-        await supa.from('oauth_tokens').delete().eq('user_id', user.id).eq('provider', provider);
-        await supa.from('oauth_connections').update({
+        const { error: delErr } = await supa.from('oauth_tokens').delete().eq('user_id', user.id).eq('provider', provider);
+        if (delErr) throw new Error('Falha ao remover tokens locais no servidor.');
+
+        const { error: updErr } = await supa.from('oauth_connections').update({
           status: 'revoked',
           scopes: [],
           last_error: null
         }).eq('user_id', user.id).eq('provider', provider);
+        if (updErr) throw new Error('Falha ao atualizar status da conexão para revogada.');
 
         const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
           p_user_id: user.id,
@@ -671,7 +707,12 @@ Deno.serve(async (req) => {
         } catch {
           finalizeFailed = true;
         }
-        return jsonRes({ ok: false, outcome, finalizeFailed, error: 'Não foi possível concluir a revogação.' }, outcome === 'unknown' ? 504 : 502);
+        return jsonRes({
+          ok: false,
+          outcome: finalizeFailed ? 'unknown' : outcome,
+          finalizeFailed,
+          error: 'Não foi possível concluir a revogação.'
+        }, (outcome === 'unknown' || finalizeFailed) ? 504 : 502);
       }
     }
 
@@ -753,7 +794,12 @@ Deno.serve(async (req) => {
           });
           if (finErr || !finData || !finData.ok) finalizeFailed = true;
         }
-        return jsonRes({ ok: false, outcome, finalizeFailed, error: safeMsg }, unknown ? 504 : 502);
+        return jsonRes({
+          ok: false,
+          outcome: finalizeFailed ? 'unknown' : outcome,
+          finalizeFailed,
+          error: safeMsg
+        }, (unknown || finalizeFailed) ? 504 : 502);
       }
     }
 
