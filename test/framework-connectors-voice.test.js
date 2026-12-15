@@ -12,10 +12,14 @@ const {
 const { ConnectorRuntime } = require('../lib/connector-runtime.js');
 const { MOCK_REFERENCE_MANIFEST, createMockReferenceAdapter } = require('../lib/connectors/mock-reference.js');
 const { HubEventBus } = require('../lib/event-bus.js');
-const { VoiceOrchestrator } = require('../lib/voice-orchestrator.js');
+const { VoiceOrchestrator, buildPersonaSystemPrompt } = require('../lib/voice-orchestrator.js');
 const { CommandEngine } = require('../lib/command-engine.js');
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
-const { authorizeAndRunBrokerTool, canonicalBrokerParamsHash } = require('../lib/broker-approval.js');
+const {
+  authorizeAndRunBrokerTool,
+  canonicalBrokerParamsHash,
+  resolveAllowedOAuthScopes
+} = require('../lib/broker-approval.js');
 
 test('Framework 1: registra conector válido e recusa manifest incompleto ou escopo fora da allowlist', (t) => {
   t.after(() => unregisterConnector('mock_workspace'));
@@ -257,7 +261,7 @@ test('Framework 6, 7 e 8: comandos de voz seguros/sensíveis, confirmação amb�
   assert.match(sens.summary, /jean@empresa\.com/);
   assert.match(sens.summary, /Cabos/);
 
-  const ambig = await voice.handleVoiceUtterance({ transcript: 'sim' });
+  const ambig = await voice.handleVoiceUtterance({ transcript: 'sim', confidence: 0.95 });
   assert.equal(ambig.ok, false);
   assert.equal(ambig.ambiguousRefused, true);
   assert.equal(mailRuns, 0);
@@ -353,7 +357,7 @@ test('Framework 9 (Ponta a Ponta): evento do conector mock -> aviso falado -> vo
   assert.equal(reqRes.awaitingExplicitConfirmation, true);
   assert.equal(executedMail, null);
 
-  const confirmRes = await voice.handleVoiceUtterance({ transcript: 'confirmar envio' });
+  const confirmRes = await voice.handleVoiceUtterance({ transcript: 'confirmar envio', confidence: 0.95 });
   assert.equal(confirmRes.ok, true);
   assert.equal(confirmRes.action, 'approved');
   assert.equal(executedMail.toEmail, 'jean@empresa.com');
@@ -407,7 +411,7 @@ test('Revisão 1: payload com OTP/token/e-mail não aparece no renderer nem no a
   assert.equal(safeJson.includes('sk-secret-token-999'), false);
   assert.equal(safeJson.includes('Corpo confidencial'), false);
   assert.equal(safeJson.includes('secret@empresa.com'), false);
-  assert.equal(clientSafe[0].payload, undefined);
+  assert.deepEqual(clientSafe[0].payload, {});
 
   // Arquivo persistido em disco (hub-events.json e hub-events-audit.json) também não contém segredos crus
   const eventsDisk = fs.readFileSync(path.join(tmpDir, 'hub-events.json'), 'utf8');
@@ -659,7 +663,9 @@ test('Revisão 9: authorizeAndRunBrokerTool detecta erro retornado pela RPC fina
     runProvider: async () => ({ id: 'msg-1' }),
     finalizeCommand: async () => ({ ok: false, error: 'RPC finalize falhou no banco' })
   });
-  assert.equal(res.ok, true);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 502);
+  assert.equal(res.outcome, 'unknown');
   assert.equal(res.finalizeFailed, true);
 });
 
@@ -675,4 +681,234 @@ test('Revisão 10 (contrato SQL): migration hub_events bloqueia escrita direta e
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.hub_mark_event_delivery/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_emit_event.*TO service_role/i);
   assert.equal(/ALTER TABLE\s+public\.(tasks|reminders|email_drafts|contacts|delegated_tasks|user_files|messages|user_sync_tokens|user_profiles)/i.test(sql), false);
+});
+
+test('Revisão2-1 e 2: sem confidence do STT confirmação sensível não aprova; main.js não fabrica confiança', async () => {
+  const bus = new HubEventBus();
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  let sentCount = 0;
+  const engine = new CommandEngine(provider, {
+    handlers: { 'gmail.send_mail': async () => { sentCount++; return { ok: true }; } }
+  });
+  const voice = new VoiceOrchestrator({ eventBus: bus, commandEngine: engine, speakFn: async () => ({ ok: true }) });
+
+  await voice.handleVoiceUtterance({
+    transcript: 'enviar email',
+    structuredIntent: {
+      tool: 'gmail.send_mail',
+      provider: 'google',
+      params: { toEmail: 'dest@empresa.com', subject: 'Teste', body: 'Corpo' },
+      idempotencyKey: 'no-conf-1'
+    }
+  });
+
+  // Sem confidence (undefined / null) -> RECUSADO e pede confirmação visual no painel
+  const noConf = await voice.handleVoiceUtterance({ transcript: 'confirmar envio' });
+  assert.equal(noConf.ok, false);
+  assert.equal(noConf.missingConfidenceRefused, true);
+  assert.equal(noConf.requiresVisualConfirmation, true);
+  assert.equal(sentCount, 0);
+
+  // Verifica que main.js não fabrica default 0.9/1.0 no IPC drawer:voice-command
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(mainSrc, /drawer:voice-command[\s\S]*?realConfidence[\s\S]*?: null/);
+});
+
+test('Revisão2-3: ConnectorRuntime checa adapter antes de consumir aprovação e CommandEngine executa connector.execute_write com aprovação', async () => {
+  const bus = new HubEventBus();
+  const runtime = new ConnectorRuntime({ eventBus: bus });
+  let consumeCalls = 0;
+
+  // Sem adapter.executeWrite -> falha ANTES de consumir aprovação!
+  runtime.register(MOCK_REFERENCE_MANIFEST, { sync: async () => ({ items: [] }) });
+  runtime.connect('mock_workspace', { accountEmail: 'lucas@empresa.com' });
+  const noAdapter = await runtime.executeWriteTool('mock_workspace', 'mock.send_reply', { to: 'a' }, {
+    approvalId: 'appr-unused',
+    consumeApproval: async () => { consumeCalls++; return { ok: true }; }
+  });
+  assert.equal(noAdapter.ok, false);
+  assert.equal(consumeCalls, 0);
+
+  // Agora com adapter real ligado ao CommandEngine via connector.execute_write
+  let executedArgs = null;
+  runtime.register(MOCK_REFERENCE_MANIFEST, {
+    executeWrite: async (toolName, params) => {
+      executedArgs = { toolName, params };
+      return { delivered: true };
+    }
+  });
+  runtime.connect('mock_workspace', { accountEmail: 'lucas@empresa.com' });
+
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  const engine = new CommandEngine(provider, {
+    handlers: {
+      'connector.execute_write': async (params, command) => {
+        const res = await runtime.executeWriteTool(params.connectorId, params.toolName, params.toolParams, {
+          approvalId: command.approvalId || 'appr-ok',
+          consumeApproval: async () => ({ ok: command.status === 'running' })
+        });
+        if (!res.ok) throw new Error(res.error);
+        return res.data;
+      }
+    }
+  });
+
+  const sub = await engine.submitCommand({
+    tool: 'connector.execute_write',
+    params: { connectorId: 'mock_workspace', toolName: 'mock.send_reply', toolParams: { msg: 'ok' } },
+    sourceChannel: 'desktop',
+    idempotencyKey: 'conn-write-1'
+  });
+  assert.equal(sub.command.status, 'awaiting_approval');
+  assert.equal(executedArgs, null);
+
+  const dec = await engine.decideApproval(sub.approval.id, 'approved', { channel: 'desktop', executeIfApproved: true });
+  assert.equal(dec.ok, true);
+  assert.equal(executedArgs.toolName, 'mock.send_reply');
+});
+
+test('Revisão2-4: OAuth sem escopos pedidos devolve APENAS leitura mínima (menor privilégio)', () => {
+  const msDefault = resolveAllowedOAuthScopes('microsoft', undefined);
+  assert.equal(msDefault.ok, true);
+  assert.equal(msDefault.scopes.includes('Mail.Read'), true);
+  assert.equal(msDefault.scopes.includes('Calendars.Read'), true);
+  assert.equal(msDefault.scopes.includes('Mail.ReadWrite'), false);
+  assert.equal(msDefault.scopes.includes('Calendars.ReadWrite'), false);
+
+  const msEmpty = resolveAllowedOAuthScopes('microsoft', []);
+  assert.deepEqual(msEmpty.scopes, msDefault.scopes);
+
+  const ggDefault = resolveAllowedOAuthScopes('google', undefined);
+  assert.equal(ggDefault.ok, true);
+  assert.equal(ggDefault.scopes.includes('https://www.googleapis.com/auth/gmail.readonly'), true);
+  assert.equal(ggDefault.scopes.includes('https://www.googleapis.com/auth/gmail.send'), false);
+  assert.equal(ggDefault.scopes.includes('https://www.googleapis.com/auth/gmail.compose'), false);
+
+  assert.equal(getConnector('microsoft').minScopes.includes('Mail.ReadWrite'), false);
+  assert.equal(getConnector('google').minScopes.includes('https://www.googleapis.com/auth/gmail.send'), false);
+});
+
+test('Revisão2-5: lembrete recorrente e evento reagendado não são suprimidos; fila deferred limita, expira e não duplica', async () => {
+  let fakeNow = Date.parse('2026-12-15T17:00:00Z');
+  const bus = new HubEventBus({ now: () => fakeNow });
+
+  // Lembrete recorrente com mesmo externalRef mas occurrenceKey diferente -> NÃO suprime
+  const r1 = bus.emit({ type: 'reminder.due', source: 'local-reminders', title: 'Daily', externalRef: 'reminder:1', occurrenceKey: '2026-12-16T09:00', priority: 'urgent' });
+  const r2 = bus.emit({ type: 'reminder.due', source: 'local-reminders', title: 'Daily', externalRef: 'reminder:1', occurrenceKey: '2026-12-17T09:00', priority: 'urgent' });
+  assert.equal(r1.deduplicated, false);
+  assert.equal(r2.deduplicated, false);
+
+  // Evento de agenda reagendado com mesmo externalRef e novo scheduledAt -> NÃO suprime
+  const c1 = bus.emit({ type: 'calendar.event_upcoming', source: 'google', title: 'Reunião', externalRef: 'google:event:99', scheduledAt: '2026-12-16T14:00Z', priority: 'important' });
+  const c2 = bus.emit({ type: 'calendar.event_upcoming', source: 'google', title: 'Reunião', externalRef: 'google:event:99', scheduledAt: '2026-12-16T16:00Z', priority: 'important' });
+  assert.equal(c1.deduplicated, false);
+  assert.equal(c2.deduplicated, false);
+
+  // Fila deferred: não duplica mesmo event.id, respeita maxDeferred e expira após deferredTtlMs
+  const voice = new VoiceOrchestrator({
+    eventBus: bus,
+    speakFn: async () => ({ ok: true }),
+    now: () => fakeNow,
+    config: { maxDeferred: 2, deferredTtlMs: 60_000 }
+  });
+  await voice.processEvent(c1.event, { inMeeting: true, nowDate: new Date(fakeNow) });
+  await voice.processEvent(c1.event, { inMeeting: true, nowDate: new Date(fakeNow) });
+  assert.equal(voice.deferredQueue.length, 1);
+
+  await voice.processEvent(c2.event, { inMeeting: true, nowDate: new Date(fakeNow) });
+  const c3 = bus.emit({ type: 'calendar.event_upcoming', source: 'google', title: 'Outro', externalRef: 'google:event:100', priority: 'important' }).event;
+  await voice.processEvent(c3, { inMeeting: true, nowDate: new Date(fakeNow) });
+  assert.equal(voice.deferredQueue.length, 2); // respeitou maxDeferred=2
+
+  // Avança além de deferredTtlMs -> expurgados ao drenar
+  fakeNow += 120_000;
+  const drained = await voice.drainDeferred({ inMeeting: false, nowDate: new Date(fakeNow) });
+  assert.equal(drained.drained, 0);
+  assert.equal(voice.deferredQueue.length, 0);
+});
+
+test('Revisão2-6: allowlist de payload descarta campos extras, re-sanitiza legado e expira mapa efêmero', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-evlegacy-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // Grava um hub-events.json LEGADO contaminado com payload cru e suggestedCommand.params
+  const legacyEvents = [{
+    id: 'legacy-1',
+    dedupKey: 'leg-1',
+    type: 'mail.new',
+    source: 'google',
+    accountLabel: 'lucas@empresa.com',
+    priority: 'important',
+    sensitivity: 'personal',
+    title: 'Legado com lucas@empresa.com',
+    safeSummary: 'Resumo com código 991122',
+    payload: { kind: 'mail', count: 3, rawBody: 'SEGREDO_LEGADO_CRU', customSecret: 'XYZ123' },
+    suggestedCommand: { tool: 'gmail.send_mail', provider: 'google', params: { body: 'TEXTO_VAZADO' } },
+    delivery: { panel: 'delivered', voice: 'pending', hub: 'delivered', briefing: 'skipped' }
+  }];
+  fs.writeFileSync(path.join(tmpDir, 'hub-events.json'), JSON.stringify(legacyEvents), 'utf8');
+
+  let fakeNow = Date.parse('2026-12-15T18:00:00Z');
+  const diskStorage = {
+    dir: tmpDir,
+    _readJson: (fp, fallback) => (fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, 'utf8')) : fallback),
+    _writeJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data, null, 2), 'utf8')
+  };
+
+  // Ao carregar, o legado é re-sanitizado e regravado limpo no disco
+  const bus = new HubEventBus({ storage: diskStorage, now: () => fakeNow, ephemeralTtlMs: 30_000 });
+  const diskAfter = fs.readFileSync(path.join(tmpDir, 'hub-events.json'), 'utf8');
+  assert.equal(diskAfter.includes('SEGREDO_LEGADO_CRU'), false);
+  assert.equal(diskAfter.includes('XYZ123'), false);
+  assert.equal(diskAfter.includes('TEXTO_VAZADO'), false);
+  assert.equal(diskAfter.includes('lucas@empresa.com'), false);
+  assert.equal(bus.list()[0].payload.kind, 'mail');
+  assert.equal(bus.list()[0].payload.count, 3);
+  assert.equal(bus.list()[0].payload.rawBody, undefined);
+
+  // markDelivery mascara segredos no reason
+  bus.markDelivery('legacy-1', 'voice', 'deferred', { reason: 'falha para lucas@empresa.com' });
+  const auditDisk = fs.readFileSync(path.join(tmpDir, 'hub-events-audit.json'), 'utf8');
+  assert.equal(auditDisk.includes('lucas@empresa.com'), false);
+
+  // TTL do mapa efêmero de comandos sugeridos
+  const em = bus.emit({
+    type: 'mail.reply',
+    source: 'google',
+    title: 'Responder',
+    priority: 'important',
+    suggestedCommand: { tool: 'gmail.send_mail', params: { toEmail: 'a@b.com' } }
+  });
+  assert.ok(bus.getEphemeralSuggestedCommand(em.event.id));
+  fakeNow += 35_000;
+  assert.equal(bus.getEphemeralSuggestedCommand(em.event.id), null);
+});
+
+test('Revisão2-7 e 8: broker /revoke checa finalize, persona vem do system prompt, entorno sem fonte diz indisponível e roteiro staging existe', () => {
+  const brokerSrc = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'oauth-broker', 'index.ts'), 'utf8');
+  assert.match(brokerSrc, /PROVIDER_MIN_READ_SCOPES/);
+  assert.match(brokerSrc, /Revogação executada, mas falhou ao finalizar/);
+  assert.match(brokerSrc, /outcome:\s*'unknown',\s*finalizeFailed:\s*true/);
+
+  const prompt = buildPersonaSystemPrompt();
+  assert.match(prompt, /senhor/i);
+  assert.match(prompt, /entorno/i);
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(mainSrc, /buildPersonaSystemPrompt\(\)/);
+
+  const voice = new VoiceOrchestrator({ eventBus: new HubEventBus() });
+  const noEnv = voice.describeEnvironment({ verifiedEnvironment: null });
+  assert.equal(noEnv.available, false);
+  assert.match(noEnv.message, /não possuo fonte real autorizada/i);
+
+  const rlsSql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'tests', 'rls_validation.sql'), 'utf8');
+  assert.match(rlsSql, /SET LOCAL ROLE authenticated/i);
+  assert.match(rlsSql, /SET LOCAL ROLE anon/i);
+  assert.match(rlsSql, /SET LOCAL ROLE service_role/i);
+  assert.match(rlsSql, /audit_log/i);
+
+  const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'staging-rls-runbook.md'), 'utf8');
+  assert.match(runbook, /PENDENTE DE EXECUÇÃO EM BANCO DE TESTE/i);
+  assert.match(runbook, /20261211_fase1_hub_comandos\.sql/);
 });

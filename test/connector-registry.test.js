@@ -32,7 +32,8 @@ test('ConnectorRegistry: leitura não exige aprovação, envio/escrita sensível
   // Fail-closed para ferramenta desconhecida
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.delete_all'), true);
   assert.equal(getConnectorTool('microsoft', 'outlook.list_events').kind, 'read');
-  assert.equal(getConnector('microsoft').minScopes.includes('Mail.ReadWrite'), true);
+  assert.equal(getConnector('microsoft').minScopes.includes('Mail.Read'), true);
+  assert.equal(getConnector('microsoft').minScopes.includes('Mail.ReadWrite'), false);
 });
 
 test('MuseHubConnectors: bloqueia escrita sensível sem aprovação e degrada se tabela não existir', async () => {

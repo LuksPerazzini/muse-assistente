@@ -14,7 +14,7 @@ const { MuseHubConnectors } = require('./lib/hub-connectors.js');
 const { listConnectors, maskAccountEmail } = require('./lib/connector-registry.js');
 const { ConnectorRuntime } = require('./lib/connector-runtime.js');
 const { HubEventBus } = require('./lib/event-bus.js');
-const { VoiceOrchestrator } = require('./lib/voice-orchestrator.js');
+const { VoiceOrchestrator, buildPersonaSystemPrompt } = require('./lib/voice-orchestrator.js');
 const { canonicalBrokerParamsHash } = require('./lib/broker-approval.js');
 const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const { MuseMemoryStore } = require('./lib/memory-store.js');
@@ -1274,7 +1274,8 @@ function startReminderLoop() {
           sensitivity: 'personal',
           title: r.title,
           summary: `Lembrete programado para agora: ${r.title}.`,
-          externalRef: r.id ? `reminder:${r.id}` : null
+          externalRef: r.id ? `reminder:${r.id}` : null,
+          occurrenceKey: r.dueAt || new Date().toISOString().slice(0, 16)
         });
         if (em && em.ok && em.event) {
           voiceOrchestrator.processEvent(em.event, getVoiceContext()).catch(() => {});
@@ -1948,7 +1949,8 @@ function buildBaseSystemPrompt(userName) {
     ? `assinada por "${userName}"`
     : 'com espaço para assinatura do remetente';
   return (
-    `Você é o Muse, um assistente pessoal rápido, direto e amigável no desktop de ${who}. ` +
+    `Você é o Muse, um assistente pessoal no desktop de ${who}. ` +
+    `${buildPersonaSystemPrompt()} ` +
     'Responda sempre em português do Brasil de forma clara, prática e concisa (use tópicos curtos quando ajudar). ' +
     'Se receber um áudio do usuário, entenda o pedido diretamente e responda de forma útil sem dizer "recebi seu áudio".\n\n' +
     'GERENCIAMENTO AUTOMÁTICO DE TAREFAS (TO-DO LIST):\n' +
@@ -2345,9 +2347,11 @@ ipcMain.handle('drawer:voice-stop', () => {
 ipcMain.handle('drawer:voice-command', async (_, payload) => {
   if (!voiceOrchestrator) return { ok: false, error: 'Orquestrador de voz indisponível.' };
   const p = payload && typeof payload === 'object' ? payload : {};
+  // Nunca fabrica confiança: se o STT não informar número válido, passa null (confirmação sensível será recusada)
+  const realConfidence = (typeof p.confidence === 'number' && Number.isFinite(p.confidence)) ? p.confidence : null;
   return voiceOrchestrator.handleVoiceUtterance({
     transcript: String(p.transcript || '').slice(0, 600),
-    confidence: typeof p.confidence === 'number' ? p.confidence : 0.9,
+    confidence: realConfidence,
     context: getVoiceContext()
   });
 });
@@ -2385,6 +2389,8 @@ function getVoiceContext() {
     inFocus: pomodoro.mode === 'focus',
     inMeeting: /(teams|zoom|meet|discord|webex)/i.test(currentForegroundApp || ''),
     screenLocked,
+    // Entorno real só é preenchido quando houver fonte explicitamente autorizada; caso contrário null
+    verifiedEnvironment: null,
     nowDate: new Date()
   };
 }
@@ -2425,6 +2431,22 @@ function createHubHandlers() {
         cloudSync.upsertEmailDraft(updated);
       }
       return { ok: true, draftId: params.draftId };
+    },
+    'connector.execute_write': async (params, command) => {
+      if (!connectorRuntime) throw new Error('ConnectorRuntime indisponível.');
+      if (!params || !params.connectorId || !params.toolName) throw new Error('Parâmetros de escrita do conector inválidos.');
+      const approvalId = (command && command.approvalId) || params.approvalId || '';
+      const res = await connectorRuntime.executeWriteTool(
+        String(params.connectorId).toLowerCase(),
+        String(params.toolName),
+        params.toolParams || {},
+        {
+          approvalId,
+          consumeApproval: async ({ approvalId: aid }) => ({ ok: Boolean(aid && command && command.status === 'running') })
+        }
+      );
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Falha ao executar escrita do conector.');
+      return res.data;
     }
   };
 }
@@ -2742,7 +2764,9 @@ app.whenReady().then(() => {
         sensitivity: 'personal',
         title: String(item.summary || item.subject || 'Compromisso na agenda').slice(0, 120),
         summary: 'Compromisso identificado na agenda conectada.',
-        externalRef: item.id ? `${provider}:event:${item.id}` : null
+        externalRef: item.id ? `${provider}:event:${item.id}` : null,
+        scheduledAt: (item.start && (item.start.dateTime || item.start.date)) || '',
+        updatedAt: item.updated || item.lastModifiedDateTime || ''
       }));
       return { events, nextCursor: new Date().toISOString() };
     }
