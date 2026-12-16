@@ -14,7 +14,7 @@ const { MuseHubConnectors } = require('./lib/hub-connectors.js');
 const { listConnectors, maskAccountEmail } = require('./lib/connector-registry.js');
 const { ConnectorRuntime } = require('./lib/connector-runtime.js');
 const { HubEventBus } = require('./lib/event-bus.js');
-const { VoiceOrchestrator, buildPersonaSystemPrompt } = require('./lib/voice-orchestrator.js');
+const { VoiceOrchestrator, buildPersonaSystemPrompt, createVoiceCommandIpcHandler } = require('./lib/voice-orchestrator.js');
 const { canonicalBrokerParamsHash } = require('./lib/broker-approval.js');
 const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const { MuseMemoryStore } = require('./lib/memory-store.js');
@@ -2344,17 +2344,10 @@ ipcMain.handle('drawer:voice-stop', () => {
   sendToRenderer('muse:speak-stop');
   return true;
 });
-ipcMain.handle('drawer:voice-command', async (_, payload) => {
-  if (!voiceOrchestrator) return { ok: false, error: 'Orquestrador de voz indisponível.' };
-  const p = payload && typeof payload === 'object' ? payload : {};
-  // Nunca fabrica confiança: se o STT não informar número válido, passa null (confirmação sensível será recusada)
-  const realConfidence = (typeof p.confidence === 'number' && Number.isFinite(p.confidence)) ? p.confidence : null;
-  return voiceOrchestrator.handleVoiceUtterance({
-    transcript: String(p.transcript || '').slice(0, 600),
-    confidence: realConfidence,
-    context: getVoiceContext()
-  });
-});
+ipcMain.handle('drawer:voice-command', createVoiceCommandIpcHandler({
+  getOrchestrator: () => voiceOrchestrator,
+  getContext: () => getVoiceContext()
+}));
 ipcMain.handle('drawer:ai-set-key', (_, key) => storage ? storage.setGeminiKey(key) : { ok: false });
 ipcMain.handle('drawer:ai-ask', (_, payload) => callGeminiFlash(payload || {}));
 ipcMain.handle('drawer:ai-cancel', () => {
