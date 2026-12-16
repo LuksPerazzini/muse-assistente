@@ -12,9 +12,10 @@ const {
 const { ConnectorRuntime } = require('../lib/connector-runtime.js');
 const { MOCK_REFERENCE_MANIFEST, createMockReferenceAdapter } = require('../lib/connectors/mock-reference.js');
 const { HubEventBus } = require('../lib/event-bus.js');
-const { VoiceOrchestrator, buildPersonaSystemPrompt } = require('../lib/voice-orchestrator.js');
+const { VoiceOrchestrator, buildPersonaSystemPrompt, createVoiceCommandIpcHandler } = require('../lib/voice-orchestrator.js');
 const { CommandEngine } = require('../lib/command-engine.js');
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
+const { MuseHubConnectors } = require('../lib/hub-connectors.js');
 const {
   authorizeAndRunBrokerTool,
   canonicalBrokerParamsHash,
@@ -714,9 +715,10 @@ test('Revisão2-1 e 2: sem confidence do STT confirmação sensível não aprova
   assert.equal(noConf.requiresVisualConfirmation, true);
   assert.equal(sentCount, 0);
 
-  // Verifica que main.js não fabrica default 0.9/1.0 no IPC drawer:voice-command
+  // Verifica que main.js usa createVoiceCommandIpcHandler e não fabrica default 0.9/1.0 no IPC drawer:voice-command
   const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(mainSrc, /drawer:voice-command[\s\S]*?realConfidence[\s\S]*?: null/);
+  assert.match(mainSrc, /ipcMain\.handle\('drawer:voice-command',\s*createVoiceCommandIpcHandler\(/);
+  assert.equal(/drawer:voice-command[\s\S]{0,300}0\.9/.test(mainSrc), false);
 });
 
 test('Revisão2-3: ConnectorRuntime checa adapter antes de consumir aprovação e CommandEngine executa connector.execute_write com aprovação', async () => {
@@ -923,7 +925,7 @@ test('Revisão2-7 e 8: broker /revoke checa finalize, persona vem do system prom
   assert.match(rlsSql, /audit_log/i);
 
   const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'staging-rls-runbook.md'), 'utf8');
-  assert.match(runbook, /PENDENTE DE EXECUÇÃO EM BANCO DE TESTE/i);
+  assert.match(runbook, /PENDENTE DE EXECUÇÃO EM SUPABASE DESCARTÁVEL/i);
   assert.match(runbook, /20261211_fase1_hub_comandos\.sql/);
 });
 
@@ -1166,4 +1168,121 @@ test('Revisão3-7: dedup combina ocorrência+horário+atualização+versão; str
   assert.equal(hijacked.ok, false);
   assert.equal(hijacked.pendingConfirmationActive, true);
   assert.equal(statusRuns, 0);
+});
+
+test('Revisão4-1: CI workflow é YAML limpo com lint, deno check, check:html e npm test', () => {
+  const ciYml = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ciYml, /run:\s*npm run lint/);
+  assert.match(ciYml, /run:\s*deno check supabase\/functions\/oauth-broker\/index\.ts/);
+  assert.match(ciYml, /run:\s*npm run check:html/);
+  assert.match(ciYml, /run:\s*npm test/);
+  // Garante que não existe inline node -e com objeto YAML quebrando o parser
+  assert.equal(/run:\s*node -e .*\{.*:.*\}/.test(ciYml), false);
+});
+
+test('Revisão4-2: handler IPC real drawer:voice-command recusa confirmação sensível sem confidence real', async () => {
+  const bus = new HubEventBus();
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  let sentCount = 0;
+  const engine = new CommandEngine(provider, {
+    handlers: { 'gmail.send_mail': async () => { sentCount++; return { ok: true }; } }
+  });
+  const voice = new VoiceOrchestrator({ eventBus: bus, commandEngine: engine, speakFn: async () => ({ ok: true }) });
+  const ipcHandler = createVoiceCommandIpcHandler({ getOrchestrator: () => voice, getContext: () => ({ verifiedEnvironment: null }) });
+
+  const req = await ipcHandler(null, {
+    transcript: 'enviar email',
+    confidence: 0.95,
+    structuredIntent: {
+      tool: 'gmail.send_mail',
+      provider: 'google',
+      params: { toEmail: 'dest@empresa.com', subject: 'Assunto', body: 'Corpo' },
+      idempotencyKey: 'ipc-voice-1'
+    }
+  });
+  assert.equal(req.awaitingExplicitConfirmation, true);
+
+  // Sem confidence no payload IPC -> recusado, pede confirmação visual
+  const noConf = await ipcHandler(null, { transcript: 'confirmar envio' });
+  assert.equal(noConf.ok, false);
+  assert.equal(noConf.missingConfidenceRefused, true);
+  assert.equal(noConf.requiresVisualConfirmation, true);
+  assert.equal(sentCount, 0);
+
+  // Confidence inválido (string) -> recusado
+  const strConf = await ipcHandler(null, { transcript: 'confirmar envio', confidence: '0.95' });
+  assert.equal(strConf.ok, false);
+  assert.equal(strConf.missingConfidenceRefused, true);
+  assert.equal(sentCount, 0);
+});
+
+test('Revisão4-3: resumo exibe conteúdo material mascarado, callback OAuth/revoke checam erros e RLS cobre 6 tabelas', async () => {
+  const provider = new InMemoryHubProvider({ userId: 'user-lucas' });
+  const engine = new CommandEngine(provider);
+  const sub = await engine.submitCommand({
+    tool: 'connector.execute_write',
+    params: {
+      connectorId: 'google',
+      toolName: 'gmail.create_draft',
+      toolParams: {
+        subject: 'Pagamento',
+        body: 'Transferir R$ 5.000,00 para lucas@empresa.com',
+        token: 'tok-secret-999'
+      }
+    },
+    sourceChannel: 'desktop',
+    idempotencyKey: 'mat-summary-1'
+  });
+  assert.equal(sub.ok, true);
+  assert.match(sub.approval.summary, /body=Transferir R\$ \[valor oculto\] para \[e-mail oculto\]/);
+  assert.match(sub.approval.summary, /token=\[oculto\]/);
+  assert.equal(sub.approval.summary.includes('5.000,00'), false);
+  assert.equal(sub.approval.summary.includes('tok-secret-999'), false);
+
+  // Broker callback e revoke reconciliação
+  const brokerSrc = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'oauth-broker', 'index.ts'), 'utf8');
+  assert.match(brokerSrc, /unexpectedScopes/);
+  assert.match(brokerSrc, /if \(tokUpsertErr\)/);
+  assert.match(brokerSrc, /if \(audErr\)/);
+  assert.match(brokerSrc, /reconciliationRequired/);
+
+  // Cliente MuseHubConnectors propaga outcome/finalizeFailed/reconciliationRequired sem mascarar erro como sucesso
+  const origFetch = global.fetch;
+  try {
+    global.fetch = async () => ({
+      ok: false,
+      status: 502,
+      json: async () => ({
+        ok: false,
+        outcome: 'unknown',
+        reconciliationRequired: true,
+        finalizeFailed: true,
+        error: 'Estado divergente'
+      })
+    });
+    const fakeSync = {
+      user: { id: 'u1' },
+      config: { url: 'https://example.supabase.co', publishableKey: 'pk' },
+      supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 'jwt' } } }) } }
+    };
+    const hc = new MuseHubConnectors(fakeSync);
+    const rev = await hc.revokeConnection('google', { approvalId: '11111111-1111-4111-8111-111111111111' });
+    assert.equal(rev.ok, false);
+    assert.equal(rev.outcome, 'unknown');
+    assert.equal(rev.reconciliationRequired, true);
+    assert.equal(rev.finalizeFailed, true);
+  } finally {
+    global.fetch = origFetch;
+  }
+
+  // Script RLS usa v_run_id, linha real em oauth_tokens, UPDATE/DELETE em commands/approvals/audit_log e anon nas 6 tabelas
+  const rlsSql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'tests', 'rls_validation.sql'), 'utf8');
+  assert.match(rlsSql, /v_run_id/);
+  assert.match(rlsSql, /INSERT INTO public\.oauth_tokens/i);
+  assert.match(rlsSql, /UPDATE public\.commands/i);
+  assert.match(rlsSql, /DELETE FROM public\.commands/i);
+  assert.match(rlsSql, /UPDATE public\.approvals/i);
+  assert.match(rlsSql, /DELETE FROM public\.approvals/i);
+  assert.match(rlsSql, /UPDATE public\.audit_log/i);
+  assert.match(rlsSql, /DELETE FROM public\.audit_log/i);
 });

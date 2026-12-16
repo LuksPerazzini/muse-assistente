@@ -478,13 +478,14 @@ Deno.serve(async (req) => {
       const codeChallenge = await sha256B64Url(codeVerifier);
       const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
 
-      await supa.from('oauth_states').insert({
+      const { error: stInsErr } = await supa.from('oauth_states').insert({
         state,
         user_id: user.id,
         provider,
         code_verifier_enc: await encryptSecret(codeVerifier),
         expires_at: expiresAt
       });
+      if (stInsErr) return jsonRes({ ok: false, error: 'Não foi possível iniciar o estado OAuth.' }, 500);
 
       const redirectUri = getCallbackUrl(provider);
       let authorizeUrl = '';
@@ -539,7 +540,8 @@ Deno.serve(async (req) => {
         return htmlRes('Link expirado', 'Esta solicitação OAuth expirou ou já foi usada. Tente conectar novamente pelo Muse.', 400);
       }
 
-      await supa.from('oauth_states').update({ used_at: new Date().toISOString() }).eq('state', state);
+      const { error: stUpdErr } = await supa.from('oauth_states').update({ used_at: new Date().toISOString() }).eq('state', state).is('used_at', null);
+      if (stUpdErr) return htmlRes('Erro interno', 'Não foi possível validar o estado OAuth.', 500);
       const codeVerifier = await decryptSecret(stRow.code_verifier_enc);
       const redirectUri = getCallbackUrl(provider);
 
@@ -586,6 +588,22 @@ Deno.serve(async (req) => {
       const expiresAt = new Date(Date.now() + (Number(tokBody.expires_in) || 3600) * 1000).toISOString();
       const grantedScopes = String(tokBody.scope || '').split(/\s+/).filter(Boolean);
 
+      // Confere escopos concedidos contra a allowlist oficial do servidor (Google pode incluir aliases userinfo.*)
+      const providerAllowed = new Set([
+        ...(PROVIDER_ALLOWED_SCOPES[provider] || []),
+        ...(provider === 'google'
+          ? ['https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile', 'profile']
+          : [])
+      ]);
+      const unexpectedScopes = grantedScopes.filter((s) => !providerAllowed.has(s));
+      if (grantedScopes.length === 0 || unexpectedScopes.length > 0) {
+        return htmlRes(
+          'Escopos fora da política',
+          'Os escopos concedidos pelo provedor não correspondem à allowlist de segurança do servidor. Conexão cancelada.',
+          403
+        );
+      }
+
       const { data: connRow, error: connErr } = await supa
         .from('oauth_connections')
         .upsert({
@@ -604,7 +622,7 @@ Deno.serve(async (req) => {
 
       if (connErr || !connRow) return htmlRes('Erro interno', 'Não foi possível salvar os metadados da conexão.', 500);
 
-      await supa.from('oauth_tokens').upsert({
+      const { error: tokUpsertErr } = await supa.from('oauth_tokens').upsert({
         connection_id: connRow.id,
         user_id: stRow.user_id,
         provider,
@@ -613,13 +631,20 @@ Deno.serve(async (req) => {
         expires_at: expiresAt,
         updated_at: new Date().toISOString()
       }, { onConflict: 'connection_id' });
+      if (tokUpsertErr) {
+        await supa.from('oauth_connections').update({ status: 'error', last_error: 'Falha ao persistir token cifrado.' }).eq('id', connRow.id);
+        return htmlRes('Erro interno', 'Não foi possível armazenar o token cifrado com segurança.', 500);
+      }
 
-      await supa.from('audit_log').insert({
+      const { error: audErr } = await supa.from('audit_log').insert({
         user_id: stRow.user_id,
         event_type: 'oauth.connected',
         channel: 'desktop',
         metadata: { provider, scopeCount: grantedScopes.length }
       });
+      if (audErr) {
+        return htmlRes('Erro de auditoria', 'Conexão salva, mas falhou ao registrar auditoria obrigatória.', 500);
+      }
 
       return htmlRes('Conectado com sucesso!', `${accountLabel || provider} foi conectado ao seu Hub do Muse. Você já pode fechar esta aba e voltar ao app.`);
     }
@@ -647,6 +672,7 @@ Deno.serve(async (req) => {
         return jsonRes({ ok: false, error: 'Aprovação inválida, expirada ou já utilizada.' }, 403);
       }
 
+      let providerRevoked = false;
       try {
         if (provider === 'google') {
           const { data: tok, error: tokErr } = await supa
@@ -662,6 +688,7 @@ Deno.serve(async (req) => {
             if (!revRes.ok && revRes.status !== 400) {
               throw new Error(`Provedor Google recusou revogação (HTTP ${revRes.status}).`);
             }
+            providerRevoked = true;
           }
         }
 
@@ -685,6 +712,7 @@ Deno.serve(async (req) => {
           return jsonRes({
             ok: false,
             outcome: 'unknown',
+            reconciliationRequired: true,
             finalizeFailed: true,
             providerSucceeded: true,
             error: 'Revogação executada, mas falhou ao finalizar o registro de auditoria no servidor.'
@@ -693,7 +721,9 @@ Deno.serve(async (req) => {
 
         return jsonRes({ ok: true, outcome: 'completed', finalizeFailed: false });
       } catch (revErr) {
-        const outcome = isUnknownOutcomeError(revErr) ? 'unknown' : 'failed';
+        // Se o provedor já revogou mas a persistência local falhou, estado local está divergente -> unknown + reconciliação
+        const outcome = (providerRevoked || isUnknownOutcomeError(revErr)) ? 'unknown' : 'failed';
+        const reconciliationRequired = providerRevoked;
         let finalizeFailed = false;
         try {
           const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
@@ -701,7 +731,9 @@ Deno.serve(async (req) => {
             p_command_id: consumed.commandId,
             p_lease: consumed.lease,
             p_outcome: outcome,
-            p_error_message: 'Falha ao revogar conexão OAuth.'
+            p_error_message: reconciliationRequired
+              ? 'Revogação aplicada no provedor, mas estado local divergiu (reconciliação necessária).'
+              : 'Falha ao revogar conexão OAuth.'
           });
           if (finErr || !finData || !finData.ok) finalizeFailed = true;
         } catch {
@@ -709,9 +741,12 @@ Deno.serve(async (req) => {
         }
         return jsonRes({
           ok: false,
-          outcome: finalizeFailed ? 'unknown' : outcome,
+          outcome: (finalizeFailed || reconciliationRequired) ? 'unknown' : outcome,
+          reconciliationRequired,
           finalizeFailed,
-          error: 'Não foi possível concluir a revogação.'
+          error: reconciliationRequired
+            ? 'Revogação aplicada no provedor, mas estado local divergiu e requer reconciliação.'
+            : 'Não foi possível concluir a revogação.'
         }, (outcome === 'unknown' || finalizeFailed) ? 504 : 502);
       }
     }

@@ -1,5 +1,6 @@
 -- Script executável de validação REAL de RLS e RPCs em banco Supabase/Postgres de STAGING/TESTE.
 -- NUNCA execute em produção. Tudo roda em transação com ROLLBACK ao final.
+-- Chaves únicas por execução (v_run_id) evitam colisão com dados já existentes no staging.
 -- Pré-requisitos (ver docs/staging-rls-runbook.md):
 --   1. Conectar com role administrativa (ex.: `postgres` no Supabase) capaz de executar:
 --      SET LOCAL ROLE authenticated / anon / service_role.
@@ -11,6 +12,7 @@ BEGIN;
 
 DO $$
 DECLARE
+  v_run_id text := gen_random_uuid()::text;
   v_user_a uuid;
   v_user_b uuid;
   v_res_a jsonb;
@@ -19,23 +21,24 @@ DECLARE
   v_ev_a uuid;
   v_ev_b uuid;
   v_cmd_a uuid;
+  v_conn_a uuid;
   v_cnt integer;
   v_failed boolean;
 BEGIN
-  -- 0. Verifica existência de 2 usuários reais em auth.users (respeita FK para auth.users)
+  -- 0. Usa 2 usuários reais em auth.users (respeita FK para auth.users)
   SELECT id INTO v_user_a FROM auth.users ORDER BY created_at ASC LIMIT 1;
   SELECT id INTO v_user_b FROM auth.users WHERE id <> COALESCE(v_user_a, '00000000-0000-0000-0000-000000000000'::uuid) ORDER BY created_at ASC LIMIT 1;
 
   IF v_user_a IS NULL THEN
     v_user_a := gen_random_uuid();
     INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at)
-    VALUES (v_user_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'staging-user-a@example.invalid', '', now(), now(), now());
+    VALUES (v_user_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'staging-a-' || v_run_id || '@example.invalid', '', now(), now(), now());
   END IF;
 
   IF v_user_b IS NULL THEN
     v_user_b := gen_random_uuid();
     INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at)
-    VALUES (v_user_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'staging-user-b@example.invalid', '', now(), now(), now());
+    VALUES (v_user_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'staging-b-' || v_run_id || '@example.invalid', '', now(), now(), now());
   END IF;
 
   -- 1. Confere contagem exata de policies (1 SELECT do dono por tabela crítica)
@@ -47,12 +50,12 @@ BEGIN
     RAISE EXCEPTION 'Esperadas exatamente 4 policies (1 SELECT do dono por tabela), encontradas: %', v_cnt;
   END IF;
 
-  -- 2. Como service_role, emite eventos usando a assinatura REAL de public.hub_emit_event
+  -- 2. Como service_role, emite eventos com assinatura REAL de public.hub_emit_event
   EXECUTE 'SET LOCAL ROLE service_role';
 
   v_res_a := public.hub_emit_event(
     p_user_id => v_user_a,
-    p_dedup_key => 'staging-dedup-a-' || v_user_a::text,
+    p_dedup_key => 'staging-a-' || v_run_id,
     p_type => 'calendar.meeting_soon',
     p_source => 'google',
     p_category => 'calendar',
@@ -60,7 +63,7 @@ BEGIN
     p_sensitivity => 'personal',
     p_title_enc => 'Evento Staging A',
     p_safe_summary_enc => 'Resumo Staging A',
-    p_external_ref => 'google:event:staging-a'
+    p_external_ref => 'google:event:staging-a-' || v_run_id
   );
   IF COALESCE((v_res_a->>'ok')::boolean, false) IS NOT TRUE OR (v_res_a->>'eventId') IS NULL THEN
     RAISE EXCEPTION 'hub_emit_event para user_a falhou: %', v_res_a;
@@ -69,7 +72,7 @@ BEGIN
 
   v_res_b := public.hub_emit_event(
     p_user_id => v_user_b,
-    p_dedup_key => 'staging-dedup-b-' || v_user_b::text,
+    p_dedup_key => 'staging-b-' || v_run_id,
     p_type => 'calendar.meeting_soon',
     p_source => 'google',
     p_category => 'calendar',
@@ -77,7 +80,7 @@ BEGIN
     p_sensitivity => 'personal',
     p_title_enc => 'Evento Staging B',
     p_safe_summary_enc => 'Resumo Staging B',
-    p_external_ref => 'google:event:staging-b'
+    p_external_ref => 'google:event:staging-b-' || v_run_id
   );
   IF COALESCE((v_res_b->>'ok')::boolean, false) IS NOT TRUE OR (v_res_b->>'eventId') IS NULL THEN
     RAISE EXCEPTION 'hub_emit_event para user_b falhou: %', v_res_b;
@@ -95,10 +98,15 @@ BEGIN
     RAISE EXCEPTION 'hub_mark_event_delivery via service_role falhou: %', v_deliv;
   END IF;
 
-  -- Cria conexão e token OAuth fictício para user_a via service_role (para testar isolamento de oauth_connections/oauth_tokens)
+  -- Insere conexão OAuth E linha REAL em oauth_tokens para user_a via service_role
   INSERT INTO public.oauth_connections (user_id, provider, status, account_label, scopes)
   VALUES (v_user_a, 'google', 'active', 'u***@example.invalid', ARRAY['openid', 'email'])
-  ON CONFLICT (user_id, provider) DO UPDATE SET status = 'active';
+  ON CONFLICT (user_id, provider) DO UPDATE SET status = 'active'
+  RETURNING id INTO v_conn_a;
+
+  INSERT INTO public.oauth_tokens (connection_id, user_id, provider, access_token_enc, refresh_token_enc, expires_at)
+  VALUES (v_conn_a, v_user_a, 'google', 'enc-dummy-access-' || v_run_id, 'enc-dummy-refresh-' || v_run_id, now() + interval '1 hour')
+  ON CONFLICT (connection_id) DO UPDATE SET access_token_enc = EXCLUDED.access_token_enc;
 
   -- 3. Perspectiva do usuário A (authenticated)
   EXECUTE 'RESET ROLE';
@@ -116,7 +124,7 @@ BEGIN
   v_failed := false;
   BEGIN
     INSERT INTO public.hub_events (user_id, dedup_key, type, source, title_enc)
-    VALUES (v_user_a, 'forged-ins-1', 'forged', 'client', 'Forjado');
+    VALUES (v_user_a, 'forged-ins-' || v_run_id, 'forged', 'client', 'Forjado');
   EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated conseguiu INSERT direto em hub_events!'; END IF;
@@ -138,7 +146,7 @@ BEGIN
   -- RPCs exclusivas service_role negadas para authenticated
   v_failed := false;
   BEGIN
-    PERFORM public.hub_emit_event(v_user_a, 'forged-rpc-1', 'forged', 'client');
+    PERFORM public.hub_emit_event(v_user_a, 'forged-rpc-' || v_run_id, 'forged', 'client');
   EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA PERMISSÃO: authenticated executou hub_emit_event!'; END IF;
@@ -150,7 +158,23 @@ BEGIN
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA PERMISSÃO: authenticated executou hub_mark_event_delivery!'; END IF;
 
-  -- Escrita direta negada em commands, approvals e audit_log
+  -- Submissão legítima via RPC hub_submit_command cria comando awaiting_approval + approval para user_a
+  v_res_a := public.hub_submit_command(
+    p_tool => 'gmail.send_mail',
+    p_provider => 'google',
+    p_params_enc => '{}',
+    p_params_hash => 'hash-staging-' || v_run_id,
+    p_summary => 'Enviar e-mail teste staging',
+    p_source_channel => 'desktop',
+    p_idempotency_key => 'idem-staging-' || v_run_id,
+    p_expires_at => now() + interval '10 minutes'
+  );
+  IF COALESCE((v_res_a->>'ok')::boolean, false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'hub_submit_command para user_a falhou: %', v_res_a;
+  END IF;
+  v_cmd_a := (v_res_a->'command'->>'id')::uuid;
+
+  -- INSERT, UPDATE e DELETE diretos negados em commands, approvals e audit_log
   v_failed := false;
   BEGIN
     INSERT INTO public.commands (user_id, tool, status, source_channel)
@@ -161,11 +185,39 @@ BEGIN
 
   v_failed := false;
   BEGIN
+    UPDATE public.commands SET status = 'approved' WHERE id = v_cmd_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez UPDATE direto em commands!'; END IF;
+
+  v_failed := false;
+  BEGIN
+    DELETE FROM public.commands WHERE id = v_cmd_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez DELETE direto em commands!'; END IF;
+
+  v_failed := false;
+  BEGIN
     INSERT INTO public.approvals (user_id, command_id, status, summary)
-    VALUES (v_user_a, gen_random_uuid(), 'approved', 'Forjada');
+    VALUES (v_user_a, v_cmd_a, 'approved', 'Forjada');
   EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated inseriu approval direto!'; END IF;
+
+  v_failed := false;
+  BEGIN
+    UPDATE public.approvals SET status = 'approved' WHERE command_id = v_cmd_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez UPDATE direto em approvals!'; END IF;
+
+  v_failed := false;
+  BEGIN
+    DELETE FROM public.approvals WHERE command_id = v_cmd_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez DELETE direto em approvals!'; END IF;
 
   v_failed := false;
   BEGIN
@@ -175,25 +227,23 @@ BEGIN
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated forjou audit_log!'; END IF;
 
-  -- authenticated NÃO lê nem escreve oauth_tokens
-  SELECT count(*) INTO v_cnt FROM public.oauth_tokens;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: authenticated enxergou linhas em oauth_tokens!'; END IF;
+  v_failed := false;
+  BEGIN
+    UPDATE public.audit_log SET event_type = 'tampered' WHERE user_id = v_user_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez UPDATE direto em audit_log!'; END IF;
 
-  -- Submissão legítima via RPC hub_submit_command cria comando awaiting_approval para user_a
-  v_res_a := public.hub_submit_command(
-    p_tool => 'gmail.send_mail',
-    p_provider => 'google',
-    p_params_enc => '{}',
-    p_params_hash => 'hash-staging-a',
-    p_summary => 'Enviar e-mail teste staging',
-    p_source_channel => 'desktop',
-    p_idempotency_key => 'idem-staging-a-' || v_user_a::text,
-    p_expires_at => now() + interval '10 minutes'
-  );
-  IF COALESCE((v_res_a->>'ok')::boolean, false) IS NOT TRUE THEN
-    RAISE EXCEPTION 'hub_submit_command para user_a falhou: %', v_res_a;
-  END IF;
-  v_cmd_a := (v_res_a->'command'->>'id')::uuid;
+  v_failed := false;
+  BEGIN
+    DELETE FROM public.audit_log WHERE user_id = v_user_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez DELETE direto em audit_log!'; END IF;
+
+  -- authenticated NÃO lê nem altera a linha real inserida em oauth_tokens
+  SELECT count(*) INTO v_cnt FROM public.oauth_tokens WHERE connection_id = v_conn_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: authenticated enxergou linha real em oauth_tokens!'; END IF;
 
   -- 4. Perspectiva do usuário B (authenticated): isolamento cruzado total
   EXECUTE 'RESET ROLE';
@@ -218,26 +268,31 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM public.oauth_connections WHERE user_id = v_user_a;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: user_b enxergou oauth_connections de user_a!'; END IF;
 
-  -- 5. Perspectiva anon: sem acesso a nenhuma tabela sensível
+  SELECT count(*) INTO v_cnt FROM public.oauth_tokens WHERE connection_id = v_conn_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: user_b enxergou oauth_tokens de user_a!'; END IF;
+
+  -- 5. Perspectiva anon: sem acesso a nenhuma das 6 tabelas sensíveis
   EXECUTE 'RESET ROLE';
   PERFORM set_config('request.jwt.claims', '{}', true);
   EXECUTE 'SET LOCAL ROLE anon';
 
-  v_failed := false;
-  BEGIN
-    PERFORM count(*) FROM public.hub_events;
-  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
-  END;
-  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: anon conseguiu SELECT em hub_events!'; END IF;
+  FOR v_res_a IN SELECT to_jsonb(t) FROM unnest(ARRAY['hub_events', 'commands', 'approvals', 'audit_log', 'oauth_connections', 'oauth_tokens']) AS t LOOP
+    v_failed := false;
+    BEGIN
+      EXECUTE format('SELECT count(*) FROM public.%I', v_res_a #>> '{}') INTO v_cnt;
+      -- Se SELECT não deu insufficient_privilege (ex.: tabela com GRANT SELECT mas RLS bloqueando), exige 0 linhas
+      IF v_cnt = 0 AND (v_res_a #>> '{}') IN ('oauth_connections', 'oauth_tokens') THEN
+        v_failed := true;
+      END IF;
+    EXCEPTION WHEN insufficient_privilege THEN
+      v_failed := true;
+    END;
+    IF NOT v_failed THEN
+      RAISE EXCEPTION 'FALHA RLS: anon acessou tabela sensível %!', v_res_a #>> '{}';
+    END IF;
+  END LOOP;
 
-  v_failed := false;
-  BEGIN
-    PERFORM count(*) FROM public.commands;
-  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
-  END;
-  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: anon conseguiu SELECT em commands!'; END IF;
-
-  RAISE NOTICE 'VALIDAÇÃO RLS + RPCs CONCLUÍDA COM SUCESSO (usuário A, usuário B, anon e service_role validados).';
+  RAISE NOTICE 'VALIDAÇÃO RLS + RPCs CONCLUÍDA COM SUCESSO (run_id=%).', v_run_id;
 END;
 $$;
 
