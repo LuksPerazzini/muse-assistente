@@ -11,9 +11,20 @@ const { CommandEngine, computeIdempotencyKey } = require('./lib/command-engine.j
 const { InMemoryHubProvider } = require('./lib/hub-provider.js');
 const { SupabaseHubProvider } = require('./lib/supabase-hub-provider.js');
 const { MuseHubConnectors } = require('./lib/hub-connectors.js');
+const { listConnectors, maskAccountEmail } = require('./lib/connector-registry.js');
+const { ConnectorRuntime } = require('./lib/connector-runtime.js');
+const { HubEventBus } = require('./lib/event-bus.js');
+const { VoiceOrchestrator, buildPersonaSystemPrompt, createVoiceCommandIpcHandler } = require('./lib/voice-orchestrator.js');
+const { canonicalBrokerParamsHash } = require('./lib/broker-approval.js');
 const { LocalDeviceAgent } = require('./lib/local-agent.js');
 const { MuseMemoryStore } = require('./lib/memory-store.js');
 const { AutomationEngine, buildUnifiedBriefing } = require('./lib/automation-engine.js');
+const {
+  DEFAULT_VOICE_CONFIG,
+  cleanTextForSpeech,
+  shouldSpeakEvent,
+  synthesizeGeminiTts
+} = require('./lib/voice-engine.js');
 const {
   MAX_DROPPED_FILE_BYTES,
   BLOCKED_OPEN_EXTS,
@@ -229,8 +240,34 @@ let prefs = {
   y: null,
   alwaysOnTop: true,
   autoLife: true,
-  edgePeek: true
+  edgePeek: true,
+  voiceEnabled: true
 };
+
+async function speakWithMuse(text, { reason = 'manual' } = {}) {
+  const cfg = { ...DEFAULT_VOICE_CONFIG, enabled: prefs.voiceEnabled !== false };
+  if (!shouldSpeakEvent({ config: cfg, reason })) {
+    return { ok: false, skipped: true };
+  }
+  const clean = cleanTextForSpeech(text);
+  if (!clean) return { ok: false, skipped: true };
+
+  const apiKey = storage ? storage.getGeminiKey() : '';
+  const res = await synthesizeGeminiTts({
+    apiKey,
+    text: clean,
+    voice: cfg.voice,
+    style: cfg.style
+  });
+
+  sendToRenderer('muse:speak', {
+    audioBase64: res.ok ? res.audioBase64 : '',
+    mimeType: res.ok ? (res.mimeType || 'audio/wav') : '',
+    text: res.text || clean,
+    reason
+  });
+  return { ok: true, usedGemini: Boolean(res.ok), fallback: res.fallback || null };
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -426,6 +463,7 @@ function scheduleSystemMonitorRestart() {
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (agentPollTimer) clearInterval(agentPollTimer);
+  if (connectorSyncTimer) clearInterval(connectorSyncTimer);
   if (localAgent) { try { localAgent.markOffline(); } catch {} }
   sysMonitorRestartTimer = setTimeout(() => {
     sysMonitorRestartTimer = null;
@@ -666,10 +704,29 @@ function startActivityBrain() {
       }
     }
 
-    // Lembrete suave de hidratação a cada ~45 min de atividade
+    // Lembrete suave de hidratação a cada ~45 min de atividade (via EventBus + VoiceOrchestrator)
     if (hydrationSeconds >= 2700 && isActivelyUsing) {
       hydrationSeconds = 0;
       sendToRenderer('muse:fx', { type: 'water', text: '💧 Hora de beber água e alongar!' });
+      if (hubEventBus && voiceOrchestrator) {
+        const em = hubEventBus.emit({
+          type: 'health.hydration_reminder',
+          source: 'local-activity',
+          priority: 'important',
+          sensitivity: 'public',
+          title: 'Pausa para água e alongamento',
+          summary: 'Já faz cerca de 45 minutos seguidos no computador.',
+          suggestedAction: 'Fazer uma pausa rápida e beber água'
+        });
+        if (em && em.ok && em.event) {
+          voiceOrchestrator.processEvent(em.event, getVoiceContext()).catch(() => {});
+        }
+      }
+    }
+
+    // Drena fila de avisos adiados assim que sair de foco/reunião/silêncio/tela bloqueada
+    if (voiceOrchestrator && voiceOrchestrator.deferredQueue.length > 0) {
+      voiceOrchestrator.drainDeferred(getVoiceContext()).catch(() => {});
     }
 
     if (pomodoro.mode !== 'off' || Date.now() < manualHoldUntil) return;
@@ -1209,6 +1266,23 @@ function startReminderLoop() {
       }
       if (peekState.peeking) unpeekFromEdge();
       sendToRenderer('muse:fx', { type: 'reminder', text: `⏰ ${r.title}` });
+      if (hubEventBus && voiceOrchestrator) {
+        const em = hubEventBus.emit({
+          type: 'reminder.due',
+          source: 'local-reminders',
+          priority: 'urgent',
+          sensitivity: 'personal',
+          title: r.title,
+          summary: `Lembrete programado para agora: ${r.title}.`,
+          externalRef: r.id ? `reminder:${r.id}` : null,
+          occurrenceKey: r.dueAt || new Date().toISOString().slice(0, 16)
+        });
+        if (em && em.ok && em.event) {
+          voiceOrchestrator.processEvent(em.event, getVoiceContext()).catch(() => {});
+        }
+      } else {
+        speakWithMuse(`Lembrete agora: ${r.title}.`, { reason: 'reminder' }).catch(() => {});
+      }
       manualHoldUntil = Date.now() + 8000;
       broadcastState({ state: 'celebrate', message: `⏰ Lembrete: ${r.title}` }, 'auto');
       try {
@@ -1875,7 +1949,8 @@ function buildBaseSystemPrompt(userName) {
     ? `assinada por "${userName}"`
     : 'com espaço para assinatura do remetente';
   return (
-    `Você é o Muse, um assistente pessoal rápido, direto e amigável no desktop de ${who}. ` +
+    `Você é o Muse, um assistente pessoal no desktop de ${who}. ` +
+    `${buildPersonaSystemPrompt()} ` +
     'Responda sempre em português do Brasil de forma clara, prática e concisa (use tópicos curtos quando ajudar). ' +
     'Se receber um áudio do usuário, entenda o pedido diretamente e responda de forma útil sem dizer "recebi seu áudio".\n\n' +
     'GERENCIAMENTO AUTOMÁTICO DE TAREFAS (TO-DO LIST):\n' +
@@ -2257,6 +2332,22 @@ async function callGeminiFlash({ text, audioBase64, audioMime, history = [], use
 }
 
 ipcMain.handle('drawer:ai-status', () => ({ hasKey: storage ? storage.hasGeminiKey() : false }));
+ipcMain.handle('drawer:voice-status', () => ({ enabled: prefs.voiceEnabled !== false, voice: DEFAULT_VOICE_CONFIG.voice }));
+ipcMain.handle('drawer:voice-toggle', (_, forced) => {
+  prefs.voiceEnabled = typeof forced === 'boolean' ? forced : !(prefs.voiceEnabled !== false);
+  savePrefs();
+  if (!prefs.voiceEnabled) sendToRenderer('muse:speak-stop');
+  return { enabled: prefs.voiceEnabled };
+});
+ipcMain.handle('drawer:voice-speak', (_, text, reason = 'manual') => speakWithMuse(text, { reason }));
+ipcMain.handle('drawer:voice-stop', () => {
+  sendToRenderer('muse:speak-stop');
+  return true;
+});
+ipcMain.handle('drawer:voice-command', createVoiceCommandIpcHandler({
+  getOrchestrator: () => voiceOrchestrator,
+  getContext: () => getVoiceContext()
+}));
 ipcMain.handle('drawer:ai-set-key', (_, key) => storage ? storage.setGeminiKey(key) : { ok: false });
 ipcMain.handle('drawer:ai-ask', (_, payload) => callGeminiFlash(payload || {}));
 ipcMain.handle('drawer:ai-cancel', () => {
@@ -2272,11 +2363,30 @@ let localHubProvider = null;
 let cloudCommandEngine = null;
 let localCommandEngine = null;
 let hubConnectors = null;
+let hubEventBus = null;
+let connectorRuntime = null;
+let voiceOrchestrator = null;
 let localAgent = null;
 let memoryStore = null;
 let automationEngine = null;
 let hubHeartbeatTimer = null;
 let agentPollTimer = null;
+let connectorSyncTimer = null;
+
+function getVoiceContext() {
+  let screenLocked = false;
+  try {
+    screenLocked = powerMonitor.getSystemIdleState(60) === 'locked';
+  } catch {}
+  return {
+    inFocus: pomodoro.mode === 'focus',
+    inMeeting: /(teams|zoom|meet|discord|webex)/i.test(currentForegroundApp || ''),
+    screenLocked,
+    // Entorno real só é preenchido quando houver fonte explicitamente autorizada; caso contrário null
+    verifiedEnvironment: null,
+    nowDate: new Date()
+  };
+}
 
 function getLocalDeviceKey() {
   const raw = `${os.hostname()}|${os.platform()}|${os.arch()}`;
@@ -2284,7 +2394,7 @@ function getLocalDeviceKey() {
 }
 
 function getActiveHub() {
-  if (cloudHubProvider && cloudHubProvider.isReady() && !cloudHubProvider.schemaPending) {
+  if (cloudHubProvider && cloudHubProvider.isReady()) {
     return { provider: cloudHubProvider, engine: cloudCommandEngine, mode: 'cloud' };
   }
   return { provider: localHubProvider, engine: localCommandEngine, mode: 'local' };
@@ -2314,6 +2424,22 @@ function createHubHandlers() {
         cloudSync.upsertEmailDraft(updated);
       }
       return { ok: true, draftId: params.draftId };
+    },
+    'connector.execute_write': async (params, command) => {
+      if (!connectorRuntime) throw new Error('ConnectorRuntime indisponível.');
+      if (!params || !params.connectorId || !params.toolName) throw new Error('Parâmetros de escrita do conector inválidos.');
+      const approvalId = (command && command.approvalId) || params.approvalId || '';
+      const res = await connectorRuntime.executeWriteTool(
+        String(params.connectorId).toLowerCase(),
+        String(params.toolName),
+        params.toolParams || {},
+        {
+          approvalId,
+          consumeApproval: async ({ approvalId: aid }) => ({ ok: Boolean(aid && command && command.status === 'running') })
+        }
+      );
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Falha ao executar escrita do conector.');
+      return res.data;
     }
   };
 }
@@ -2365,6 +2491,36 @@ ipcMain.handle('drawer:connectors-list', async () => {
   return hubConnectors.listConnections();
 });
 
+ipcMain.handle('drawer:connectors-framework-state', async () => {
+  const live = hubConnectors ? await hubConnectors.listConnections() : { ok: true, connections: [] };
+  const byId = new Map(((live && live.connections) || []).map((c) => [c.provider, c]));
+  const snapshots = (connectorRuntime ? connectorRuntime.listSnapshots() : []).map((snap) => {
+    const row = byId.get(snap.id);
+    if (!row) return snap;
+    return {
+      ...snap,
+      status: row.status === 'active' ? 'connected' : row.status,
+      accountMasked: row.accountMasked || maskAccountEmail(row.accountEmail || ''),
+      grantedScopes: Array.isArray(row.scopes) && row.scopes.length > 0 ? row.scopes : snap.grantedScopes,
+      health: {
+        ...snap.health,
+        lastError: row.lastError || snap.health.lastError
+      }
+    };
+  });
+  return {
+    ok: true,
+    connectors: snapshots,
+    recentEvents: hubEventBus ? hubEventBus.listClientSafe({ limit: 8 }) : [],
+    pendingVoiceCount: voiceOrchestrator ? voiceOrchestrator.deferredQueue.length : 0
+  };
+});
+
+ipcMain.handle('drawer:connectors-pause', (_, provider, paused) => {
+  if (!connectorRuntime) return { ok: false, error: 'Runtime indisponível.' };
+  return connectorRuntime.setPaused(String(provider || '').toLowerCase(), Boolean(paused));
+});
+
 ipcMain.handle('drawer:connectors-connect', async (_, provider) => {
   if (!hubConnectors) return { ok: false, error: 'Conectores indisponíveis.' };
   const res = await hubConnectors.startOAuth(provider);
@@ -2377,7 +2533,33 @@ ipcMain.handle('drawer:connectors-connect', async (_, provider) => {
 
 ipcMain.handle('drawer:connectors-revoke', async (_, provider) => {
   if (!hubConnectors) return { ok: false, error: 'Conectores indisponíveis.' };
-  return hubConnectors.revokeConnection(provider);
+  const cleanProvider = String(provider || '').toLowerCase();
+  const { engine, mode } = getActiveHub();
+  if (!engine || mode !== 'cloud') {
+    return { ok: false, error: 'Hub na nuvem indisponível para aprovar revogação.' };
+  }
+  const params = { provider: cleanProvider };
+  const paramsHash = canonicalBrokerParamsHash(cleanProvider, 'oauth.revoke', params);
+  const sub = await engine.submitCommand({
+    tool: 'oauth.revoke',
+    provider: cleanProvider,
+    params,
+    paramsHash,
+    sourceChannel: 'desktop',
+    idempotencyKey: computeIdempotencyKey({ tool: 'oauth.revoke', params, bucketKey: String(Math.floor(Date.now() / 15000)) })
+  });
+  if (!sub || !sub.ok || !sub.approval) {
+    return { ok: false, error: (sub && sub.error) || 'Não foi possível registrar aprovação de revogação.' };
+  }
+  const dec = await engine.decideApproval(sub.approval.id, 'approved', { channel: 'desktop', executeIfApproved: false });
+  if (!dec || !dec.ok) {
+    return { ok: false, error: (dec && dec.error) || 'Não foi possível aprovar revogação no servidor.' };
+  }
+  const rev = await hubConnectors.revokeConnection(cleanProvider, { approvalId: sub.approval.id });
+  if (rev && rev.ok && connectorRuntime) {
+    await connectorRuntime.revoke(cleanProvider, { deleteDerived: true });
+  }
+  return rev;
 });
 
 ipcMain.handle('drawer:memory-list', () => {
@@ -2411,7 +2593,7 @@ ipcMain.handle('drawer:hub-briefing', async () => {
 ipcMain.handle('drawer:ai-confirm-tasks', async (_, actions) => {
   if (!storage || !Array.isArray(actions)) return { ok: false, tasks: [] };
   const slice = actions.slice(0, 10);
-  const { engine } = getActiveHub();
+  const { engine, mode } = getActiveHub();
   if (engine) {
     const idemKey = computeIdempotencyKey({ tool: 'tasks.bulk_apply', params: { actions: slice }, bucketKey: String(Math.floor(Date.now() / 60000)) });
     const sub = await engine.submitCommand({
@@ -2425,14 +2607,20 @@ ipcMain.handle('drawer:ai-confirm-tasks', async (_, actions) => {
       if (dec && dec.ok) {
         return { ok: true, applied: (dec.execution && dec.execution.result && dec.execution.result.changedCount) || slice.length, tasks: storage.getTasks() };
       }
+      // Fail-closed quando conectado à nuvem (nunca contorna aprovação do servidor)
+      if (mode === 'cloud') {
+        return { ok: false, error: (dec && dec.error) || 'Aprovação no servidor falhou.', tasks: storage.getTasks() };
+      }
+    } else if (mode === 'cloud') {
+      return { ok: false, schemaPending: Boolean(sub && sub.schemaPending), error: (sub && sub.error) || 'Hub na nuvem indisponível para ação sensível.', tasks: storage.getTasks() };
     }
+  }
+  if (mode === 'cloud') {
+    return { ok: false, error: 'Ação sensível bloqueada: Hub na nuvem indisponível.', tasks: storage.getTasks() };
   }
   const res = storage.applyTaskActions(slice);
   if (res.changedCount > 0) {
     notifyDrawer('drawer:tasks-updated', res.tasks);
-    if (cloudSync && cloudSync.getStatus().connected) {
-      for (const t of res.tasks) cloudSync.upsertTask(t);
-    }
   }
   return { ok: true, applied: res.changedCount, changedCount: res.changedCount, tasks: res.tasks };
 });
@@ -2549,6 +2737,46 @@ app.whenReady().then(() => {
   cloudHubProvider = new SupabaseHubProvider(cloudSync);
   cloudCommandEngine = new CommandEngine(cloudHubProvider, { handlers: hubHandlers });
   hubConnectors = new MuseHubConnectors(cloudSync);
+  hubEventBus = new HubEventBus({ storage });
+  connectorRuntime = new ConnectorRuntime({ eventBus: hubEventBus });
+  const createOAuthCalendarAdapter = (provider, toolName) => ({
+    sync: async () => {
+      if (!hubConnectors || !cloudSync || !cloudSync.getStatus().connected) {
+        return { events: [], nextCursor: null };
+      }
+      const res = await hubConnectors.invokeTool(provider, toolName, { maxResults: 5 });
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || `Falha na sincronização ${provider}.`);
+      }
+      const rawItems = Array.isArray(res.data && res.data.items)
+        ? res.data.items
+        : (Array.isArray(res.data && res.data.value) ? res.data.value : []);
+      const events = rawItems.slice(0, 5).map((item) => ({
+        type: 'calendar.event_upcoming',
+        priority: 'important',
+        sensitivity: 'personal',
+        title: String(item.summary || item.subject || 'Compromisso na agenda').slice(0, 120),
+        summary: 'Compromisso identificado na agenda conectada.',
+        externalRef: item.id ? `${provider}:event:${item.id}` : null,
+        scheduledAt: (item.start && (item.start.dateTime || item.start.date)) || '',
+        updatedAt: item.updated || item.lastModifiedDateTime || ''
+      }));
+      return { events, nextCursor: new Date().toISOString() };
+    }
+  });
+  for (const manifest of listConnectors()) {
+    const adapter = manifest.id === 'google'
+      ? createOAuthCalendarAdapter('google', 'gcal.list_events')
+      : (manifest.id === 'microsoft' ? createOAuthCalendarAdapter('microsoft', 'outlook.list_events') : null);
+    connectorRuntime.register(manifest, adapter);
+  }
+  voiceOrchestrator = new VoiceOrchestrator({
+    eventBus: hubEventBus,
+    commandEngine: cloudCommandEngine,
+    speakFn: (txt) => speakWithMuse(txt, { reason: 'manual' }),
+    stopFn: () => sendToRenderer('muse:speak-stop'),
+    openPanelFn: () => toggleDrawer('ai')
+  });
   memoryStore = new MuseMemoryStore(storage, cloudSync);
   automationEngine = new AutomationEngine({
     engine: cloudCommandEngine,
@@ -2610,6 +2838,33 @@ app.whenReady().then(() => {
   agentPollTimer = setInterval(() => {
     if (localAgent && cloudSync && cloudSync.getStatus().connected) localAgent.pollAndExecute();
   }, 45 * 1000);
+  connectorSyncTimer = setInterval(async () => {
+    if (!connectorRuntime || !hubConnectors || !cloudSync || !cloudSync.getStatus().connected) return;
+    try {
+      const live = await hubConnectors.listConnections();
+      const rows = (live && Array.isArray(live.connections)) ? live.connections : [];
+      for (const row of rows) {
+        if (row.status !== 'active') continue;
+        const snap = connectorRuntime.getSnapshot(row.provider);
+        if (!snap || snap.paused) continue;
+        if (snap.status !== 'connected') {
+          connectorRuntime.setConnected(row.provider, {
+            accountMasked: row.accountMasked || '',
+            grantedScopes: Array.isArray(row.scopes) ? row.scopes : []
+          });
+        }
+        const syncRes = await connectorRuntime.sync(row.provider);
+        if (syncRes && syncRes.ok && syncRes.emitted > 0 && voiceOrchestrator) {
+          const recent = hubEventBus.list({ source: row.provider, limit: syncRes.emitted });
+          for (const ev of recent) {
+            voiceOrchestrator.processEvent(ev, getVoiceContext()).catch(() => {});
+          }
+        }
+      }
+    } catch (err) {
+      logMainError('connector-sync', err);
+    }
+  }, 5 * 60 * 1000);
 
   // Permite microfone apenas para a gaveta local do Muse (gravação de voz)
   const expectedDrawerUrl = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
@@ -2645,6 +2900,7 @@ app.on('before-quit', () => {
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (agentPollTimer) clearInterval(agentPollTimer);
+  if (connectorSyncTimer) clearInterval(connectorSyncTimer);
   if (localAgent) { try { localAgent.markOffline(); } catch {} }
   if (activeAiAbort) { try { activeAiAbort.abort(); } catch {} }
   stopDragging();

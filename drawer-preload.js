@@ -82,6 +82,8 @@ contextBridge.exposeInMainWorld('museDrawer', {
   hubOverview: () => ipcRenderer.invoke('drawer:hub-overview'),
   hubDecideApproval: (approvalId, decision) => ipcRenderer.invoke('drawer:hub-decide-approval', approvalId, decision),
   connectorsList: () => ipcRenderer.invoke('drawer:connectors-list'),
+  connectorsFrameworkState: () => ipcRenderer.invoke('drawer:connectors-framework-state'),
+  connectorsPause: (provider, paused) => ipcRenderer.invoke('drawer:connectors-pause', provider, paused),
   connectorsConnect: (provider) => ipcRenderer.invoke('drawer:connectors-connect', provider),
   connectorsRevoke: (provider) => ipcRenderer.invoke('drawer:connectors-revoke', provider),
 
@@ -90,6 +92,13 @@ contextBridge.exposeInMainWorld('museDrawer', {
   memorySave: (payload) => ipcRenderer.invoke('drawer:memory-save', payload),
   memoryDelete: (id) => ipcRenderer.invoke('drawer:memory-delete', id),
   hubBriefing: () => ipcRenderer.invoke('drawer:hub-briefing'),
+
+  // Voz do Muse (Gemini TTS + fallback Windows)
+  voiceStatus: () => ipcRenderer.invoke('drawer:voice-status'),
+  voiceToggle: (forced) => ipcRenderer.invoke('drawer:voice-toggle', forced),
+  voiceSpeak: (text, reason) => ipcRenderer.invoke('drawer:voice-speak', text, reason),
+  voiceStop: () => ipcRenderer.invoke('drawer:voice-stop'),
+  voiceCommand: (payload) => ipcRenderer.invoke('drawer:voice-command', payload),
 
   // Eventos
   onRefresh: (cb) => ipcRenderer.on('drawer:refresh', (_, data) => cb(data)),

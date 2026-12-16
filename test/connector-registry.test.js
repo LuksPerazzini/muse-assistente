@@ -21,18 +21,19 @@ test('ConnectorRegistry: todos os conectores seguem contrato válido e respeitam
 test('ConnectorRegistry: leitura não exige aprovação, envio/escrita sensível exige aprovação', () => {
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.list_events'), false);
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.list_inbox'), false);
-  assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_draft'), false);
+  assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_draft'), true);
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.send_mail'), true);
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.create_event'), true);
   assert.equal(requiresApprovalForTool('google', 'gcal.list_events'), false);
   assert.equal(requiresApprovalForTool('google', 'gcal.create_event'), true);
   assert.equal(requiresApprovalForTool('google', 'gmail.list_inbox'), false);
-  assert.equal(requiresApprovalForTool('google', 'gmail.create_draft'), false);
+  assert.equal(requiresApprovalForTool('google', 'gmail.create_draft'), true);
   assert.equal(requiresApprovalForTool('google', 'gmail.send_mail'), true);
   // Fail-closed para ferramenta desconhecida
   assert.equal(requiresApprovalForTool('microsoft', 'outlook.delete_all'), true);
   assert.equal(getConnectorTool('microsoft', 'outlook.list_events').kind, 'read');
-  assert.equal(getConnector('microsoft').minScopes.includes('Mail.ReadWrite'), true);
+  assert.equal(getConnector('microsoft').minScopes.includes('Mail.Read'), true);
+  assert.equal(getConnector('microsoft').minScopes.includes('Mail.ReadWrite'), false);
 });
 
 test('MuseHubConnectors: bloqueia escrita sensível sem aprovação e degrada se tabela não existir', async () => {
@@ -64,7 +65,10 @@ test('MuseHubConnectors: bloqueia escrita sensível sem aprovação e degrada se
     assert.equal('refresh_token' in c, false);
   }
 
-  const blocked = await connectors.invokeTool('microsoft', 'outlook.send_mail', { toEmail: 'a@b.com' }, { approved: false });
+  const blocked = await connectors.invokeTool('google', 'gmail.send_mail', { toEmail: 'a@b.com' }, { approvalId: '' });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.requiresApproval, true);
+
+  const disabledOutlook = await connectors.invokeTool('microsoft', 'outlook.send_mail', { toEmail: 'a@b.com' }, { approvalId: '00000000-0000-0000-0000-000000000001' });
+  assert.equal(disabledOutlook.ok, false);
 });

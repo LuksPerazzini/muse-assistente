@@ -44,6 +44,161 @@ function b64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const DISABLED_BROKER_TOOLS = new Set([
+  'microsoft:outlook.send_mail'
+]);
+
+const SENSITIVE_BROKER_TOOLS = new Set([
+  'google:gmail.send_mail',
+  'google:gmail.create_draft',
+  'google:gcal.create_event',
+  'microsoft:outlook.create_draft',
+  'microsoft:outlook.create_event'
+]);
+
+const PROVIDER_MIN_READ_SCOPES: Record<string, string[]> = {
+  microsoft: [
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'User.Read',
+    'Mail.Read',
+    'Calendars.Read',
+    'Contacts.Read'
+  ],
+  google: [
+    'openid',
+    'email',
+    'https://www.googleapis.com/auth/calendar.readonly',
+    'https://www.googleapis.com/auth/gmail.readonly'
+  ],
+  github: [
+    'read:user'
+  ],
+  meta: [
+    'instagram_basic',
+    'pages_show_list'
+  ]
+};
+
+const PROVIDER_ALLOWED_SCOPES: Record<string, string[]> = {
+  microsoft: [
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'User.Read',
+    'Mail.Read',
+    'Calendars.Read',
+    'Mail.ReadWrite',
+    'Calendars.ReadWrite',
+    'Contacts.Read'
+  ],
+  google: [
+    'openid',
+    'email',
+    'https://www.googleapis.com/auth/calendar.readonly',
+    'https://www.googleapis.com/auth/calendar.events',
+    'https://www.googleapis.com/auth/gmail.readonly',
+    'https://www.googleapis.com/auth/gmail.compose',
+    'https://www.googleapis.com/auth/gmail.send'
+  ],
+  github: [
+    'read:user',
+    'public_repo'
+  ],
+  meta: [
+    'instagram_basic',
+    'pages_show_list'
+  ]
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveAllowedOAuthScopes(
+  provider: string,
+  requestedScopes: unknown,
+  opts: { consentMode?: string; hasActiveConnection?: boolean } = {}
+): { ok: true; scopes: string[] } | { ok: false; status: number; error: string } {
+  const allowed = PROVIDER_ALLOWED_SCOPES[provider];
+  const minRead = PROVIDER_MIN_READ_SCOPES[provider];
+  if (!allowed || !minRead) return { ok: false, status: 400, error: 'Provedor OAuth inválido.' };
+
+  const isIncremental = opts.consentMode === 'incremental';
+  if (isIncremental && !opts.hasActiveConnection) {
+    return { ok: false, status: 403, error: 'Consentimento incremental exige uma conexão ativa em modo leitura primeiro.' };
+  }
+
+  // Menor privilégio: conexão inicial sem lista explícita pede APENAS leitura mínima.
+  if (requestedScopes === undefined || requestedScopes === null || (Array.isArray(requestedScopes) && requestedScopes.length === 0)) {
+    return { ok: true, scopes: [...minRead] };
+  }
+  if (!Array.isArray(requestedScopes)) return { ok: false, status: 400, error: 'Lista de escopos inválida.' };
+  const allowedSet = new Set(allowed);
+  const minReadSet = new Set(minRead);
+  const out: string[] = [];
+  for (const s of requestedScopes) {
+    const clean = String(s || '').trim();
+    if (!clean || !allowedSet.has(clean)) {
+      return { ok: false, status: 400, error: 'Escopo OAuth fora da allowlist do servidor.' };
+    }
+    if (!isIncremental && !minReadSet.has(clean)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Escopo de escrita recusado no primeiro consentimento. Conecte primeiro em leitura mínima e solicite consentimento incremental separado.'
+      };
+    }
+    if (!out.includes(clean)) out.push(clean);
+  }
+  return { ok: true, scopes: out };
+}
+
+function isUnknownOutcomeError(err: unknown): boolean {
+  const e = err as { name?: string; code?: string; message?: string };
+  const name = String(e?.name || '');
+  const msg = String(e?.message || '').toLowerCase();
+  return name === 'AbortError' || name === 'TimeoutError' || msg.includes('timeout') || msg.includes('aborted') || msg.includes('network');
+}
+
+async function canonicalBrokerParamsHash(provider: string, toolName: string, params: Record<string, unknown>): Promise<string> {
+  const cleanProvider = String(provider || '').toLowerCase();
+  const key = `${cleanProvider}:${toolName}`;
+  const p = params && typeof params === 'object' ? params : {};
+  let canonical: Record<string, string> = {};
+  if (key === 'google:gmail.send_mail' || key === 'google:gmail.create_draft' || key === 'microsoft:outlook.create_draft') {
+    canonical = {
+      toEmail: String(p.toEmail || '').trim().toLowerCase(),
+      subject: String(p.subject || '').trim(),
+      body: String(p.body || '')
+    };
+  } else if (key === 'google:gcal.create_event') {
+    canonical = {
+      subject: String(p.subject || 'Compromisso').trim(),
+      startIso: String(p.startIso || '').trim(),
+      endIso: String(p.endIso || '').trim()
+    };
+  } else if (key === 'microsoft:outlook.create_event') {
+    canonical = {
+      subject: String(p.subject || 'Compromisso').trim(),
+      startIso: String(p.startIso || '').trim(),
+      endIso: String(p.endIso || '').trim(),
+      timeZone: String(p.timeZone || 'America/Sao_Paulo').trim()
+    };
+  } else if (toolName === 'oauth.revoke') {
+    canonical = {
+      provider: String(p.provider || cleanProvider).trim().toLowerCase()
+    };
+  }
+  return sha256Hex(`${cleanProvider}|${toolName}|${JSON.stringify(canonical)}`);
+}
+
 async function sha256B64Url(input: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
   return b64url(new Uint8Array(digest));
@@ -186,25 +341,6 @@ async function runProviderTool(provider: string, toolName: string, accessToken: 
       if (!r.ok) throw new Error(d?.error?.message || 'Erro ao criar rascunho no Outlook 365.');
       return { id: d.id, webLink: d.webLink };
     }
-    if (toolName === 'outlook.send_mail') {
-      const r = await fetch('https://graph.microsoft.com/v1.0/me/sendMail', {
-        method: 'POST',
-        headers: graphHeaders,
-        body: JSON.stringify({
-          message: {
-            subject: String(params.subject || ''),
-            body: { contentType: 'Text', content: String(params.body || '') },
-            toRecipients: [{ emailAddress: { address: String(params.toEmail || '') } }]
-          },
-          saveToSentItems: true
-        })
-      });
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        throw new Error(d?.error?.message || 'Erro ao enviar e-mail pelo Outlook 365.');
-      }
-      return { sent: true };
-    }
     if (toolName === 'outlook.create_event') {
       const r = await fetch('https://graph.microsoft.com/v1.0/me/events', {
         method: 'POST',
@@ -325,20 +461,31 @@ Deno.serve(async (req) => {
       if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
       const provider = startMatch[1];
       const body = await req.json().catch(() => ({}));
-      const scopes = Array.isArray(body.scopes) ? body.scopes.map(String) : [];
+      const { data: existingConn } = await supa
+        .from('oauth_connections')
+        .select('status')
+        .eq('user_id', user.id)
+        .eq('provider', provider)
+        .maybeSingle();
+      const hasActiveConnection = Boolean(existingConn && existingConn.status === 'active');
+      const consentMode = body && body.consentMode === 'incremental' ? 'incremental' : 'initial';
+      const scopeRes = resolveAllowedOAuthScopes(provider, body.scopes, { consentMode, hasActiveConnection });
+      if (!scopeRes.ok) return jsonRes({ ok: false, error: scopeRes.error }, scopeRes.status);
+      const scopes = scopeRes.scopes;
 
       const state = b64url(crypto.getRandomValues(new Uint8Array(24)));
       const codeVerifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
       const codeChallenge = await sha256B64Url(codeVerifier);
       const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
 
-      await supa.from('oauth_states').insert({
+      const { error: stInsErr } = await supa.from('oauth_states').insert({
         state,
         user_id: user.id,
         provider,
         code_verifier_enc: await encryptSecret(codeVerifier),
         expires_at: expiresAt
       });
+      if (stInsErr) return jsonRes({ ok: false, error: 'Não foi possível iniciar o estado OAuth.' }, 500);
 
       const redirectUri = getCallbackUrl(provider);
       let authorizeUrl = '';
@@ -393,7 +540,8 @@ Deno.serve(async (req) => {
         return htmlRes('Link expirado', 'Esta solicitação OAuth expirou ou já foi usada. Tente conectar novamente pelo Muse.', 400);
       }
 
-      await supa.from('oauth_states').update({ used_at: new Date().toISOString() }).eq('state', state);
+      const { error: stUpdErr } = await supa.from('oauth_states').update({ used_at: new Date().toISOString() }).eq('state', state).is('used_at', null);
+      if (stUpdErr) return htmlRes('Erro interno', 'Não foi possível validar o estado OAuth.', 500);
       const codeVerifier = await decryptSecret(stRow.code_verifier_enc);
       const redirectUri = getCallbackUrl(provider);
 
@@ -440,6 +588,22 @@ Deno.serve(async (req) => {
       const expiresAt = new Date(Date.now() + (Number(tokBody.expires_in) || 3600) * 1000).toISOString();
       const grantedScopes = String(tokBody.scope || '').split(/\s+/).filter(Boolean);
 
+      // Confere escopos concedidos contra a allowlist oficial do servidor (Google pode incluir aliases userinfo.*)
+      const providerAllowed = new Set([
+        ...(PROVIDER_ALLOWED_SCOPES[provider] || []),
+        ...(provider === 'google'
+          ? ['https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile', 'profile']
+          : [])
+      ]);
+      const unexpectedScopes = grantedScopes.filter((s) => !providerAllowed.has(s));
+      if (grantedScopes.length === 0 || unexpectedScopes.length > 0) {
+        return htmlRes(
+          'Escopos fora da política',
+          'Os escopos concedidos pelo provedor não correspondem à allowlist de segurança do servidor. Conexão cancelada.',
+          403
+        );
+      }
+
       const { data: connRow, error: connErr } = await supa
         .from('oauth_connections')
         .upsert({
@@ -458,7 +622,7 @@ Deno.serve(async (req) => {
 
       if (connErr || !connRow) return htmlRes('Erro interno', 'Não foi possível salvar os metadados da conexão.', 500);
 
-      await supa.from('oauth_tokens').upsert({
+      const { error: tokUpsertErr } = await supa.from('oauth_tokens').upsert({
         connection_id: connRow.id,
         user_id: stRow.user_id,
         provider,
@@ -467,66 +631,215 @@ Deno.serve(async (req) => {
         expires_at: expiresAt,
         updated_at: new Date().toISOString()
       }, { onConflict: 'connection_id' });
+      if (tokUpsertErr) {
+        await supa.from('oauth_connections').update({ status: 'error', last_error: 'Falha ao persistir token cifrado.' }).eq('id', connRow.id);
+        return htmlRes('Erro interno', 'Não foi possível armazenar o token cifrado com segurança.', 500);
+      }
 
-      await supa.from('audit_log').insert({
+      const { error: audErr } = await supa.from('audit_log').insert({
         user_id: stRow.user_id,
         event_type: 'oauth.connected',
         channel: 'desktop',
         metadata: { provider, scopeCount: grantedScopes.length }
       });
+      if (audErr) {
+        return htmlRes('Erro de auditoria', 'Conexão salva, mas falhou ao registrar auditoria obrigatória.', 500);
+      }
 
       return htmlRes('Conectado com sucesso!', `${accountLabel || provider} foi conectado ao seu Hub do Muse. Você já pode fechar esta aba e voltar ao app.`);
     }
 
-    // 3. Revogar conexão
+    // 3. Revogar conexão (exige aprovação de uso único registrada no servidor)
     const revMatch = path.match(/^\/oauth\/(microsoft|google|github|meta)\/revoke$/);
     if (req.method === 'POST' && revMatch) {
       const user = await getAuthenticatedUser(req);
       if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
       const provider = revMatch[1];
-
-      if (provider === 'google') {
-        const { data: tok } = await supa.from('oauth_tokens').select('refresh_token_enc, access_token_enc').eq('user_id', user.id).eq('provider', provider).maybeSingle();
-        if (tok?.refresh_token_enc || tok?.access_token_enc) {
-          try {
-            const raw = await decryptSecret(tok.refresh_token_enc || tok.access_token_enc);
-            await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(raw)}`, { method: 'POST' });
-          } catch {}
-        }
+      const body = await req.json().catch(() => ({}));
+      const approvalId = String((body && body.approvalId) || '').trim();
+      if (!approvalId || !UUID_RE.test(approvalId)) {
+        return jsonRes({ ok: false, error: 'Aprovação válida e não utilizada é obrigatória para revogar a conexão.' }, 403);
+      }
+      const paramsHash = await canonicalBrokerParamsHash(provider, 'oauth.revoke', { provider });
+      const { data: consumed, error: consumeErr } = await supa.rpc('hub_consume_broker_approval', {
+        p_user_id: user.id,
+        p_approval_id: approvalId,
+        p_provider: provider,
+        p_tool: 'oauth.revoke',
+        p_params_hash: paramsHash
+      });
+      if (consumeErr || !consumed || !consumed.ok) {
+        return jsonRes({ ok: false, error: 'Aprovação inválida, expirada ou já utilizada.' }, 403);
       }
 
-      await supa.from('oauth_tokens').delete().eq('user_id', user.id).eq('provider', provider);
-      await supa.from('oauth_connections').update({
-        status: 'revoked',
-        scopes: [],
-        last_error: null
-      }).eq('user_id', user.id).eq('provider', provider);
+      let providerRevoked = false;
+      try {
+        if (provider === 'google') {
+          const { data: tok, error: tokErr } = await supa
+            .from('oauth_tokens')
+            .select('refresh_token_enc, access_token_enc')
+            .eq('user_id', user.id)
+            .eq('provider', provider)
+            .maybeSingle();
+          if (tokErr) throw new Error('Falha ao consultar token para revogação.');
+          if (tok?.refresh_token_enc || tok?.access_token_enc) {
+            const raw = await decryptSecret(tok.refresh_token_enc || tok.access_token_enc);
+            const revRes = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(raw)}`, { method: 'POST' });
+            if (!revRes.ok && revRes.status !== 400) {
+              throw new Error(`Provedor Google recusou revogação (HTTP ${revRes.status}).`);
+            }
+            providerRevoked = true;
+          }
+        }
 
-      await supa.from('audit_log').insert({
-        user_id: user.id,
-        event_type: 'oauth.revoked',
-        channel: 'desktop',
-        metadata: { provider }
-      });
+        const { error: delErr } = await supa.from('oauth_tokens').delete().eq('user_id', user.id).eq('provider', provider);
+        if (delErr) throw new Error('Falha ao remover tokens locais no servidor.');
 
-      return jsonRes({ ok: true });
+        const { error: updErr } = await supa.from('oauth_connections').update({
+          status: 'revoked',
+          scopes: [],
+          last_error: null
+        }).eq('user_id', user.id).eq('provider', provider);
+        if (updErr) throw new Error('Falha ao atualizar status da conexão para revogada.');
+
+        const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
+          p_user_id: user.id,
+          p_command_id: consumed.commandId,
+          p_lease: consumed.lease,
+          p_outcome: 'completed'
+        });
+        if (finErr || !finData || !finData.ok) {
+          return jsonRes({
+            ok: false,
+            outcome: 'unknown',
+            reconciliationRequired: true,
+            finalizeFailed: true,
+            providerSucceeded: true,
+            error: 'Revogação executada, mas falhou ao finalizar o registro de auditoria no servidor.'
+          }, 502);
+        }
+
+        return jsonRes({ ok: true, outcome: 'completed', finalizeFailed: false });
+      } catch (revErr) {
+        // Se o provedor já revogou mas a persistência local falhou, estado local está divergente -> unknown + reconciliação
+        const outcome = (providerRevoked || isUnknownOutcomeError(revErr)) ? 'unknown' : 'failed';
+        const reconciliationRequired = providerRevoked;
+        let finalizeFailed = false;
+        try {
+          const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
+            p_user_id: user.id,
+            p_command_id: consumed.commandId,
+            p_lease: consumed.lease,
+            p_outcome: outcome,
+            p_error_message: reconciliationRequired
+              ? 'Revogação aplicada no provedor, mas estado local divergiu (reconciliação necessária).'
+              : 'Falha ao revogar conexão OAuth.'
+          });
+          if (finErr || !finData || !finData.ok) finalizeFailed = true;
+        } catch {
+          finalizeFailed = true;
+        }
+        return jsonRes({
+          ok: false,
+          outcome: (finalizeFailed || reconciliationRequired) ? 'unknown' : outcome,
+          reconciliationRequired,
+          finalizeFailed,
+          error: reconciliationRequired
+            ? 'Revogação aplicada no provedor, mas estado local divergiu e requer reconciliação.'
+            : 'Não foi possível concluir a revogação.'
+        }, (outcome === 'unknown' || finalizeFailed) ? 504 : 502);
+      }
     }
 
-    // 4. Executar ferramenta do conector
+    // 4. Executar ferramenta do conector (com aprovação atômica server-side e desfecho real)
     const toolMatch = path.match(/^\/tools\/(microsoft|google)\/([^/]+)$/);
     if (req.method === 'POST' && toolMatch) {
       const user = await getAuthenticatedUser(req);
       if (!user) return jsonRes({ ok: false, error: 'Não autenticado.' }, 401);
       const provider = toolMatch[1];
       const toolName = decodeURIComponent(toolMatch[2]);
+      const toolKey = `${provider}:${toolName}`;
+
+      if (DISABLED_BROKER_TOOLS.has(toolKey)) {
+        return jsonRes({ ok: false, error: 'Ação desabilitada no servidor. Use rascunho e confirmação manual.' }, 403);
+      }
+
       const body = await req.json().catch(() => ({}));
-      const accessToken = await ensureValidAccessToken(supa, user.id, provider);
-      const result = await runProviderTool(provider, toolName, accessToken, body.params || {});
-      return jsonRes({ ok: true, data: result });
+      const params = (body && typeof body.params === 'object' && body.params !== null) ? body.params : {};
+      let brokerLease: { commandId: string; lease: string } | null = null;
+
+      if (SENSITIVE_BROKER_TOOLS.has(toolKey)) {
+        // Nunca confia em approved/status/paramsHash vindos do cliente.
+        const approvalId = String((body && body.approvalId) || '').trim();
+        if (!approvalId || !UUID_RE.test(approvalId)) {
+          return jsonRes({ ok: false, error: 'Aprovação válida e não utilizada é obrigatória para esta ação.' }, 403);
+        }
+        const paramsHash = await canonicalBrokerParamsHash(provider, toolName, params);
+        const { data: consumed, error: consumeErr } = await supa.rpc('hub_consume_broker_approval', {
+          p_user_id: user.id,
+          p_approval_id: approvalId,
+          p_provider: provider,
+          p_tool: toolName,
+          p_params_hash: paramsHash
+        });
+        if (consumeErr || !consumed || !consumed.ok) {
+          return jsonRes({ ok: false, error: 'Aprovação inválida, expirada, já utilizada ou incompatível com os parâmetros.' }, 403);
+        }
+        brokerLease = { commandId: consumed.commandId, lease: consumed.lease };
+      }
+
+      try {
+        const accessToken = await ensureValidAccessToken(supa, user.id, provider);
+        const result = await runProviderTool(provider, toolName, accessToken, params);
+        let finalizeFailed = false;
+        if (brokerLease) {
+          const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
+            p_user_id: user.id,
+            p_command_id: brokerLease.commandId,
+            p_lease: brokerLease.lease,
+            p_outcome: 'completed'
+          });
+          if (finErr || !finData || !finData.ok) finalizeFailed = true;
+        }
+        if (finalizeFailed) {
+          return jsonRes({
+            ok: false,
+            outcome: 'unknown',
+            finalizeFailed: true,
+            providerSucceeded: true,
+            error: 'Ação executada no provedor, mas falhou ao finalizar o registro de auditoria no servidor.',
+            data: result
+          }, 502);
+        }
+        return jsonRes({ ok: true, outcome: 'completed', finalizeFailed: false, data: result });
+      } catch (provErr) {
+        const unknown = isUnknownOutcomeError(provErr);
+        const outcome = unknown ? 'unknown' : 'failed';
+        const safeMsg = unknown
+          ? 'Resultado desconhecido (timeout ou falha de comunicação com o provedor).'
+          : 'O provedor recusou ou falhou ao processar a solicitação.';
+        let finalizeFailed = false;
+        if (brokerLease) {
+          const { data: finData, error: finErr } = await supa.rpc('hub_finalize_broker_command', {
+            p_user_id: user.id,
+            p_command_id: brokerLease.commandId,
+            p_lease: brokerLease.lease,
+            p_outcome: outcome,
+            p_error_message: safeMsg
+          });
+          if (finErr || !finData || !finData.ok) finalizeFailed = true;
+        }
+        return jsonRes({
+          ok: false,
+          outcome: finalizeFailed ? 'unknown' : outcome,
+          finalizeFailed,
+          error: safeMsg
+        }, (unknown || finalizeFailed) ? 504 : 502);
+      }
     }
 
     return jsonRes({ ok: false, error: 'Rota não encontrada.' }, 404);
-  } catch (err) {
-    return jsonRes({ ok: false, error: String((err as Error)?.message || 'Erro interno no oauth-broker.') }, 500);
+  } catch {
+    return jsonRes({ ok: false, error: 'Não foi possível processar a solicitação no momento.' }, 500);
   }
 });
