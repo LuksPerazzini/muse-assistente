@@ -1275,7 +1275,7 @@ test('Revisão4-3: resumo exibe conteúdo material mascarado, callback OAuth/rev
     global.fetch = origFetch;
   }
 
-  // Script RLS usa v_run_id, linha real em oauth_tokens, UPDATE/DELETE em commands/approvals/audit_log e anon nas 6 tabelas
+  // Script RLS usa v_run_id, linha real em oauth_tokens, UPDATE/DELETE em commands/approvals/audit_log e anon nas 7 tabelas
   const rlsSql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'tests', 'rls_validation.sql'), 'utf8');
   assert.match(rlsSql, /v_run_id/);
   assert.match(rlsSql, /INSERT INTO public\.oauth_tokens/i);
@@ -1285,4 +1285,43 @@ test('Revisão4-3: resumo exibe conteúdo material mascarado, callback OAuth/rev
   assert.match(rlsSql, /DELETE FROM public\.approvals/i);
   assert.match(rlsSql, /UPDATE public\.audit_log/i);
   assert.match(rlsSql, /DELETE FROM public\.audit_log/i);
+});
+
+test('Revisão5-1: rls_validation.sql bate 100% com assinaturas/colunas das migrations e hardening OAuth revoga grants amplos', () => {
+  const mig20261214 = fs.readFileSync(
+    path.join(__dirname, '..', 'supabase', 'migrations', '20261214_security_server_approvals.sql'),
+    'utf8'
+  );
+  const migOAuthHard = fs.readFileSync(
+    path.join(__dirname, '..', 'supabase', 'migrations', '20261216_security_oauth_grants_hardening.sql'),
+    'utf8'
+  );
+  const rlsSql = fs.readFileSync(
+    path.join(__dirname, '..', 'supabase', 'tests', 'rls_validation.sql'),
+    'utf8'
+  );
+
+  // Compara dinamicamente TODOS os parâmetros nomeados passados a hub_submit_command em rls_validation.sql com a migration 20261214
+  const submitFnMatch = mig20261214.match(/CREATE OR REPLACE FUNCTION public\.hub_submit_command\(([\s\S]*?)\)\s*RETURNS jsonb/i);
+  assert.ok(submitFnMatch, 'Assinatura de hub_submit_command não encontrada na migration 20261214');
+  const submitMigParams = new Set(Array.from(submitFnMatch[1].matchAll(/\b(p_[a-z0-9_]+)\b/g)).map((m) => m[1]));
+
+  const submitCallMatch = rlsSql.match(/public\.hub_submit_command\(([\s\S]*?)\);/i);
+  assert.ok(submitCallMatch, 'Chamada a hub_submit_command não encontrada em rls_validation.sql');
+  const calledParams = Array.from(submitCallMatch[1].matchAll(/\b(p_[a-z0-9_]+)\s*=>/g)).map((m) => m[1]);
+  assert.ok(calledParams.length >= 6, 'Poucos parâmetros na chamada de hub_submit_command');
+  for (const p of calledParams) {
+    assert.equal(submitMigParams.has(p), true, `Parâmetro ${p} em rls_validation.sql não existe em hub_submit_command!`);
+  }
+
+  // Confirma colunas corretas em INSERT INTO public.approvals (summary_enc e expires_at, nunca summary)
+  assert.match(rlsSql, /INSERT INTO public\.approvals\s*\([^)]*\bsummary_enc\b[^)]*\bexpires_at\b[^)]*\)/i);
+  assert.equal(/INSERT INTO public\.approvals\s*\([^)]*\bsummary\s*[,)]/i.test(rlsSql), false);
+
+  // Contrato da migration de hardening de grants OAuth
+  assert.match(migOAuthHard, /REVOKE ALL ON TABLE public\.oauth_connections, public\.oauth_tokens, public\.oauth_states FROM PUBLIC, anon, authenticated/i);
+  assert.match(migOAuthHard, /GRANT SELECT ON TABLE public\.oauth_connections TO authenticated/i);
+  assert.match(migOAuthHard, /CREATE POLICY oauth_connections_select_own/i);
+  assert.equal(/CREATE POLICY oauth_connections_delete_own/i.test(migOAuthHard), false);
+  assert.equal(/ALTER TABLE\s+public\.(tasks|reminders|email_drafts|contacts|delegated_tasks|user_files|messages|user_sync_tokens|user_profiles)/i.test(migOAuthHard), false);
 });

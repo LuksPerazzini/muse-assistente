@@ -41,13 +41,13 @@ BEGIN
     VALUES (v_user_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'staging-b-' || v_run_id || '@example.invalid', '', now(), now(), now());
   END IF;
 
-  -- 1. Confere contagem exata de policies (1 SELECT do dono por tabela crítica)
+  -- 1. Confere contagem exata de policies (1 SELECT do dono por tabela crítica + 1 em oauth_connections)
   SELECT count(*) INTO v_cnt
   FROM pg_policies
   WHERE schemaname = 'public'
-    AND tablename IN ('commands', 'approvals', 'audit_log', 'hub_events');
-  IF v_cnt <> 4 THEN
-    RAISE EXCEPTION 'Esperadas exatamente 4 policies (1 SELECT do dono por tabela), encontradas: %', v_cnt;
+    AND tablename IN ('commands', 'approvals', 'audit_log', 'hub_events', 'oauth_connections', 'oauth_tokens', 'oauth_states');
+  IF v_cnt <> 5 THEN
+    RAISE EXCEPTION 'Esperadas exatamente 5 policies (1 SELECT do dono em commands/approvals/audit_log/hub_events/oauth_connections e 0 em oauth_tokens/oauth_states), encontradas: %', v_cnt;
   END IF;
 
   -- 2. Como service_role, emite eventos com assinatura REAL de public.hub_emit_event
@@ -164,7 +164,7 @@ BEGIN
     p_provider => 'google',
     p_params_enc => '{}',
     p_params_hash => 'hash-staging-' || v_run_id,
-    p_summary => 'Enviar e-mail teste staging',
+    p_summary_enc => 'Enviar e-mail teste staging',
     p_source_channel => 'desktop',
     p_idempotency_key => 'idem-staging-' || v_run_id,
     p_expires_at => now() + interval '10 minutes'
@@ -199,8 +199,8 @@ BEGIN
 
   v_failed := false;
   BEGIN
-    INSERT INTO public.approvals (user_id, command_id, status, summary)
-    VALUES (v_user_a, v_cmd_a, 'approved', 'Forjada');
+    INSERT INTO public.approvals (user_id, command_id, status, summary_enc, expires_at)
+    VALUES (v_user_a, v_cmd_a, 'approved', 'Forjada', now() + interval '10 minutes');
   EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated inseriu approval direto!'; END IF;
@@ -241,9 +241,34 @@ BEGIN
   END;
   IF NOT v_failed THEN RAISE EXCEPTION 'FALHA RLS: authenticated fez DELETE direto em audit_log!'; END IF;
 
-  -- authenticated NÃO lê nem altera a linha real inserida em oauth_tokens
-  SELECT count(*) INTO v_cnt FROM public.oauth_tokens WHERE connection_id = v_conn_a;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: authenticated enxergou linha real em oauth_tokens!'; END IF;
+  -- authenticated NÃO lê nem altera oauth_tokens nem oauth_states, e NÃO deleta/altera oauth_connections direto
+  v_failed := false;
+  BEGIN
+    PERFORM count(*) FROM public.oauth_tokens WHERE connection_id = v_conn_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA GRANTS: authenticated conseguiu SELECT em oauth_tokens!'; END IF;
+
+  v_failed := false;
+  BEGIN
+    PERFORM count(*) FROM public.oauth_states;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA GRANTS: authenticated conseguiu SELECT em oauth_states!'; END IF;
+
+  v_failed := false;
+  BEGIN
+    DELETE FROM public.oauth_connections WHERE id = v_conn_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA GRANTS: authenticated conseguiu DELETE direto em oauth_connections!'; END IF;
+
+  v_failed := false;
+  BEGIN
+    UPDATE public.oauth_connections SET status = 'revoked' WHERE id = v_conn_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA GRANTS: authenticated conseguiu UPDATE direto em oauth_connections!'; END IF;
 
   -- 4. Perspectiva do usuário B (authenticated): isolamento cruzado total
   EXECUTE 'RESET ROLE';
@@ -268,27 +293,27 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM public.oauth_connections WHERE user_id = v_user_a;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: user_b enxergou oauth_connections de user_a!'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM public.oauth_tokens WHERE connection_id = v_conn_a;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FALHA RLS: user_b enxergou oauth_tokens de user_a!'; END IF;
+  v_failed := false;
+  BEGIN
+    PERFORM count(*) FROM public.oauth_tokens WHERE connection_id = v_conn_a;
+  EXCEPTION WHEN insufficient_privilege THEN v_failed := true;
+  END;
+  IF NOT v_failed THEN RAISE EXCEPTION 'FALHA GRANTS: user_b conseguiu SELECT em oauth_tokens!'; END IF;
 
-  -- 5. Perspectiva anon: sem acesso a nenhuma das 6 tabelas sensíveis
+  -- 5. Perspectiva anon: insufficient_privilege em TODAS as 7 tabelas sensíveis (sem exceção)
   EXECUTE 'RESET ROLE';
   PERFORM set_config('request.jwt.claims', '{}', true);
   EXECUTE 'SET LOCAL ROLE anon';
 
-  FOR v_res_a IN SELECT to_jsonb(t) FROM unnest(ARRAY['hub_events', 'commands', 'approvals', 'audit_log', 'oauth_connections', 'oauth_tokens']) AS t LOOP
+  FOR v_res_a IN SELECT to_jsonb(t) FROM unnest(ARRAY['hub_events', 'commands', 'approvals', 'audit_log', 'oauth_connections', 'oauth_tokens', 'oauth_states']) AS t LOOP
     v_failed := false;
     BEGIN
       EXECUTE format('SELECT count(*) FROM public.%I', v_res_a #>> '{}') INTO v_cnt;
-      -- Se SELECT não deu insufficient_privilege (ex.: tabela com GRANT SELECT mas RLS bloqueando), exige 0 linhas
-      IF v_cnt = 0 AND (v_res_a #>> '{}') IN ('oauth_connections', 'oauth_tokens') THEN
-        v_failed := true;
-      END IF;
     EXCEPTION WHEN insufficient_privilege THEN
       v_failed := true;
     END;
     IF NOT v_failed THEN
-      RAISE EXCEPTION 'FALHA RLS: anon acessou tabela sensível %!', v_res_a #>> '{}';
+      RAISE EXCEPTION 'FALHA GRANTS/RLS: anon acessou tabela sensível %!', v_res_a #>> '{}';
     END IF;
   END LOOP;
 
