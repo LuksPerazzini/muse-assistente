@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, "fix/**", "feat/**"]
+    branches:
+      - main
+      - "fix/**"
+      - "feat/**"
   pull_request:
 
 jobs:
@@ -31,8 +34,8 @@ jobs:
       - name: Type check Edge Function (Deno)
         run: deno check supabase/functions/oauth-broker/index.ts
 
-      - name: Validate renderer/drawer HTML scripts
-        run: node -e "const fs=require('fs'),vm=require('vm'); for (const f of ['drawer.html','renderer.html']) { const html=fs.readFileSync(f,'utf8'); const m=html.match(/<script>([\s\S]*?)<\/script>/); new vm.Script(m[1], { filename: f }); console.log('HTML script OK:', f); }"
+      - name: Validate renderer and drawer HTML scripts
+        run: npm run check:html
 
       - name: Run unit and contract tests
         run: npm test

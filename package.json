@@ -7,7 +7,8 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "lint": "node --check main.js && node --check storage.js && node --check supabase-sync.js && node --check preload.js && node --check drawer-preload.js && node --check lib/constants.js && node --check lib/e2ee-files.js && node --check lib/broker-approval.js && node --check lib/command-engine.js && node --check lib/hub-provider.js && node --check lib/supabase-hub-provider.js && node --check lib/connector-registry.js && node --check lib/connector-runtime.js && node --check lib/connectors/mock-reference.js && node --check lib/hub-connectors.js && node --check lib/event-bus.js && node --check lib/local-agent.js && node --check lib/memory-store.js && node --check lib/automation-engine.js && node --check lib/voice-engine.js && node --check lib/voice-orchestrator.js",
+    "check:html": "node scripts/check-html-scripts.js",
+    "lint": "node --check main.js && node --check storage.js && node --check supabase-sync.js && node --check preload.js && node --check drawer-preload.js && node --check scripts/check-html-scripts.js && node --check lib/constants.js && node --check lib/e2ee-files.js && node --check lib/broker-approval.js && node --check lib/command-engine.js && node --check lib/hub-provider.js && node --check lib/supabase-hub-provider.js && node --check lib/connector-registry.js && node --check lib/connector-runtime.js && node --check lib/connectors/mock-reference.js && node --check lib/hub-connectors.js && node --check lib/event-bus.js && node --check lib/local-agent.js && node --check lib/memory-store.js && node --check lib/automation-engine.js && node --check lib/voice-engine.js && node --check lib/voice-orchestrator.js",
     "dist": "electron-builder --win nsis"
   },
   "dependencies": {
