@@ -1324,4 +1324,11 @@ test('Revisão5-1: rls_validation.sql bate 100% com assinaturas/colunas das migr
   assert.match(migOAuthHard, /CREATE POLICY oauth_connections_select_own/i);
   assert.equal(/CREATE POLICY oauth_connections_delete_own/i.test(migOAuthHard), false);
   assert.equal(/ALTER TABLE\s+public\.(tasks|reminders|email_drafts|contacts|delegated_tasks|user_files|messages|user_sync_tokens|user_profiles)/i.test(migOAuthHard), false);
+
+  // Consistência: cabeçalho de rls_validation.sql, runbook e pasta supabase/migrations incluem a 20261216
+  const migFiles = fs.readdirSync(path.join(__dirname, '..', 'supabase', 'migrations')).sort();
+  assert.equal(migFiles.includes('20261216_security_oauth_grants_hardening.sql'), true);
+  assert.match(rlsSql.split('\n').slice(0, 12).join('\n'), /20261216_security_oauth_grants_hardening\.sql/);
+  const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'staging-rls-runbook.md'), 'utf8');
+  assert.match(runbook, /20261216_security_oauth_grants_hardening\.sql/);
 });

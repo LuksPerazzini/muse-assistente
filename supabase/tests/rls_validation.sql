@@ -4,7 +4,7 @@
 -- Pré-requisitos (ver docs/staging-rls-runbook.md):
 --   1. Conectar com role administrativa (ex.: `postgres` no Supabase) capaz de executar:
 --      SET LOCAL ROLE authenticated / anon / service_role.
---   2. Migrations aplicadas na ordem: fase1 (cria audit_log) -> fase2 (OAuth) -> fase4 -> 20261214 -> 20261215.
+--   2. Migrations aplicadas na ordem: fase1 (cria audit_log) -> fase2 (OAuth) -> fase4 -> 20261214 -> 20261215 -> 20261216_security_oauth_grants_hardening.sql.
 --   3. Pelo menos 2 usuários reais em auth.users no projeto de staging (se houver < 2, o script
 --      tenta criar 2 usuários sintéticos temporários dentro desta transação que sofre ROLLBACK).
 
