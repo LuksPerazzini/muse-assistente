@@ -39,3 +39,4 @@
 - **Limites abertos antes de produção:**
   1. **RLS real não validada em banco de teste:** não há projeto Supabase/Postgres de teste ativo; os testes unitários e de contrato SQL não substituem validação real em Postgres.
   2. **Limite de JWT roubado:** conforme documentado em `docs/security-criticos-2026-12-14.md`, um JWT roubado do usuário ainda consegue encadear submissão + autoaprovação até que assinatura por chave do dispositivo (Ed25519/DPAPI) ou confirmação out-of-band seja adicionada.
+  3. **Persistência de `hub_events` (local vs nuvem):** no cliente Electron, o `HubEventBus` persiste eventos normalizados e sanitizados **localmente** em `hub-events.json` (sem corpo de e-mail nem segredos). A tabela `public.hub_events` no Supabase é reservada exclusivamente para emissão server-side via `service_role` (`hub_emit_event` / `hub_mark_event_delivery`) — o cliente autenticado tem apenas `SELECT` próprio, sem escrita direta, por design de segurança.
