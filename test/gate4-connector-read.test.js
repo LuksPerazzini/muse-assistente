@@ -441,6 +441,82 @@ test('Gate 4 (Revisão 4): mutex coalesce chamadas concorrentes e cooldown evita
   assert.equal(gatedInvokeCount, 4, 'force:true durante sync em andamento deve reexecutar serializado após o primeiro terminar');
 });
 
+test('Gate 4 (Revisão 4b): 3 chamadas concorrentes com alvos distintos (ativo + force google + force microsoft/__all__) ampliam follow-up e executam serializadas', async () => {
+  let activeCalls = 0;
+  let maxConcurrent = 0;
+  const followUpProvidersSynced = [];
+  let listCallSeq = 0;
+
+  const hubConnectors = {
+    async listConnections() {
+      activeCalls += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeCalls);
+      const seq = ++listCallSeq;
+      await new Promise((r) => setTimeout(r, 20));
+      activeCalls -= 1;
+      // Na 1ª rodada só google ativo; na 2ª rodada (follow-up ampliado) google ativo e microsoft revogado
+      return {
+        ok: true,
+        connections: [
+          { provider: 'google', status: 'active', accountMasked: 'l***@gmail.com', scopes: ['openid'] },
+          { provider: 'microsoft', status: seq === 1 ? 'active' : 'revoked', accountMasked: 'u***@empresa.com', scopes: [] }
+        ]
+      };
+    },
+    async invokeTool(provider, toolName) {
+      if (listCallSeq >= 2) followUpProvidersSynced.push(`${provider}:${toolName}`);
+      return { ok: true, data: [] };
+    }
+  };
+
+  const bus = new HubEventBus();
+  bus.emit({
+    type: 'calendar.event_upcoming',
+    source: 'microsoft',
+    title: 'Reunião corporativa a purgar',
+    summary: 'Resumo',
+    externalRef: 'microsoft:event:ms-1'
+  });
+
+  const runtime = new ConnectorRuntime({ eventBus: bus });
+  const readCache = new Map([
+    ['microsoft', { fetchedAt: new Date().toISOString(), calendar: [{ id: 'ms-1', title: 'Reunião' }], gmail: [] }]
+  ]);
+  runtime.register(getConnector('google'), createGoogleReadAdapter({ hubConnectors, isCloudConnected: () => true, readCache }));
+  runtime.register(getConnector('microsoft'), {
+    sync: async () => {
+      await hubConnectors.invokeTool('microsoft', 'outlook.list_events');
+      return { events: [], nextCursor: new Date().toISOString() };
+    }
+  });
+  runtime.connect('microsoft', { accountEmail: 'u***@empresa.com', grantedScopes: ['openid'] });
+
+  const ctrl = createConnectorSyncController({
+    connectorRuntime: runtime,
+    hubConnectors,
+    isCloudConnected: () => true,
+    hubEventBus: bus,
+    readCache,
+    minCooldownMs: 0
+  });
+
+  // 1) sync ativo (google), 2) force google pendente, 3) force microsoft chega durante o voo -> amplia follow-up para __all__
+  const p1 = ctrl.run({ targetProvider: 'google', force: false });
+  const p2 = ctrl.run({ targetProvider: 'google', force: true });
+  const p3 = ctrl.run({ targetProvider: 'microsoft', force: true });
+
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.equal(maxConcurrent, 1, 'Nunca pode haver execução concorrente');
+  // Follow-up ampliado para __all__ sincronizou google E purgou microsoft revogado (cache + hub-events)
+  assert.equal(followUpProvidersSynced.includes('google:gcal.list_events'), true);
+  assert.equal(followUpProvidersSynced.includes('google:gmail.list_inbox'), true);
+  assert.equal(readCache.has('microsoft'), false, 'Microsoft revogado deve ter cache purgado no follow-up ampliado');
+  assert.equal(bus.list({ source: 'microsoft' }).length, 0, 'Eventos do Microsoft revogado devem ser purgados no follow-up ampliado');
+});
+
 test('Gate 4 (Revisão 5): revoke (IPC e externo) limpa títulos em hub-events.json e _ephemeralSuggestedCommands', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-gate4-purge-'));
   try {
