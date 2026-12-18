@@ -16,7 +16,9 @@ const { ConnectorRuntime } = require('./lib/connector-runtime.js');
 const {
   createGoogleReadAdapter,
   createMicrosoftReadAdapter,
-  syncConnectedProviders,
+  savePersistedPausedState,
+  hydratePausedConnectors,
+  createConnectorSyncController,
   buildConnectedServicesPromptContext
 } = require('./lib/connector-sync-helpers.js');
 const { HubEventBus } = require('./lib/event-bus.js');
@@ -2383,19 +2385,13 @@ let localCommandEngine = null;
 let hubConnectors = null;
 let hubEventBus = null;
 let connectorRuntime = null;
+let connectorSyncController = null;
 const connectorReadCache = new Map();
 async function runConnectorSync({ targetProvider = null, force = false } = {}) {
-  return syncConnectedProviders({
-    connectorRuntime,
-    hubConnectors,
-    isCloudConnected: () => Boolean(cloudSync && cloudSync.getStatus().connected),
-    hubEventBus,
-    voiceOrchestrator,
-    getVoiceContext,
-    targetProvider,
-    force,
-    onError: (err) => logMainError('connector-sync', err)
-  });
+  if (!connectorSyncController) {
+    return { ok: false, offline: true, synced: [], skippedPaused: [], errors: [] };
+  }
+  return connectorSyncController.run({ targetProvider, force });
 }
 let voiceOrchestrator = null;
 let localAgent = null;
@@ -2599,9 +2595,12 @@ ipcMain.handle('drawer:connectors-pause', async (_, provider, paused) => {
   const cleanProvider = String(provider || '').toLowerCase();
   const isPaused = Boolean(paused);
   const res = connectorRuntime.setPaused(cleanProvider, isPaused);
-  if (res && res.ok && !isPaused) {
-    // Retomada dispara leitura imediata (somente leitura) sem esperar o próximo ciclo de 5 min
-    await runConnectorSync({ targetProvider: cleanProvider, force: true }).catch(() => {});
+  if (res && res.ok) {
+    savePersistedPausedState(storage, cleanProvider, isPaused);
+    if (!isPaused) {
+      // Retomada dispara leitura imediata (somente leitura) sem esperar o próximo ciclo de 5 min
+      await runConnectorSync({ targetProvider: cleanProvider, force: true }).catch(() => {});
+    }
   }
   return res;
 });
@@ -2644,6 +2643,8 @@ ipcMain.handle('drawer:connectors-revoke', async (_, provider) => {
   if (rev && rev.ok && connectorRuntime) {
     await connectorRuntime.revoke(cleanProvider, { dataMode: 'purge' });
     connectorReadCache.delete(cleanProvider);
+    savePersistedPausedState(storage, cleanProvider, false);
+    if (hubEventBus) hubEventBus.purgeBySource(cleanProvider);
   }
   return rev;
 });
@@ -2836,6 +2837,18 @@ app.whenReady().then(() => {
         : null);
     connectorRuntime.register(manifest, adapter);
   }
+  // Restaura estado pausado persistido ANTES do polling inicial de startup
+  hydratePausedConnectors(connectorRuntime, storage);
+  connectorSyncController = createConnectorSyncController({
+    connectorRuntime,
+    hubConnectors,
+    isCloudConnected,
+    hubEventBus,
+    voiceOrchestrator,
+    getVoiceContext,
+    readCache: connectorReadCache,
+    onError: (err) => logMainError('connector-sync', err)
+  });
   voiceOrchestrator = new VoiceOrchestrator({
     eventBus: hubEventBus,
     commandEngine: cloudCommandEngine,
