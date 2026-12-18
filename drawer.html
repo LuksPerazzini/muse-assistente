@@ -2977,7 +2977,8 @@
           const cal = Array.isArray(res.calendar) ? res.calendar : [];
           const gmail = Array.isArray(res.gmail) ? res.gmail : [];
           const when = res.fetchedAt ? new Date(res.fetchedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
-          mailReadStatus.textContent = `🟢 Somente leitura · Agenda (${cal.length}) · Gmail (${gmail.length})${when ? ` · ${when}` : ''}`;
+          const staleNote = res.stale ? ' · ⚠️ cache antigo/erro' : '';
+          mailReadStatus.textContent = `🟢 Somente leitura · Agenda (${cal.length}) · Gmail (${gmail.length})${when ? ` · ${when}` : ''}${staleNote}`;
           const addRow = (prefix, text) => {
             const row = document.createElement('div');
             row.style.cssText = 'color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:0.9;';

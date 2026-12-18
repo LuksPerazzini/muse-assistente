@@ -2552,11 +2552,18 @@ ipcMain.handle('drawer:connectors-read-summary', async (_, force) => {
   }
   const snap = connectorRuntime.getSnapshot('google');
   const cached = connectorReadCache.get('google') || null;
+  const fetchedMs = cached && cached.fetchedAt ? Date.parse(cached.fetchedAt) : NaN;
+  const stale = Boolean(
+    (cached && cached.lastSyncError) ||
+    (Number.isFinite(fetchedMs) && (Date.now() - fetchedMs > 15 * 60 * 1000))
+  );
   return {
     ok: true,
     provider: 'google',
     status: snap ? snap.status : 'disconnected',
     paused: Boolean(snap && snap.paused),
+    stale,
+    lastSyncError: cached ? (cached.lastSyncError || null) : null,
     fetchedAt: cached ? cached.fetchedAt : null,
     calendar: cached ? cached.calendar : [],
     gmail: cached ? cached.gmail : [],
