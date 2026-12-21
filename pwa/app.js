@@ -1,22 +1,33 @@
 (() => {
   'use strict';
 
-  const STORAGE_CFG_KEY = 'muse_pwa_cfg_v1';
-  const STORAGE_PREFS_KEY = 'muse_pwa_notif_prefs_v1';
-  const SECRET_RE = /(bearer\s+[a-z0-9._-]+|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}|ghp_[a-zA-Z0-9]{10,}|github_pat_[a-zA-Z0-9_]{10,}|ya29\.[a-zA-Z0-9._-]+|GOCSPX-[a-zA-Z0-9_-]+|sb_secret_[a-zA-Z0-9_-]+)/gi;
+  const core = (typeof window !== 'undefined' && window.MusePwaCore) || null;
+  if (!core) return;
+
+  const STORAGE_CFG_KEY = 'muse_pwa_cfg_v2';
+  const STORAGE_PREFS_KEY = 'muse_pwa_notif_prefs_v2';
+  const SESSION_AUTH_KEY = 'muse_pwa_session_v2';
+  const EXPECTED_PROJECT_REF = 'uvhcjjyphvcnprxxvwih';
+
+  const isLocalhost = typeof location !== 'undefined' &&
+    (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
 
   const state = {
     mode: 'offline', // 'offline' | 'demo' | 'cloud'
     supabaseUrl: '',
     publishableKey: '',
     accessToken: '',
-    deviceId: '',
+    refreshToken: '',
+    e2eeSecret: '', // Mantido SOMENTE em memória (nunca salvo em localStorage/sessionStorage)
+    subscriptionId: '',
     activeView: 'status',
     timelineFilter: 'all',
     statusSnapshot: null,
     approvals: [],
     events: [],
-    lastVoiceConfidence: null
+    commandOrigin: 'text', // 'text' | 'voice'
+    voiceConfidence: null,
+    voiceConfirmedVisually: false
   };
 
   const els = {
@@ -32,6 +43,7 @@
     cfgKey: document.getElementById('cfgKey'),
     loginEmail: document.getElementById('loginEmail'),
     loginPassword: document.getElementById('loginPassword'),
+    e2eePass: document.getElementById('e2eePass'),
     demoModeBtn: document.getElementById('demoModeBtn'),
     stBranch: document.getElementById('stBranch'),
     stHead: document.getElementById('stHead'),
@@ -43,9 +55,12 @@
     timelineFilters: document.getElementById('timelineFilters'),
     timelineList: document.getElementById('timelineList'),
     cmdInput: document.getElementById('cmdInput'),
+    voiceConfirmWrap: document.getElementById('voiceConfirmWrap'),
+    voiceConfirmChk: document.getElementById('voiceConfirmChk'),
     voiceDictateBtn: document.getElementById('voiceDictateBtn'),
     cmdSendBtn: document.getElementById('cmdSendBtn'),
     voiceHint: document.getElementById('voiceHint'),
+    vapidPublicKey: document.getElementById('vapidPublicKey'),
     notifMinPriority: document.getElementById('notifMinPriority'),
     quietStart: document.getElementById('quietStart'),
     quietEnd: document.getElementById('quietEnd'),
@@ -53,73 +68,72 @@
     signOutBtn: document.getElementById('signOutBtn')
   };
 
-  function scrub(str, maxLen = 160) {
-    return String(str || '')
-      .replace(/[<>]/g, '')
-      .replace(SECRET_RE, '[PROTEGIDO]')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, maxLen);
+  // Demo local permitido SOMENTE em localhost/127.0.0.1
+  if (isLocalhost && els.demoModeBtn) {
+    els.demoModeBtn.classList.remove('hidden');
   }
 
   function showBanner(msg, isError = false) {
     if (!els.feedbackBanner) return;
-    els.feedbackBanner.textContent = scrub(msg, 220);
-    els.feedbackBanner.style.borderColor = isError ? 'rgba(248,113,113,0.5)' : 'rgba(52,211,153,0.45)';
+    els.feedbackBanner.textContent = core.scrubSensitiveText(msg, 220);
+    if (els.feedbackBanner.style) {
+      els.feedbackBanner.style.borderColor = isError ? 'rgba(248,113,113,0.5)' : 'rgba(52,211,153,0.45)';
+    }
     els.feedbackBanner.classList.remove('hidden');
   }
 
-  function inspectJwtRole(token) {
-    const parts = String(token || '').trim().split('.');
-    if (parts.length !== 3) return null;
+  function persistSession() {
     try {
-      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-      return typeof payload.role === 'string' ? payload.role : null;
-    } catch {
-      return null;
-    }
+      sessionStorage.setItem(SESSION_AUTH_KEY, JSON.stringify({
+        url: state.supabaseUrl,
+        key: state.publishableKey,
+        refreshToken: state.refreshToken,
+        subscriptionId: state.subscriptionId
+      }));
+    } catch {}
   }
 
-  function validateConfig(url, key) {
-    const cleanUrl = String(url || '').trim();
-    const cleanKey = String(key || '').trim();
-    if (!cleanUrl || !cleanKey) return { ok: false, error: 'Preencha URL e chave pública.' };
-    let parsed;
+  function clearSessionStorage() {
+    try { sessionStorage.removeItem(SESSION_AUTH_KEY); } catch {}
+  }
+
+  async function refreshSessionToken() {
+    if (!state.refreshToken || !state.supabaseUrl || !state.publishableKey) return false;
     try {
-      parsed = new URL(cleanUrl);
+      const res = await fetch(`${state.supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: state.publishableKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: state.refreshToken })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.access_token) return false;
+      state.accessToken = data.access_token;
+      if (data.refresh_token) state.refreshToken = data.refresh_token;
+      persistSession();
+      return true;
     } catch {
-      return { ok: false, error: 'URL inválida.' };
+      return false;
     }
-    const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-    if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
-      return { ok: false, error: 'A URL do Supabase precisa usar HTTPS.' };
-    }
-    if (/^sb_secret_|^ghp_|^github_pat_|^ya29\.|^GOCSPX-/i.test(cleanKey)) {
-      return { ok: false, error: 'Chave privada/secreta recusada no PWA.' };
-    }
-    const role = inspectJwtRole(cleanKey);
-    if (role && role !== 'anon') {
-      return { ok: false, error: `Chave "${role}" recusada. Use apenas chave pública.` };
-    }
-    return { ok: true, url: parsed.origin, key: cleanKey };
   }
 
-  async function sha256Hex(text) {
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
-    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  async function supaFetch(path, { method = 'GET', body = null } = {}) {
-    const headers = {
-      apikey: state.publishableKey,
-      Authorization: `Bearer ${state.accessToken}`,
-      'Content-Type': 'application/json'
-    };
+  async function supaFetch(path, { method = 'GET', body = null, _retried = false } = {}) {
     const res = await fetch(`${state.supabaseUrl}${path}`, {
       method,
-      headers,
+      headers: {
+        apikey: state.publishableKey,
+        Authorization: `Bearer ${state.accessToken}`,
+        'Content-Type': 'application/json'
+      },
       body: body ? JSON.stringify(body) : undefined
     });
+    if (res.status === 401 && !_retried) {
+      const refreshed = await refreshSessionToken();
+      if (refreshed) {
+        return supaFetch(path, { method, body, _retried: true });
+      }
+      await performSignOut({ skipRemote: true, reason: 'Sessão expirada. Faça login novamente.' });
+      throw new Error('Sessão expirada.');
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error((data && (data.message || data.error || data.error_description)) || `HTTP ${res.status}`);
@@ -138,30 +152,29 @@
   }
 
   function renderStatus() {
-    const snap = state.statusSnapshot;
-    els.stBranch.textContent = snap ? scrub(snap.branch, 60) : '—';
-    els.stHead.textContent = snap ? scrub(snap.head, 24) : '—';
-    els.stCi.textContent = snap ? scrub(snap.ciStatus, 32) : '—';
-    els.stEnv.textContent = snap ? `${scrub(snap.stagingStatus, 32)} / ${scrub(snap.prodStatus, 32)}` : '—';
-    els.stNext.textContent = snap ? scrub(snap.nextStep, 160) : 'Aguardando publicação de status.';
+    const snap = core.formatProjectStatusSummary(state.statusSnapshot);
+    els.stBranch.textContent = snap.branch;
+    els.stHead.textContent = snap.head;
+    els.stCi.textContent = snap.ciStatus;
+    els.stEnv.textContent = `${snap.stagingStatus} / ${snap.prodStatus}`;
+    els.stNext.textContent = snap.nextStep;
     els.stBlockers.textContent = '';
-    const blockers = (snap && Array.isArray(snap.blockers)) ? snap.blockers : [];
-    if (blockers.length === 0) {
+    if (snap.blockers.length === 0) {
       const p = document.createElement('div');
       p.className = 'muted';
       p.textContent = 'Nenhum bloqueio ativo registrado.';
       els.stBlockers.appendChild(p);
     } else {
-      for (const b of blockers) {
+      for (const b of snap.blockers) {
         const p = document.createElement('div');
         p.className = 'pill warn';
-        p.textContent = scrub(b, 120);
+        p.textContent = b;
         els.stBlockers.appendChild(p);
       }
     }
   }
 
-  function renderApprovals() {
+  async function renderApprovals() {
     els.approvalsList.textContent = '';
     if (!state.approvals.length) {
       const empty = document.createElement('div');
@@ -178,19 +191,24 @@
       const head = document.createElement('div');
       head.className = 'row';
       const title = document.createElement('strong');
-      title.textContent = scrub(app.tool || 'Solicitação', 60);
+      title.textContent = core.scrubSensitiveText(app.tool || 'Solicitação', 60);
       const pill = document.createElement('span');
       pill.className = `pill ${app.risk_level === 'high' ? 'urgent' : 'important'}`;
-      pill.textContent = `Risco: ${scrub(app.risk_level || 'medium', 16)}`;
+      pill.textContent = `Risco: ${core.scrubSensitiveText(app.risk_level || 'medium', 16)}`;
       head.append(title, pill);
 
       const summary = document.createElement('div');
       summary.className = 'muted';
-      summary.textContent = scrub(app.summary_enc || 'Revise os parâmetros no servidor antes de aprovar.', 180);
+      // Contrato *_enc: nunca exibe ciphertext cru; decifra se chave E2EE estiver em memória ou mostra aviso seguro
+      summary.textContent = await core.formatDisplayField(
+        app.summary_enc || 'Revise os parâmetros no servidor antes de aprovar.',
+        state.e2eeSecret,
+        180
+      );
 
       const noteInput = document.createElement('input');
       noteInput.type = 'text';
-      noteInput.placeholder = 'Nota opcional para pedir correção...';
+      noteInput.placeholder = 'Nota obrigatória para pedir correção...';
 
       const actions = document.createElement('div');
       actions.className = 'row';
@@ -219,20 +237,12 @@
     }
   }
 
-  function normalizeSource(src) {
-    const s = String(src || '').toLowerCase();
-    if (s.includes('github') || s.includes('ci')) return 'github';
-    if (s.includes('antigravity') || s.includes('agent') || s.includes('local')) return 'antigravity';
-    if (s.includes('codex') || s.includes('astra')) return 'codex';
-    if (s.includes('muse') || s.includes('google')) return 'muse';
-    return 'hub';
-  }
-
-  function renderTimeline() {
+  async function renderTimeline() {
     els.timelineList.textContent = '';
-    const filtered = state.events.filter((ev) => {
-      if (state.timelineFilter === 'all') return true;
-      return normalizeSource(ev.source) === state.timelineFilter;
+    const filtered = await core.filterTimelineEvents(state.events, {
+      source: state.timelineFilter,
+      limit: 40,
+      e2eeSecret: state.e2eeSecret
     });
     if (!filtered.length) {
       const empty = document.createElement('div');
@@ -249,16 +259,14 @@
       head.className = 'row';
       const badge = document.createElement('span');
       badge.className = `pill ${ev.priority === 'urgent' ? 'urgent' : ev.priority === 'important' ? 'important' : ''}`;
-      badge.textContent = scrub(ev.source || 'hub', 24);
+      badge.textContent = ev.rawSource || ev.source;
       const t = document.createElement('strong');
-      t.textContent = ev.sensitivity === 'sensitive' ? 'Evento protegido' : scrub(ev.title || ev.title_enc || ev.type, 100);
+      t.textContent = ev.title;
       head.append(badge, t);
 
       const body = document.createElement('div');
       body.className = 'muted';
-      body.textContent = ev.sensitivity === 'sensitive'
-        ? 'Conteúdo sensível oculto por segurança.'
-        : scrub(ev.summary || ev.safe_summary_enc || '', 150);
+      body.textContent = ev.summary;
 
       card.append(head, body);
       els.timelineList.appendChild(card);
@@ -266,11 +274,11 @@
   }
 
   async function handleApprovalDecision(approvalId, action, correctionNote) {
-    if (action === 'request_correction' && scrub(correctionNote, 400).length < 3) {
-      showBanner('Escreva brevemente qual correção deseja solicitar.', true);
-      return;
-    }
     if (state.mode === 'demo') {
+      if (action === 'request_correction' && core.scrubSensitiveText(correctionNote, 400).length < 3) {
+        showBanner('Escreva brevemente qual correção deseja solicitar.', true);
+        return { ok: false };
+      }
       state.approvals = state.approvals.filter((a) => a.id !== approvalId);
       state.events.unshift({
         id: `demo-${Date.now()}`,
@@ -278,100 +286,129 @@
         priority: 'important',
         sensitivity: 'personal',
         title: action === 'approve' ? 'Aprovação confirmada (Demo)' : action === 'reject' ? 'Aprovação recusada (Demo)' : 'Correção solicitada (Demo)',
-        summary: action === 'request_correction' ? scrub(correctionNote, 120) : 'Decisão registrada na linha do tempo local.'
+        summary: action === 'request_correction' ? core.scrubSensitiveText(correctionNote, 120) : 'Decisão registrada em modo demo.'
       });
-      renderApprovals();
-      renderTimeline();
+      await renderApprovals();
+      await renderTimeline();
       showBanner('Decisão aplicada em modo demo local.');
-      return;
+      return { ok: true };
+    }
+
+    const req = await core.buildApprovalDecisionRequest({
+      approvalId,
+      action,
+      correctionNote,
+      e2eeSecret: state.e2eeSecret
+    });
+    if (!req.ok) {
+      showBanner(req.error, true);
+      return { ok: false, error: req.error };
     }
 
     try {
-      const decision = action === 'approve' ? 'approved' : 'rejected';
-      const res = await supaFetch('/rest/v1/rpc/hub_decide_approval', {
+      // Para request_correction usa RPC ATÔMICA hub_request_approval_revision (nunca rejeita antes de garantir revisão)
+      const res = await supaFetch(`/rest/v1/rpc/${req.rpc}`, {
         method: 'POST',
-        body: { p_approval_id: approvalId, p_decision: decision, p_channel: 'pwa' }
+        body: req.args
       });
-      if (!res || !res.ok) {
-        showBanner((res && res.error) || 'Não foi possível registrar decisão no servidor.', true);
-        return;
+      if (!res || res.ok !== true) {
+        const errMsg = (res && res.error) || 'Operação recusada pelo servidor; a aprovação não foi alterada.';
+        showBanner(errMsg, true);
+        return { ok: false, error: errMsg };
       }
-      if (action === 'request_correction') {
-        const cleanNote = scrub(correctionNote, 400);
-        const paramsObj = { approvalId, note: cleanNote };
-        const hash = await sha256Hex(`pwa.request_revision|${JSON.stringify(paramsObj)}`);
-        await supaFetch('/rest/v1/rpc/hub_submit_command', {
-          method: 'POST',
-          body: {
-            p_tool: 'pwa.request_revision',
-            p_params_enc: JSON.stringify(paramsObj),
-            p_params_hash: hash,
-            p_summary_enc: `Solicitação de correção (PWA): ${cleanNote.slice(0, 120)}`,
-            p_source_channel: 'pwa',
-            p_idempotency_key: `pwa-rev-${approvalId}-${hash.slice(0, 12)}`
-          }
-        });
-      }
-      showBanner('Decisão registrada e auditada no servidor.');
+      showBanner(action === 'request_correction'
+        ? 'Pedido de correção registrado atomicamente no servidor.'
+        : 'Decisão registrada e auditada no servidor.');
       await refreshAll();
+      return { ok: true };
     } catch (err) {
-      showBanner(`Erro ao decidir aprovação: ${scrub(err.message, 120)}`, true);
+      const msg = `Erro ao processar decisão: ${core.scrubSensitiveText(err.message, 120)}`;
+      showBanner(msg, true);
+      return { ok: false, error: msg };
     }
   }
 
+  function resetVoiceState() {
+    state.commandOrigin = 'text';
+    state.voiceConfidence = null;
+    state.voiceConfirmedVisually = false;
+    if (els.voiceConfirmChk) els.voiceConfirmChk.checked = false;
+    if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.add('hidden');
+  }
+
   async function handleSendCommand() {
-    const text = scrub(els.cmdInput.value, 600);
-    if (text.length < 2) {
-      showBanner('Digite uma instrução antes de enviar.', true);
-      return;
-    }
+    const rawText = els.cmdInput ? els.cmdInput.value : '';
+    const visuallyConfirmed = Boolean(state.voiceConfirmedVisually || (els.voiceConfirmChk && els.voiceConfirmChk.checked));
+
     if (state.mode === 'demo') {
+      // Aplica a mesma trava de voz no modo demo
+      if (state.commandOrigin === 'voice' && (state.voiceConfidence === null || state.voiceConfidence < 0.8) && !visuallyConfirmed) {
+        if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.remove('hidden');
+        showBanner('Confiança de voz ausente ou baixa. Marque a confirmação visual antes de enviar.', true);
+        return { ok: false, needsVisualConfirmation: true };
+      }
+      const clean = core.scrubSensitiveText(rawText, 600);
+      if (clean.length < 2) {
+        showBanner('Digite uma instrução antes de enviar.', true);
+        return { ok: false };
+      }
       state.events.unshift({
         id: `demo-cmd-${Date.now()}`,
         source: 'hub',
         priority: 'info',
         sensitivity: 'personal',
-        title: 'Comando enviado pelo celular (Demo)',
-        summary: text.slice(0, 120)
+        title: `Comando (${state.commandOrigin}) enviado (Demo)`,
+        summary: clean.slice(0, 120)
       });
       els.cmdInput.value = '';
-      renderTimeline();
+      resetVoiceState();
+      await renderTimeline();
       showBanner('Comando registrado em modo demo local.');
-      return;
+      return { ok: true };
+    }
+
+    const req = await core.buildPwaInstructionCommand({
+      text: rawText,
+      inputMode: state.commandOrigin,
+      sttConfidence: state.voiceConfidence,
+      visuallyConfirmed,
+      e2eeSecret: state.e2eeSecret
+    });
+    if (!req.ok) {
+      if (req.needsVisualConfirmation && els.voiceConfirmWrap) {
+        els.voiceConfirmWrap.classList.remove('hidden');
+      }
+      showBanner(req.error, true);
+      return req;
     }
 
     try {
-      const paramsObj = { instruction: text, inputMode: state.lastVoiceConfidence !== null ? 'voice' : 'text' };
-      const hash = await sha256Hex(`pwa.instruction|${JSON.stringify(paramsObj)}`);
-      const res = await supaFetch('/rest/v1/rpc/hub_submit_command', {
+      const res = await supaFetch(`/rest/v1/rpc/${req.rpc}`, {
         method: 'POST',
-        body: {
-          p_tool: 'pwa.instruction',
-          p_params_enc: JSON.stringify(paramsObj),
-          p_params_hash: hash,
-          p_summary_enc: `Instrução remota (pwa): ${text.slice(0, 120)}`,
-          p_source_channel: 'pwa',
-          p_idempotency_key: `pwa-cmd-${Math.floor(Date.now() / 15_000)}-${hash.slice(0, 12)}`
-        }
+        body: req.args
       });
-      if (!res || !res.ok) {
-        showBanner((res && res.error) || 'Comando recusado pelo servidor.', true);
-        return;
+      if (!res || res.ok !== true) {
+        const errMsg = (res && res.error) || 'Comando recusado pelo servidor.';
+        showBanner(errMsg, true);
+        return { ok: false, error: errMsg };
       }
       els.cmdInput.value = '';
-      state.lastVoiceConfidence = null;
-      showBanner('Comando enviado à fila segura do hub.');
+      resetVoiceState();
+      showBanner('Comando cifrado enviado à fila segura do hub.');
       await refreshAll();
+      return { ok: true };
     } catch (err) {
-      showBanner(`Falha ao enviar comando: ${scrub(err.message, 120)}`, true);
+      const msg = `Falha ao enviar comando: ${core.scrubSensitiveText(err.message, 120)}`;
+      showBanner(msg, true);
+      return { ok: false, error: msg };
     }
   }
 
   async function refreshAll() {
     if (state.mode !== 'cloud') {
       renderStatus();
-      renderApprovals();
-      renderTimeline();
+      await renderApprovals();
+      await renderTimeline();
       return;
     }
     try {
@@ -383,22 +420,13 @@
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
       if (Array.isArray(snapshots) && snapshots[0]) {
-        const s = snapshots[0];
-        state.statusSnapshot = {
-          branch: s.branch,
-          head: s.head,
-          ciStatus: s.ci_status,
-          stagingStatus: s.staging_status,
-          prodStatus: s.prod_status,
-          blockers: s.blockers || [],
-          nextStep: s.next_step
-        };
+        state.statusSnapshot = snapshots[0];
       }
       renderStatus();
-      renderApprovals();
-      renderTimeline();
+      await renderApprovals();
+      await renderTimeline();
     } catch (err) {
-      showBanner(`Erro ao atualizar dados: ${scrub(err.message, 120)}`, true);
+      showBanner(`Erro ao atualizar dados: ${core.scrubSensitiveText(err.message, 120)}`, true);
     }
   }
 
@@ -413,15 +441,116 @@
     els.modeBadge.className = 'pill ok';
   }
 
+  async function performSignOut({ skipRemote = false, reason = 'Sessão e dispositivo revogados com segurança.' } = {}) {
+    if (!skipRemote && state.mode === 'cloud' && state.accessToken) {
+      if (state.subscriptionId) {
+        await supaFetch('/rest/v1/rpc/hub_revoke_push_subscription', {
+          method: 'POST',
+          body: { p_subscription_id: state.subscriptionId }
+        }).catch(() => {});
+      }
+      await fetch(`${state.supabaseUrl}/auth/v1/logout?scope=local`, {
+        method: 'POST',
+        headers: { apikey: state.publishableKey, Authorization: `Bearer ${state.accessToken}` }
+      }).catch(() => {});
+    }
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.ready) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = reg.pushManager && await reg.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe();
+      } catch {}
+    }
+    state.accessToken = '';
+    state.refreshToken = '';
+    state.e2eeSecret = '';
+    state.subscriptionId = '';
+    state.mode = 'offline';
+    state.approvals = [];
+    state.events = [];
+    clearSessionStorage();
+    els.authCard.classList.remove('hidden');
+    els.mainArea.classList.add('hidden');
+    els.bottomNav.classList.add('hidden');
+    els.refreshBtn.classList.add('hidden');
+    els.connDot.classList.remove('online');
+    els.modeBadge.textContent = 'Offline';
+    els.modeBadge.className = 'pill';
+    showBanner(reason);
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const pad = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const b64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(b64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  async function handleSavePushPrefs() {
+    const prefs = {
+      enabled: true,
+      minPriority: els.notifMinPriority ? els.notifMinPriority.value : 'important',
+      quietHoursEnabled: true,
+      quietStart: (els.quietStart && els.quietStart.value) || '22:00',
+      quietEnd: (els.quietEnd && els.quietEnd.value) || '07:00',
+      allowUrgentInQuietHours: false
+    };
+    try { localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs)); } catch {}
+
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'SET_NOTIF_PREFS', prefs });
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      await Notification.requestPermission().catch(() => {});
+    }
+
+    const vapidKey = els.vapidPublicKey ? els.vapidPublicKey.value.trim() : '';
+    if (state.mode === 'cloud' && vapidKey && typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.ready) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey)
+        });
+        const json = sub.toJSON ? sub.toJSON() : {};
+        const regRes = await supaFetch('/rest/v1/rpc/hub_register_push_subscription', {
+          method: 'POST',
+          body: {
+            p_device_label: 'Celular PWA',
+            p_endpoint: sub.endpoint,
+            p_p256dh: (json.keys && json.keys.p256dh) || '',
+            p_auth_secret_enc: (json.keys && json.keys.auth) || '',
+            p_min_priority: prefs.minPriority,
+            p_quiet_hours_enabled: prefs.quietHoursEnabled,
+            p_quiet_start: prefs.quietStart,
+            p_quiet_end: prefs.quietEnd
+          }
+        });
+        if (regRes && regRes.ok && regRes.subscriptionId) {
+          state.subscriptionId = regRes.subscriptionId;
+          persistSession();
+        }
+      } catch (err) {
+        showBanner(`Preferências salvas, mas Push falhou: ${core.scrubSensitiveText(err.message, 100)}`, true);
+        return;
+      }
+    }
+    showBanner('Preferências de Push e horário de silêncio salvas (tela bloqueada sem dados sensíveis).');
+  }
+
   function loadDemoData() {
+    if (!isLocalhost) return;
     state.statusSnapshot = {
       branch: 'feat/mobile-pwa-central',
       head: 'd1f84ff',
-      ciStatus: 'verde (95/95)',
-      stagingStatus: 'OK',
-      prodStatus: 'oauth-broker v6',
+      ci_status: 'verde (101+)',
+      staging_status: 'OK',
+      prod_status: 'oauth-broker v6',
       blockers: [],
-      nextStep: 'Validar PWA em staging e aprovar migration antes de produção.'
+      next_step: 'Validar migration PWA em staging descartável antes de produção.'
     };
     state.approvals = [
       {
@@ -432,28 +561,30 @@
       }
     ];
     state.events = [
-      { id: 'e1', source: 'github', priority: 'info', sensitivity: 'personal', title: 'CI verde na main', summary: '95/95 testes passando.' },
-      { id: 'e2', source: 'antigravity', priority: 'important', sensitivity: 'personal', title: 'PWA Central pronto para teste local', summary: 'Esqueleto funcional + migration proposta.' },
-      { id: 'e3', source: 'muse', priority: 'info', sensitivity: 'personal', title: 'Polling Google somente leitura', summary: 'Agenda e Gmail operando em modo readonly.' },
-      { id: 'e4', source: 'codex', priority: 'info', sensitivity: 'personal', title: 'Revisão independente concluída', summary: 'Nenhum bloqueio crítico pendente na main.' }
+      { id: 'e1', source: 'github', priority: 'info', sensitivity: 'personal', title: 'CI verde na main (d1f84ff)', summary: 'Suite completa passando.' },
+      { id: 'e2', source: 'antigravity', priority: 'important', sensitivity: 'personal', title: 'PWA Central endurecido (P0)', summary: 'E2EE v2, voz segura e revisão atômica.' },
+      { id: 'e3', source: 'muse', priority: 'info', sensitivity: 'personal', title: 'oauth-broker v6 ativo', summary: 'Polling Google somente leitura sem 5xx.' }
     ];
     enterApp('demo');
     refreshAll();
-    showBanner('Modo Demo Local ativo (nenhuma conta real conectada).');
+    showBanner('Modo Demo Local ativo (somente localhost, nenhuma conta real conectada).');
   }
 
-  // Login real no Supabase Auth (sem service_role, sem token GitHub/OAuth)
   els.loginForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const check = validateConfig(els.cfgUrl.value, els.cfgKey.value);
+    const check = core.validatePwaConfig({
+      supabaseUrl: els.cfgUrl.value,
+      publishableKey: els.cfgKey.value,
+      expectedProjectRef: isLocalhost ? '' : EXPECTED_PROJECT_REF
+    });
     if (!check.ok) {
       showBanner(check.error, true);
       return;
     }
     try {
-      const res = await fetch(`${check.url}/auth/v1/token?grant_type=password`, {
+      const res = await fetch(`${check.supabaseUrl}/auth/v1/token?grant_type=password`, {
         method: 'POST',
-        headers: { apikey: check.key, 'Content-Type': 'application/json' },
+        headers: { apikey: check.publishableKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: els.loginEmail.value.trim(),
           password: els.loginPassword.value
@@ -464,12 +595,15 @@
         showBanner('Falha no login. Confira e-mail, senha e configuração do projeto.', true);
         return;
       }
-      state.supabaseUrl = check.url;
-      state.publishableKey = check.key;
+      state.supabaseUrl = check.supabaseUrl;
+      state.publishableKey = check.publishableKey;
       state.accessToken = data.access_token;
+      state.refreshToken = data.refresh_token || '';
+      state.e2eeSecret = els.e2eePass ? els.e2eePass.value : '';
       els.loginPassword.value = '';
-      // Persiste apenas URL e chave pública (nunca senha)
-      localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify({ url: check.url, key: check.key }));
+      if (els.e2eePass) els.e2eePass.value = '';
+      try { localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify({ url: check.supabaseUrl, key: check.publishableKey })); } catch {}
+      persistSession();
       enterApp('cloud');
       await refreshAll();
       showBanner('Conectado ao Hub com segurança (RLS ativa).');
@@ -478,92 +612,113 @@
     }
   });
 
-  els.demoModeBtn.addEventListener('click', loadDemoData);
-  els.refreshBtn.addEventListener('click', refreshAll);
-  els.cmdSendBtn.addEventListener('click', handleSendCommand);
+  // Editar texto após ditado MANTÉM origem 'voice' até o campo ser completamente esvaziado
+  if (els.cmdInput) {
+    els.cmdInput.addEventListener('input', () => {
+      if (!String(els.cmdInput.value || '').trim()) {
+        resetVoiceState();
+      }
+    });
+  }
+  if (els.voiceConfirmChk) {
+    els.voiceConfirmChk.addEventListener('change', () => {
+      state.voiceConfirmedVisually = Boolean(els.voiceConfirmChk.checked);
+    });
+  }
 
-  els.voiceDictateBtn.addEventListener('click', () => {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      els.voiceHint.textContent = 'Reconhecimento de voz não suportado neste navegador. Use o campo de texto.';
-      return;
-    }
-    const rec = new SpeechRec();
-    rec.lang = 'pt-BR';
-    rec.interimResults = false;
-    els.voiceHint.textContent = 'Ouvindo... fale sua instrução.';
-    rec.onresult = (e) => {
-      const alt = e.results && e.results[0] && e.results[0][0];
-      const transcript = scrub((alt && alt.transcript) || '', 400);
-      const conf = alt && typeof alt.confidence === 'number' ? alt.confidence : null;
-      state.lastVoiceConfidence = conf;
-      els.cmdInput.value = transcript;
-      els.voiceHint.textContent = conf !== null && conf >= 0.8
-        ? 'Transcrição preenchida. Revise e toque em Enviar comando.'
-        : 'Confiança de voz baixa/ausente: revise o texto antes de enviar.';
-    };
-    rec.onerror = () => {
-      els.voiceHint.textContent = 'Não foi possível capturar áudio. Digite o comando no campo acima.';
-    };
-    rec.start();
-  });
+  if (els.demoModeBtn) els.demoModeBtn.addEventListener('click', loadDemoData);
+  if (els.refreshBtn) els.refreshBtn.addEventListener('click', refreshAll);
+  if (els.cmdSendBtn) els.cmdSendBtn.addEventListener('click', handleSendCommand);
+  if (els.saveNotifBtn) els.saveNotifBtn.addEventListener('click', handleSavePushPrefs);
+  if (els.signOutBtn) els.signOutBtn.addEventListener('click', () => performSignOut());
 
-  els.saveNotifBtn.addEventListener('click', async () => {
-    const prefs = {
-      enabled: true,
-      minPriority: els.notifMinPriority.value,
-      quietHoursEnabled: true,
-      quietStart: els.quietStart.value || '22:00',
-      quietEnd: els.quietEnd.value || '07:00'
-    };
-    localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
-    if ('Notification' in window && Notification.permission === 'default') {
-      await Notification.requestPermission().catch(() => {});
-    }
-    showBanner('Preferências de notificação e horário de silêncio salvas (tela bloqueada sem dados sensíveis).');
-  });
-
-  els.signOutBtn.addEventListener('click', async () => {
-    if (state.mode === 'cloud' && state.accessToken) {
-      await fetch(`${state.supabaseUrl}/auth/v1/logout`, {
-        method: 'POST',
-        headers: { apikey: state.publishableKey, Authorization: `Bearer ${state.accessToken}` }
-      }).catch(() => {});
-    }
-    state.accessToken = '';
-    state.mode = 'offline';
-    state.approvals = [];
-    state.events = [];
-    els.authCard.classList.remove('hidden');
-    els.mainArea.classList.add('hidden');
-    els.bottomNav.classList.add('hidden');
-    els.refreshBtn.classList.add('hidden');
-    els.connDot.classList.remove('online');
-    els.modeBadge.textContent = 'Offline';
-    els.modeBadge.className = 'pill';
-    showBanner('Sessão revogada neste dispositivo.');
-  });
+  if (els.voiceDictateBtn) {
+    els.voiceDictateBtn.addEventListener('click', () => {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        els.voiceHint.textContent = 'Reconhecimento de voz não suportado neste navegador. Use o campo de texto.';
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = 'pt-BR';
+      rec.interimResults = false;
+      els.voiceHint.textContent = 'Ouvindo... fale sua instrução.';
+      rec.onresult = (e) => {
+        const alt = e.results && e.results[0] && e.results[0][0];
+        const transcript = core.scrubSensitiveText((alt && alt.transcript) || '', 400);
+        const conf = alt && typeof alt.confidence === 'number' && Number.isFinite(alt.confidence) ? alt.confidence : null;
+        state.commandOrigin = 'voice';
+        state.voiceConfidence = conf;
+        state.voiceConfirmedVisually = false;
+        if (els.voiceConfirmChk) els.voiceConfirmChk.checked = false;
+        els.cmdInput.value = transcript;
+        if (conf === null || conf < 0.8) {
+          if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.remove('hidden');
+          els.voiceHint.textContent = 'Confiança de voz ausente ou baixa: revise o texto e marque a confirmação visual antes de enviar.';
+        } else {
+          if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.add('hidden');
+          els.voiceHint.textContent = 'Transcrição preenchida (confiança alta). Revise e toque em Enviar comando.';
+        }
+      };
+      rec.onerror = () => {
+        els.voiceHint.textContent = 'Não foi possível capturar áudio. Digite o comando no campo acima.';
+      };
+      rec.start();
+    });
+  }
 
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
-  els.timelineFilters.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('.chip');
-    if (!btn) return;
-    state.timelineFilter = btn.dataset.source || 'all';
-    els.timelineFilters.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === btn));
-    renderTimeline();
-  });
+  if (els.timelineFilters) {
+    els.timelineFilters.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.chip');
+      if (!btn) return;
+      state.timelineFilter = btn.dataset.source || 'all';
+      els.timelineFilters.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === btn));
+      renderTimeline();
+    });
+  }
 
-  // Restaura URL/chave pública salva (nunca senha nem token)
+  // Restaura URL/chave pública (nunca senha) e tenta restaurar sessão via refresh_token em sessionStorage
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_CFG_KEY) || 'null');
     if (saved && saved.url) els.cfgUrl.value = saved.url;
     if (saved && saved.key) els.cfgKey.value = saved.key;
   } catch {}
 
-  if ('serviceWorker' in navigator) {
+  try {
+    const sess = JSON.parse(sessionStorage.getItem(SESSION_AUTH_KEY) || 'null');
+    if (sess && sess.url && sess.key && sess.refreshToken) {
+      state.supabaseUrl = sess.url;
+      state.publishableKey = sess.key;
+      state.refreshToken = sess.refreshToken;
+      state.subscriptionId = sess.subscriptionId || '';
+      refreshSessionToken().then((ok) => {
+        if (ok) {
+          enterApp('cloud');
+          refreshAll();
+        } else {
+          clearSessionStorage();
+        }
+      });
+    }
+  } catch {}
+
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+
+  // Hook somente para testes automatizados em VM (sem expor segredos no DOM)
+  window.__musePwaTestApi = {
+    state,
+    handleSendCommand,
+    handleApprovalDecision,
+    handleSavePushPrefs,
+    performSignOut,
+    supaFetch,
+    renderApprovals,
+    renderTimeline
+  };
 })();

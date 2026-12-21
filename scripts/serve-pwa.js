@@ -14,13 +14,22 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
   '.json': 'application/json; charset=utf-8'
+};
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; connect-src 'self' https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'geolocation=(), camera=()'
 };
 
 function startServer() {
   const server = http.createServer((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(405, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Method Not Allowed');
       return;
     }
@@ -28,18 +37,19 @@ function startServer() {
     const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
     const full = path.resolve(PWA_DIR, rel);
     if (!full.startsWith(PWA_DIR + path.sep) && full !== path.join(PWA_DIR, 'index.html')) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Forbidden');
       return;
     }
     fs.readFile(full, (err, content) => {
       if (err) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
         return;
       }
       const ext = path.extname(full).toLowerCase();
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': MIME[ext] || 'application/octet-stream',
         'Cache-Control': 'no-store'
       });
@@ -57,4 +67,4 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { startServer };
+module.exports = { startServer, SECURITY_HEADERS };

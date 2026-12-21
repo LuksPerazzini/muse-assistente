@@ -4,10 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b1120">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; form-action 'self';">
   <title>Muse Central · Mobile PWA</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="icon" href="./icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -30,13 +33,14 @@
       <h2>Entrar no Hub do Muse</h2>
       <p class="muted">Acesso seguro por usuário (RLS). Nunca cole chave <code>service_role</code>, token GitHub ou token OAuth no celular.</p>
       <form id="loginForm" class="list">
-        <input id="cfgUrl" type="url" placeholder="https://SEU-PROJETO.supabase.co" autocomplete="url" required>
+        <input id="cfgUrl" type="url" placeholder="https://uvhcjjyphvcnprxxvwih.supabase.co" autocomplete="url" required>
         <input id="cfgKey" type="text" placeholder="Chave pública (sb_publishable_... ou anon)" autocomplete="off" required>
         <input id="loginEmail" type="email" placeholder="Seu e-mail de login" autocomplete="username" required>
         <input id="loginPassword" type="password" placeholder="Sua senha" autocomplete="current-password" required>
+        <input id="e2eePass" type="password" placeholder="Chave E2EE (somente em memória, nunca salva no disco)" autocomplete="off">
         <div class="row">
           <button type="submit" class="btn primary" style="flex:1;">Conectar ao Hub</button>
-          <button type="button" class="btn" id="demoModeBtn">Demo local</button>
+          <button type="button" class="btn hidden" id="demoModeBtn">Demo local</button>
         </div>
       </form>
     </section>
@@ -68,7 +72,7 @@
       <section class="view" id="view-approvals">
         <div class="card">
           <h2>Aprovações Pendentes</h2>
-          <p class="muted">Toda decisão é validada no servidor via RPC com auditoria. Ações sensíveis nunca executam direto do celular sem regra server-side.</p>
+          <p class="muted">Toda decisão é validada atomicamente no servidor via RPC com auditoria. Pedir correção usa transação atômica e nunca destrói a aprovação se o envio falhar.</p>
           <div class="list" id="approvalsList"></div>
         </div>
       </section>
@@ -93,8 +97,12 @@
       <section class="view" id="view-command">
         <div class="card">
           <h2>Enviar Comando ao Hub</h2>
-          <p class="muted">Instruções remotas entram na fila segura do hub (<code>pwa.instruction</code>) com auditoria.</p>
+          <p class="muted">Instruções remotas são cifradas em <code>e2ee:v2:</code> antes de entrar na fila segura do hub (<code>pwa.instruction</code>).</p>
           <textarea id="cmdInput" placeholder="Ex.: Gerar resumo do último CI ou preparar próxima etapa..."></textarea>
+          <label id="voiceConfirmWrap" class="row hidden" style="font-size:12px;">
+            <input id="voiceConfirmChk" type="checkbox" style="width:auto;">
+            <span>Confirmo visualmente a transcrição de voz acima</span>
+          </label>
           <div class="row">
             <button type="button" class="btn" id="voiceDictateBtn">🎙️ Ditar</button>
             <button type="button" class="btn primary" id="cmdSendBtn" style="flex:1;">Enviar comando</button>
@@ -103,8 +111,9 @@
         </div>
 
         <div class="card">
-          <h2>Notificações &amp; Sessão</h2>
+          <h2>Notificações Push &amp; Sessão</h2>
           <p class="muted">Tela bloqueada nunca mostra conteúdo sensível, códigos ou tokens.</p>
+          <input id="vapidPublicKey" type="text" placeholder="Chave pública VAPID (opcional para ativar Push)">
           <div class="row">
             <label class="muted" for="notifMinPriority">Prioridade mínima:</label>
             <select id="notifMinPriority" style="flex:1;">
@@ -139,6 +148,7 @@
     </nav>
   </div>
 
+  <script src="./pwa-core.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>

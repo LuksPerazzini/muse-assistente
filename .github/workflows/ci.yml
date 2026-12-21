@@ -31,8 +31,8 @@ jobs:
       - name: Syntax check (Node.js)
         run: npm run lint
 
-      - name: Type check Edge Function (Deno)
-        run: deno check supabase/functions/oauth-broker/index.ts
+      - name: Type check Edge Functions (Deno)
+        run: deno check supabase/functions/oauth-broker/index.ts supabase/functions/pwa-push-sender/index.ts
 
       - name: Validate renderer and drawer HTML scripts
         run: npm run check:html

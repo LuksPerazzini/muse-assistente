@@ -1,13 +1,17 @@
--- Proposta de Migration Aditiva: Muse Central Mobile/PWA (21/12/2026)
+-- Proposta de Migration Aditiva: Muse Central Mobile/PWA (21/12/2026 — Revisão P0)
 -- ATENÇÃO: NÃO APLICAR EM PRODUÇÃO SEM APROVAÇÃO EXPLÍCITA DO LUCAS E VALIDAÇÃO EM STAGING.
 -- Segurança:
 --   1. public.project_status_snapshots: cliente authenticated tem APENAS SELECT do próprio dono;
 --      escrita exclusiva via RPC SECURITY DEFINER (service_role).
---   2. public.push_subscriptions: cliente authenticated tem APENAS SELECT do próprio dono;
---      registro e revogação de dispositivo/push via RPCs SECURITY DEFINER com auth.uid().
---   3. Não altera nenhuma tabela da muse-sync nem enfraquece RLS/grants de commands/approvals/audit_log/oauth_*.
---   4. Rollback seguro: DROP TABLE IF EXISTS public.push_subscriptions, public.project_status_snapshots CASCADE;
---      DROP FUNCTION IF EXISTS public.hub_publish_project_status, public.hub_register_push_subscription, public.hub_revoke_push_subscription;
+--   2. public.push_subscriptions: ZERO grants e ZERO policies para anon/authenticated/PUBLIC
+--      (endpoint, p256dh e auth_secret_enc nunca são legíveis pelo cliente); leitura segura de metadados
+--      somente via RPC hub_list_my_mobile_devices() (sem endpoint nem chaves).
+--   3. hub_request_approval_revision: RPC ATÔMICA (trava aprovação + comando, cria pwa.request_revision,
+--      rejeita aprovação e grava auditoria na mesma transação — falha faz rollback completo).
+--   4. Allowlist fechada em hub_submit_command e hub_claim_command ampliada apenas para as duas tools
+--      não-destrutivas de risco 'low': 'pwa.instruction' e 'pwa.request_revision'.
+--   5. Não altera nenhuma tabela da muse-sync nem enfraquece RLS/grants de commands/approvals/audit_log/oauth_*.
+--   6. Rollback seguro: restaurar hub_submit_command/hub_claim_command de 20261214 e dropar novas tabelas/RPCs.
 
 BEGIN;
 
@@ -48,7 +52,7 @@ CREATE POLICY project_status_snapshots_select_own ON public.project_status_snaps
   FOR SELECT TO authenticated
   USING ((SELECT auth.uid()) = user_id);
 
--- ==================== 2. ASSINATURAS PUSH E DISPOSITIVOS MÓVEIS ====================
+-- ==================== 2. ASSINATURAS PUSH (100% FECHADA AO CLIENTE) ====================
 CREATE TABLE IF NOT EXISTS public.push_subscriptions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -81,14 +85,10 @@ END;
 $$;
 
 ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+-- ZERO grants e ZERO policies para PUBLIC, anon e authenticated (somente service_role e RPCs SECURITY DEFINER)
 REVOKE ALL ON TABLE public.push_subscriptions FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON TABLE public.push_subscriptions TO authenticated;
 
-CREATE POLICY push_subscriptions_select_own ON public.push_subscriptions
-  FOR SELECT TO authenticated
-  USING ((SELECT auth.uid()) = user_id);
-
--- Asserção pós-limpeza nas novas tabelas
+-- Asserção pós-limpeza: exatamente 1 policy em project_status_snapshots e 0 policies em push_subscriptions
 DO $$
 DECLARE
   v_total integer;
@@ -104,19 +104,315 @@ BEGIN
   WHERE schemaname = 'public'
     AND tablename IN ('project_status_snapshots', 'push_subscriptions')
     AND NOT (
-      (tablename = 'project_status_snapshots' AND policyname = 'project_status_snapshots_select_own' AND cmd = 'SELECT' AND roles = ARRAY['authenticated']::name[])
-      OR (tablename = 'push_subscriptions' AND policyname = 'push_subscriptions_select_own' AND cmd = 'SELECT' AND roles = ARRAY['authenticated']::name[])
+      tablename = 'project_status_snapshots'
+      AND policyname = 'project_status_snapshots_select_own'
+      AND cmd = 'SELECT'
+      AND roles = ARRAY['authenticated']::name[]
     );
 
-  IF v_total <> 2 OR v_bad > 0 THEN
+  IF v_total <> 1 OR v_bad > 0 THEN
     RAISE EXCEPTION 'Migration abortada: policies divergentes nas tabelas PWA (total=%, bad=%).', v_total, v_bad;
   END IF;
 END;
 $$;
 
--- ==================== 3. RPCs SECURITY DEFINER ====================
+-- ==================== 3. ALLOWLIST COMPLETA EM hub_submit_command E hub_claim_command ====================
+CREATE OR REPLACE FUNCTION public.hub_submit_command(
+  p_tool text,
+  p_params_enc text,
+  p_params_hash text,
+  p_summary_enc text,
+  p_source_channel text DEFAULT 'desktop',
+  p_target_device_id uuid DEFAULT NULL,
+  p_idempotency_key text DEFAULT '',
+  p_expires_at timestamptz DEFAULT NULL,
+  p_provider text DEFAULT NULL,
+  p_force_approval boolean DEFAULT false
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_channel text := CASE WHEN p_source_channel IN ('desktop', 'whatsapp', 'telegram', 'pwa', 'system') THEN p_source_channel ELSE 'desktop' END;
+  v_requires_approval boolean;
+  v_risk_level text;
+  v_initial_status text;
+  v_expires_at timestamptz;
+  v_cmd public.commands%ROWTYPE;
+  v_app public.approvals%ROWTYPE;
+  v_existing public.commands%ROWTYPE;
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
+  END IF;
+  IF p_idempotency_key IS NULL OR length(trim(p_idempotency_key)) < 4 THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Chave de idempotência obrigatória.');
+  END IF;
+  IF p_params_hash IS NULL OR length(trim(p_params_hash)) < 32 THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Hash de parâmetros obrigatório.');
+  END IF;
 
--- 3.1 Publicar snapshot de status (EXCLUSIVO service_role)
+  IF p_tool IN (
+    'tasks.bulk_apply', 'email.send_draft', 'credentials.rotate',
+    'gmail.send_mail', 'gcal.create_event', 'outlook.create_event',
+    'oauth.revoke'
+  ) THEN
+    v_requires_approval := true;
+    v_risk_level := 'high';
+  ELSIF p_tool IN (
+    'tasks.delegate', 'device.request_file', 'device.open_outlook_draft',
+    'gmail.create_draft', 'outlook.create_draft'
+  ) THEN
+    v_requires_approval := true;
+    v_risk_level := 'medium';
+  ELSIF p_tool IN (
+    'email.confirm_sent', 'device.get_status', 'device.search_docs',
+    'pwa.instruction', 'pwa.request_revision'
+  ) THEN
+    v_requires_approval := COALESCE(p_force_approval, false);
+    v_risk_level := 'low';
+  ELSE
+    RETURN jsonb_build_object('ok', false, 'error', 'Ferramenta não permitida.');
+  END IF;
+
+  v_expires_at := COALESCE(p_expires_at, now() + interval '15 minutes');
+  IF v_expires_at > now() + interval '24 hours' THEN
+    v_expires_at := now() + interval '24 hours';
+  END IF;
+
+  v_initial_status := CASE WHEN v_requires_approval THEN 'awaiting_approval' ELSE 'pending' END;
+
+  INSERT INTO public.commands (
+    user_id, tool, params_enc, params_hash, summary_enc,
+    source_channel, target_device_id, status, idempotency_key, expires_at
+  )
+  VALUES (
+    v_uid, p_tool, COALESCE(p_params_enc, ''), trim(p_params_hash), COALESCE(p_summary_enc, ''),
+    v_channel, p_target_device_id, v_initial_status, trim(p_idempotency_key), v_expires_at
+  )
+  ON CONFLICT (user_id, idempotency_key) DO NOTHING
+  RETURNING * INTO v_cmd;
+
+  IF NOT FOUND THEN
+    SELECT * INTO v_existing
+    FROM public.commands
+    WHERE user_id = v_uid AND idempotency_key = trim(p_idempotency_key);
+    RETURN jsonb_build_object('ok', true, 'deduplicated', true, 'command', to_jsonb(v_existing));
+  END IF;
+
+  IF v_requires_approval THEN
+    INSERT INTO public.approvals (
+      user_id, command_id, summary_enc, risk_level, status,
+      tool, provider, params_hash, expires_at
+    )
+    VALUES (
+      v_uid, v_cmd.id, COALESCE(p_summary_enc, ''), v_risk_level, 'pending',
+      p_tool, p_provider, trim(p_params_hash), v_expires_at
+    )
+    RETURNING * INTO v_app;
+  END IF;
+
+  INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
+  VALUES (
+    v_uid, v_cmd.id, 'command.created', v_channel,
+    jsonb_build_object('tool', p_tool, 'status', v_initial_status, 'requiresApproval', v_requires_approval, 'riskLevel', v_risk_level)
+  );
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'deduplicated', false,
+    'command', to_jsonb(v_cmd),
+    'approval', CASE WHEN v_requires_approval THEN to_jsonb(v_app) ELSE NULL END
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.hub_claim_command(
+  p_command_id uuid,
+  p_channel text DEFAULT 'desktop',
+  p_expected_params_hash text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_channel text := CASE WHEN p_channel IN ('desktop', 'whatsapp', 'telegram', 'pwa', 'system') THEN p_channel ELSE 'desktop' END;
+  v_lease uuid := gen_random_uuid();
+  v_cmd public.commands%ROWTYPE;
+  v_exp_id uuid;
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
+  END IF;
+
+  UPDATE public.commands
+  SET status = 'expired'
+  WHERE id = p_command_id
+    AND user_id = v_uid
+    AND status IN ('pending', 'approved')
+    AND expires_at IS NOT NULL
+    AND expires_at <= now()
+  RETURNING id INTO v_exp_id;
+
+  IF FOUND THEN
+    INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
+    VALUES (v_uid, v_exp_id, 'command.expired', v_channel, '{}'::jsonb);
+    RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Comando expirado.');
+  END IF;
+
+  UPDATE public.commands
+  SET status = 'running',
+      execution_lease = v_lease,
+      lease_expires_at = now() + interval '5 minutes',
+      approval_consumed_at = CASE WHEN status = 'approved' THEN now() ELSE approval_consumed_at END
+  WHERE id = p_command_id
+    AND user_id = v_uid
+    AND (expires_at IS NULL OR expires_at > now())
+    AND (p_expected_params_hash IS NULL OR params_hash = p_expected_params_hash)
+    AND (
+      (
+        status = 'approved'
+        AND length(params_hash) >= 32
+        AND EXISTS (
+          SELECT 1 FROM public.approvals a
+          WHERE a.command_id = public.commands.id
+            AND a.user_id = v_uid
+            AND a.tool = public.commands.tool
+            AND a.tool <> ''
+            AND a.params_hash = public.commands.params_hash
+            AND a.status = 'approved'
+            AND a.consumed_at IS NULL
+            AND a.expires_at > now()
+        )
+      )
+      OR (
+        status = 'pending'
+        AND tool IN (
+          'email.confirm_sent', 'device.get_status', 'device.search_docs',
+          'pwa.instruction', 'pwa.request_revision'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.approvals a
+          WHERE a.command_id = public.commands.id
+        )
+      )
+    )
+  RETURNING * INTO v_cmd;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Comando indisponível para execução, sem aprovação válida ou ferramenta não autorizada.');
+  END IF;
+
+  UPDATE public.approvals
+  SET consumed_at = now(), consumed_by = v_channel
+  WHERE command_id = v_cmd.id
+    AND user_id = v_uid
+    AND status = 'approved'
+    AND consumed_at IS NULL;
+
+  INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
+  VALUES (v_uid, v_cmd.id, 'command.claimed', v_channel, jsonb_build_object('tool', v_cmd.tool));
+
+  RETURN jsonb_build_object('ok', true, 'lease', v_lease, 'command', to_jsonb(v_cmd));
+END;
+$$;
+
+-- ==================== 4. RPC ATÔMICA PARA PEDIR CORREÇÃO ====================
+CREATE OR REPLACE FUNCTION public.hub_request_approval_revision(
+  p_approval_id uuid,
+  p_params_enc text,
+  p_params_hash text,
+  p_summary_enc text,
+  p_idempotency_key text,
+  p_channel text DEFAULT 'pwa'
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_channel text := CASE WHEN p_channel IN ('desktop', 'whatsapp', 'telegram', 'pwa', 'system') THEN p_channel ELSE 'pwa' END;
+  v_app public.approvals%ROWTYPE;
+  v_cmd public.commands%ROWTYPE;
+  v_rev_cmd public.commands%ROWTYPE;
+  v_cmd_rows integer;
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
+  END IF;
+  IF p_idempotency_key IS NULL OR length(trim(p_idempotency_key)) < 4 THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Chave de idempotência obrigatória.');
+  END IF;
+  IF p_params_hash IS NULL OR length(trim(p_params_hash)) < 32 THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Hash de parâmetros obrigatório.');
+  END IF;
+  IF p_params_enc IS NULL OR p_params_enc NOT LIKE 'e2ee:v2:%' THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Parâmetros da revisão devem estar cifrados (e2ee:v2).');
+  END IF;
+
+  -- Trava aprovação e comando original antes de qualquer escrita
+  SELECT * INTO v_app FROM public.approvals WHERE id = p_approval_id AND user_id = v_uid FOR UPDATE;
+  IF NOT FOUND OR v_app.status <> 'pending' THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Aprovação não encontrada ou já decidida.');
+  END IF;
+
+  SELECT * INTO v_cmd FROM public.commands WHERE id = v_app.command_id AND user_id = v_uid FOR UPDATE;
+  IF NOT FOUND OR v_cmd.status <> 'awaiting_approval' THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Comando vinculado não está aguardando aprovação.');
+  END IF;
+
+  IF v_app.expires_at <= now() OR (v_cmd.expires_at IS NOT NULL AND v_cmd.expires_at <= now()) THEN
+    RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Esta solicitação expirou.');
+  END IF;
+
+  -- 1) Cria comando de revisão PRIMEIRO; se falhar, toda a transação faz rollback e aprovação permanece intacta
+  INSERT INTO public.commands (
+    user_id, tool, params_enc, params_hash, summary_enc,
+    source_channel, status, idempotency_key, expires_at
+  )
+  VALUES (
+    v_uid, 'pwa.request_revision', p_params_enc, trim(p_params_hash), COALESCE(p_summary_enc, ''),
+    v_channel, 'pending', trim(p_idempotency_key), now() + interval '24 hours'
+  )
+  ON CONFLICT (user_id, idempotency_key) DO NOTHING
+  RETURNING * INTO v_rev_cmd;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Pedido de revisão já registrado para esta chave.');
+  END IF;
+
+  -- 2) Rejeita comando original e aprovação atomicamente na mesma transação
+  UPDATE public.commands
+  SET status = 'rejected'
+  WHERE id = v_cmd.id AND user_id = v_uid AND status = 'awaiting_approval';
+  GET DIAGNOSTICS v_cmd_rows = ROW_COUNT;
+  IF v_cmd_rows <> 1 THEN
+    RAISE EXCEPTION 'Falha atômica ao atualizar comando original.';
+  END IF;
+
+  UPDATE public.approvals
+  SET status = 'rejected', decided_channel = v_channel, decided_at = now()
+  WHERE id = v_app.id AND user_id = v_uid AND status = 'pending';
+
+  INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
+  VALUES (
+    v_uid, v_cmd.id, 'approval.revision_requested', v_channel,
+    jsonb_build_object('approvalId', v_app.id, 'revisionCommandId', v_rev_cmd.id, 'tool', v_cmd.tool)
+  );
+
+  RETURN jsonb_build_object('ok', true, 'approvalId', v_app.id, 'revisionCommandId', v_rev_cmd.id);
+END;
+$$;
+
+-- ==================== 5. RPCs DE STATUS E PUSH ====================
 CREATE OR REPLACE FUNCTION public.hub_publish_project_status(
   p_user_id uuid,
   p_project_key text DEFAULT 'muse-assistente',
@@ -166,7 +462,6 @@ BEGIN
 END;
 $$;
 
--- 3.2 Registrar / atualizar assinatura push do dispositivo autenticado (auth.uid())
 CREATE OR REPLACE FUNCTION public.hub_register_push_subscription(
   p_device_label text,
   p_endpoint text,
@@ -224,7 +519,6 @@ BEGIN
 END;
 $$;
 
--- 3.3 Revogar dispositivo/assinatura push do próprio usuário
 CREATE OR REPLACE FUNCTION public.hub_revoke_push_subscription(
   p_subscription_id uuid
 )
@@ -257,7 +551,43 @@ BEGIN
 END;
 $$;
 
--- ==================== 4. PERMISSÕES ====================
+-- Leitura segura dos próprios dispositivos móveis SEM expor endpoint, p256dh ou auth_secret_enc
+CREATE OR REPLACE FUNCTION public.hub_list_my_mobile_devices()
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_items jsonb;
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'id', id,
+    'deviceLabel', device_label,
+    'minPriority', min_priority,
+    'quietHoursEnabled', quiet_hours_enabled,
+    'quietStart', quiet_start,
+    'quietEnd', quiet_end,
+    'revokedAt', revoked_at,
+    'updatedAt', updated_at
+  ) ORDER BY updated_at DESC), '[]'::jsonb)
+  INTO v_items
+  FROM public.push_subscriptions
+  WHERE user_id = v_uid;
+
+  RETURN jsonb_build_object('ok', true, 'devices', v_items);
+END;
+$$;
+
+-- ==================== 6. PERMISSÕES ====================
+REVOKE ALL ON FUNCTION public.hub_request_approval_revision(uuid, text, text, text, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.hub_request_approval_revision(uuid, text, text, text, text, text) TO authenticated;
+
 REVOKE ALL ON FUNCTION public.hub_publish_project_status(uuid, text, text, text, text, text, text, jsonb, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.hub_publish_project_status(uuid, text, text, text, text, text, text, jsonb, text) TO service_role;
 
@@ -266,5 +596,8 @@ GRANT EXECUTE ON FUNCTION public.hub_register_push_subscription(text, text, text
 
 REVOKE ALL ON FUNCTION public.hub_revoke_push_subscription(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.hub_revoke_push_subscription(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.hub_list_my_mobile_devices() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.hub_list_my_mobile_devices() TO authenticated;
 
 COMMIT;

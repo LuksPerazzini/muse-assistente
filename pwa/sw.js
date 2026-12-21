@@ -1,20 +1,33 @@
-/* Muse Central PWA Service Worker
+/* Muse Central PWA Service Worker (v2)
  * Segurança:
- * - Cacheia SOMENTE o shell estático (nunca respostas de API, tokens ou dados do usuário).
+ * - Cacheia SOMENTE o shell estático versionado (nunca respostas de API, tokens ou dados do usuário).
+ * - Respeita horário de silêncio e prioridade mínima recebidos do app.
  * - Push na tela bloqueada nunca exibe conteúdo sensível, OTP, token ou corpo de e-mail.
  */
 
-const SHELL_CACHE = 'muse-pwa-shell-v1';
+const SHELL_CACHE = 'muse-pwa-shell-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './pwa-core.js',
   './app.js',
   './manifest.webmanifest',
-  './icon.svg'
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 const SECRET_RE = /(bearer\s+[a-z0-9._-]+|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}|ghp_[a-zA-Z0-9]{10,}|ya29\.[a-zA-Z0-9._-]+|\b\d{6,8}\b|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/gi;
+
+let notifPrefs = {
+  enabled: true,
+  minPriority: 'important',
+  quietHoursEnabled: true,
+  quietStart: '22:00',
+  quietEnd: '07:00',
+  allowUrgentInQuietHours: false
+};
 
 function scrubPushText(input, maxLen) {
   return String(input || '')
@@ -24,6 +37,26 @@ function scrubPushText(input, maxLen) {
     .trim()
     .slice(0, maxLen);
 }
+
+function isQuietNow(prefs, now = new Date()) {
+  if (!prefs || !prefs.quietHoursEnabled) return false;
+  const parse = (s, fb) => {
+    const m = String(s || '').match(/^(\d{1,2}):(\d{2})$/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : fb;
+  };
+  const start = parse(prefs.quietStart, 22 * 60);
+  const end = parse(prefs.quietEnd, 7 * 60);
+  const cur = now.getHours() * 60 + now.getMinutes();
+  if (start === end) return false;
+  return start < end ? (cur >= start && cur < end) : (cur >= start || cur < end);
+}
+
+self.addEventListener('message', (event) => {
+  const msg = event && event.data;
+  if (msg && msg.type === 'SET_NOTIF_PREFS' && msg.prefs && typeof msg.prefs === 'object') {
+    notifPrefs = { ...notifPrefs, ...msg.prefs };
+  }
+});
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -43,7 +76,6 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  // Nunca intercepta/cacheia chamadas externas (Supabase, APIs, etc.)
   if (url.origin !== self.location.origin) return;
   event.respondWith(
     caches.match(req).then((cached) => cached || fetch(req))
@@ -58,9 +90,17 @@ self.addEventListener('push', (event) => {
     payload = {};
   }
   const priority = ['urgent', 'important', 'info'].includes(payload.priority) ? payload.priority : 'info';
+  const rank = { info: 1, important: 2, urgent: 3 };
+  const minRank = rank[notifPrefs.minPriority] || 2;
+
+  if (notifPrefs.enabled === false) return;
+  if (rank[priority] < minRank) return;
+  if (isQuietNow(notifPrefs, new Date()) && !(notifPrefs.allowUrgentInQuietHours && priority === 'urgent')) {
+    return;
+  }
+
   const sensitive = payload.sensitivity === 'sensitive' || Boolean(payload.requiresApproval);
   const badge = priority === 'urgent' ? 'Urgente' : priority === 'important' ? 'Importante' : 'Atualização';
-
   const title = `Muse · ${badge}`;
   const body = sensitive
     ? (payload.requiresApproval
@@ -72,8 +112,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: './icon.svg',
-      badge: './icon.svg',
+      icon: './icon-192.png',
+      badge: './icon-192.png',
       tag: `muse-${priority}`,
       data: { url: targetUrl }
     })
