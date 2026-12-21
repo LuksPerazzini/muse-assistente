@@ -442,3 +442,78 @@ test('Tarefa 1.1: failed é terminal (sem novo claim), TTL==lease vira expired, 
   assert.match(rlsSql, /fn-ttl-eq-lease/);
   assert.match(rlsSql, /fn-null-dev-finish/);
 });
+
+test('Tarefa 1.2: zero status sintético em todos os 4 caminhos pós-claim quando finishCommand falha + paridade renew/finish', async () => {
+  const provider = new InMemoryHubProvider();
+  const d1 = await provider.registerDevice({ deviceKey: 't12-d1', name: 'PC 1.2' });
+
+  // Paridade renew/finish: canal 'pwa' recusado e deviceId nulo recusado em renew
+  const pSub = await new CommandEngine(provider).submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't12-par-1' });
+  const pCl = await provider.claimCommand(pSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal((await provider.renewCommandLease(pSub.command.id, pCl.lease, { channel: 'pwa', deviceId: d1.device.id })).ok, false);
+  assert.equal((await provider.renewCommandLease(pSub.command.id, pCl.lease, { channel: 'desktop', deviceId: null })).ok, false);
+  assert.equal((await provider.finishCommand(pSub.command.id, pCl.lease, { status: 'completed', channel: 'pwa', deviceId: d1.device.id })).ok, false);
+  assert.equal((await provider.finishCommand(pSub.command.id, pCl.lease, { status: 'completed', channel: 'desktop', deviceId: d1.device.id })).ok, true);
+
+  // Caminho 1: handler cooperativo lança AbortError após perda de lease + finish falha -> persisted=false, status real 'running'
+  const origRenew = provider.renewCommandLease.bind(provider);
+  const origFinish = provider.finishCommand.bind(provider);
+  provider.renewCommandLease = async () => ({ ok: false, error: 'lease perdido' });
+  provider.finishCommand = async () => ({ ok: false, conflict: true, error: 'db offline' });
+
+  const eng1 = new CommandEngine(provider);
+  eng1.leaseRenewIntervalMs = 20;
+  eng1.registerHandler('device.get_status', async (_p, _c, ctx) => {
+    await waitMs(55);
+    if (ctx && ctx.signal && ctx.signal.aborted) {
+      const err = new Error('Aborted due to lease loss');
+      err.name = 'AbortError';
+      throw err;
+    }
+    return { ok: true };
+  });
+  const sub1 = await eng1.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't12-abort-finish-fail' });
+  const res1 = await eng1.executeCommand(sub1.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(res1.ok, false);
+  assert.equal(res1.persisted, false);
+  assert.equal(res1.unknown, false);
+  assert.equal(res1.leaseLost, true);
+  assert.equal(res1.command.status, 'running', 'AbortError + finish falhando não pode sintetizar status unknown');
+
+  // Caminho 2: handler sucesso + finish('completed') falha (conflict) + finish('unknown') falha -> persisted=false, status real 'running'
+  provider.renewCommandLease = origRenew;
+  const eng2 = new CommandEngine(provider);
+  eng2.registerHandler('device.get_status', async () => ({ ok: true }));
+  const sub2 = await eng2.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't12-ok-both-finish-fail' });
+  const res2 = await eng2.executeCommand(sub2.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(res2.ok, false);
+  assert.equal(res2.persisted, false);
+  assert.equal(res2.unknown, false);
+  assert.equal(res2.command.status, 'running', 'Sucesso + finish completed/unknown falhando não pode sintetizar completed nem unknown');
+
+  // Caminho 3: divergência de params_hash pós-claim + finish('failed') falha -> persisted=false, status real 'running'
+  const origClaim = provider.claimCommand.bind(provider);
+  const sub3 = await eng2.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't12-hash-post-claim-fail' });
+  provider.claimCommand = async (id, opts) => {
+    const cl = await origClaim(id, opts);
+    if (cl.ok) cl.command.params = { tampered: true };
+    return cl;
+  };
+  const res3 = await eng2.executeCommand(sub3.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  provider.claimCommand = origClaim;
+  assert.equal(res3.ok, false);
+  assert.equal(res3.persisted, false);
+  assert.equal(res3.conflict, true);
+  assert.equal(res3.command.status, 'running', 'Hash pós-claim + finish falhando não pode sintetizar failed');
+
+  // Caminho 4: handler retorna { ok: false } + finish('failed') falha -> persisted=false, status real 'running'
+  const eng4 = new CommandEngine(provider);
+  eng4.registerHandler('device.get_status', async () => ({ ok: false, error: 'erro de negócio' }));
+  const sub4 = await eng4.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't12-handler-false-finish-fail' });
+  const res4 = await eng4.executeCommand(sub4.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(res4.ok, false);
+  assert.equal(res4.persisted, false);
+  assert.equal(res4.command.status, 'running', 'Handler ok:false + finish falhando não pode sintetizar failed');
+
+  provider.finishCommand = origFinish;
+});
