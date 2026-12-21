@@ -8,8 +8,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const core = require('../lib/pwa-central.js');
-const { CommandEngine } = require('../lib/command-engine.js');
+const { CommandEngine, computeParamsHash } = require('../lib/command-engine.js');
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
+const { SupabaseHubProvider } = require('../lib/supabase-hub-provider.js');
 const { LocalDeviceAgent } = require('../lib/local-agent.js');
 const { SECURITY_HEADERS } = require('../scripts/serve-pwa.js');
 
@@ -176,10 +177,15 @@ test('PWA Rev-1 & Rev-2: zero window.__musePwaTestApi no build servido e pwa-cor
 
 test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) invalida confiança e confirmação visual', async () => {
   const rpcCalls = [];
+  const secret = 'segredo-e2ee-12345';
+  const sampleEnc = await core.encryptE2eeV2('Evento real cifrado no desktop', secret);
   const harness = createAppVmHarness({
     speechResult: { transcript: 'Gerar resumo do CI', confidence: 0.95 },
     fetchImpl: async (url, opts) => {
       if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt_1', refresh_token: 'rt_1' }) };
+      if (url.includes('/rest/v1/hub_events')) {
+        return { ok: true, status: 200, json: async () => [{ id: 'ev-1', source: 'hub', title_enc: sampleEnc, safe_summary_enc: sampleEnc }] };
+      }
       if (url.includes('/rest/v1/rpc/')) {
         rpcCalls.push({ url, body: JSON.parse(opts.body) });
         return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -187,7 +193,7 @@ test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) inva
       return { ok: true, status: 200, json: async () => [] };
     }
   });
-  await harness.loginViaDom({ e2ee: 'segredo-e2ee-12345' });
+  await harness.loginViaDom({ e2ee: secret });
 
   // 1) Dita com confiança alta 0.95
   harness.elements.get('voiceDictateBtn').dispatchEvent({ type: 'click' });
@@ -204,7 +210,7 @@ test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) inva
   await flushMicrotasks();
   assert.equal(rpcCalls.length, 0);
 
-  // 4) Marca confirmação visual -> envia cifrado e2ee:v2:
+  // 4) Marca confirmação visual -> envia cifrado e2ee:v2: com params_hash compatível com computeParamsHash
   harness.elements.get('voiceConfirmChk').checked = true;
   harness.elements.get('voiceConfirmChk').dispatchEvent({ type: 'change' });
   harness.elements.get('cmdSendBtn').dispatchEvent({ type: 'click' });
@@ -212,6 +218,9 @@ test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) inva
   assert.equal(rpcCalls.length, 1);
   assert.match(rpcCalls[0].body.p_params_enc, /^e2ee:v2:/);
   assert.match(rpcCalls[0].body.p_summary_enc, /^e2ee:v2:/);
+  const decParams = await core.decryptE2eeV2(rpcCalls[0].body.p_params_enc, secret);
+  assert.equal(decParams.ok, true);
+  assert.equal(rpcCalls[0].body.p_params_hash, computeParamsHash(JSON.parse(decParams.text)));
 });
 
 test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto risco exige checkbox reforçado e anti-duplo-clique', async () => {
@@ -285,11 +294,18 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
     allowedProjectRefs: prodOnlyHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
   }).ok, false, 'Host de produção não pode aceitar projeto de staging');
 
-  // Validação estrutural e2ee:v2 + arquivo rollback executável
+  // Validação estrutural canônica e2ee:v2 (RFC 4648) + rollback fora de migrations e autossuficiente
   assert.equal(core.isValidE2eeV2Format('e2ee:v2:iv:ct'), false);
+  assert.equal(core.isValidE2eeV2Format('e2ee:v2:AAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBBBB'), false);
+  assert.equal(core.isValidE2eeV2Format('e2ee:v2:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBB'), false);
+  assert.equal(core.isValidE2eeV2Format('e2ee:v2:AAAAAAAAAAAAAAAA:BB==BBBBBBBBBBBBBBBBBBBB'), false);
   assert.equal(core.isValidE2eeV2Format('e2ee:v2:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBB'), true);
-  const rollbackSql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261221_mobile_pwa_central.rollback.sql'), 'utf8');
+
+  assert.equal(fs.existsSync(path.join(ROOT, 'supabase', 'migrations', '20261221_mobile_pwa_central.rollback.sql')), false);
+  const rollbackSql = fs.readFileSync(path.join(ROOT, 'supabase', 'rollbacks', '20261221_mobile_pwa_central.rollback.sql'), 'utf8');
   assert.match(rollbackSql, /DROP FUNCTION IF EXISTS public\.hub_claim_command\(uuid, text, text, uuid\)/);
+  assert.match(rollbackSql, /CREATE OR REPLACE FUNCTION public\.hub_claim_command\(\s*p_command_id uuid,\s*p_channel text/i);
+  assert.match(rollbackSql, /CREATE OR REPLACE FUNCTION public\.hub_finish_command\(\s*p_command_id uuid,\s*p_lease uuid/i);
   assert.match(rollbackSql, /DROP TABLE IF EXISTS public\.push_subscriptions CASCADE/);
 
   // Headers HTTPS de hospedagem (_headers) e servidor local
@@ -297,12 +313,19 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   assert.match(headersFile, /frame-ancestors 'none'/);
   assert.match(SECURITY_HEADERS['Content-Security-Policy'], /frame-ancestors 'none'/);
 
-  // Push honestamente rotulado como Preview local
+  // Push honesto (sem promessa de push remoto) + SW sem skipWaiting() cego no install + main.js com onRemoteInstruction
   const html = fs.readFileSync(path.join(ROOT, 'pwa', 'index.html'), 'utf8');
-  assert.match(html, /Notificações Push \(Preview local\)/);
+  assert.match(html, /Preferências Locais \(Sem Push Remoto\)/);
+  const swSrc = fs.readFileSync(path.join(ROOT, 'pwa', 'sw.js'), 'utf8');
+  assert.equal(/install[\s\S]*skipWaiting\(\)/.test(swSrc), false, 'SW não pode chamar skipWaiting() cegamente no install');
+  assert.match(swSrc, /SKIP_WAITING/);
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.match(mainSrc, /onRemoteInstruction:\s*async/);
 
-  // Contrato SQL + grants explícitos + script versionado de validação RLS
+  // Contrato SQL + grants explícitos + revogação de escrita direta em devices + script versionado de validação RLS
   const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261221_mobile_pwa_central.sql'), 'utf8');
+  assert.match(sql, /REVOKE ALL ON TABLE public\.devices FROM PUBLIC, anon, authenticated/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.hub_register_device/);
   assert.match(sql, /p_params_enc !~ v_e2ee_re/);
   assert.match(sql, /p_summary_enc !~ v_e2ee_re/);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_claim_command\(uuid, text, text, uuid\) TO authenticated/);
@@ -311,6 +334,136 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
 
   const rlsScript = fs.readFileSync(path.join(ROOT, 'supabase', 'tests', 'pwa_rls_validation.sql'), 'utf8');
   assert.match(rlsScript, /PWA_STAGING_RLS_ALL_PASSED/);
+});
+
+test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider, onRemoteInstruction fail-closed, prova E2EE sem amostra e params_hash verificado', async () => {
+  // 1) Prova E2EE sem amostras NÃO pode liberar como validada
+  const noSampleVer = await core.verifyE2eeSecretAgainstSamples('chave-qualquer-grande-123', []);
+  assert.equal(noSampleVer.ok, false);
+  assert.equal(noSampleVer.verifiedByRecord, false);
+  assert.equal(noSampleVer.unverifiedNoSamples, true);
+
+  // 2) onRemoteInstruction ausente no LocalDeviceAgent deve falhar fechado (nunca marcar completed)
+  const memProv = new InMemoryHubProvider();
+  const memEng = new CommandEngine(memProv);
+  const agentNoHandler = new LocalDeviceAgent({ deviceKey: 'pc-no-handler', deviceName: 'PC Sem Handler', provider: memProv, engine: memEng });
+  const reg0 = await agentNoHandler.register();
+  const sub0 = await memEng.submitCommand({
+    tool: 'pwa.instruction',
+    params: { instruction: 'Teste sem handler', inputMode: 'text' },
+    sourceChannel: 'pwa',
+    targetDeviceId: reg0.device.id,
+    idempotencyKey: 'fn-no-handler-1'
+  });
+  const poll0 = await agentNoHandler.pollAndExecute();
+  assert.equal(poll0.processed, 1);
+  assert.equal(poll0.results[0].ok, false);
+  assert.equal((await memProv.getCommandById(sub0.command.id)).status, 'failed');
+
+  // 3) Integridade: params_hash divergente dos parâmetros decifrados bloqueia execução antes do handler
+  let tamperedHandlerCalled = false;
+  memEng.registerHandler('device.get_status', async () => { tamperedHandlerCalled = true; return { ok: true }; });
+  const subTamper = await memEng.submitCommand({
+    tool: 'device.get_status',
+    params: { check: 'ok' },
+    sourceChannel: 'desktop',
+    targetDeviceId: reg0.device.id,
+    idempotencyKey: 'fn-tamper-1'
+  });
+  const storedCmd = await memProv.getCommandById(subTamper.command.id);
+  storedCmd.params = { check: 'adulterado' };
+  const execTamper = await memEng.executeCommand(subTamper.command.id, { channel: 'desktop', deviceId: reg0.device.id });
+  assert.equal(execTamper.ok, false);
+  assert.equal(tamperedHandlerCalled, false);
+
+  // 4) Caminho real desktop: LocalDeviceAgent -> CommandEngine -> SupabaseHubProvider passa p_device_id em claim/finish e usa RPCs para devices
+  const rpcLog = [];
+  const deviceUuid = '22222222-2222-4222-8222-222222222222';
+  const cmdUuid = '33333333-3333-4333-8333-333333333333';
+  const leaseUuid = '44444444-4444-4444-8444-444444444444';
+  const paramsObj = { instruction: 'Verificar CI', inputMode: 'text' };
+  const fakeRow = {
+    id: cmdUuid,
+    tool: 'pwa.instruction',
+    params_enc: JSON.stringify(paramsObj),
+    params_hash: computeParamsHash(paramsObj),
+    summary_enc: 'Instrução remota',
+    source_channel: 'pwa',
+    target_device_id: deviceUuid,
+    status: 'pending',
+    idempotency_key: 'fn-real-path-1'
+  };
+  const fakeSync = {
+    user: { id: 'user-1' },
+    e2eeKey: Buffer.alloc(32, 1),
+    _encrypt: (s) => String(s),
+    _decrypt: (s) => String(s),
+    supabase: {
+      rpc: async (name, args) => {
+        rpcLog.push({ name, args });
+        if (name === 'hub_register_device') return { data: { ok: true, device: { id: deviceUuid, status: 'online', last_seen_at: new Date().toISOString() } }, error: null };
+        if (name === 'hub_claim_command') return { data: { ok: true, lease: leaseUuid, command: { ...fakeRow, status: 'running' } }, error: null };
+        if (name === 'hub_finish_command') return { data: { ok: true, command: { ...fakeRow, status: args.p_status } }, error: null };
+        return { data: { ok: true }, error: null };
+      },
+      from: (table) => ({
+        select: () => {
+          let wantedStatus = null;
+          const q = {
+            eq: (col, val) => { if (col === 'status') wantedStatus = val; return q; },
+            order: () => q,
+            limit: () => q,
+            maybeSingle: async () => (table === 'commands' ? { data: fakeRow, error: null } : { data: null, error: null }),
+            then: (resolve) => {
+              const rows = table === 'commands' && (!wantedStatus || wantedStatus === fakeRow.status) ? [fakeRow] : [];
+              return Promise.resolve({ data: rows, error: null }).then(resolve);
+            }
+          };
+          return q;
+        },
+        insert: () => ({ select: () => ({ single: async () => ({ data: { id: 'n1' }, error: null }) }) })
+      })
+    }
+  };
+  const supaProv = new SupabaseHubProvider(fakeSync);
+  const supaEng = new CommandEngine(supaProv);
+  const agentReal = new LocalDeviceAgent({
+    deviceKey: 'pc-real-1',
+    deviceName: 'PC Real',
+    provider: supaProv,
+    engine: supaEng,
+    onRemoteInstruction: async (item) => ({ ok: true, received: item.instruction })
+  });
+  await agentReal.register();
+  const pollReal = await agentReal.pollAndExecute();
+  assert.equal(pollReal.processed, 1);
+  assert.equal(pollReal.results[0].ok, true);
+
+  const regCall = rpcLog.find((c) => c.name === 'hub_register_device');
+  const claimCall = rpcLog.find((c) => c.name === 'hub_claim_command');
+  const finishCall = rpcLog.find((c) => c.name === 'hub_finish_command');
+  assert.ok(regCall, 'registerDevice deve usar RPC hub_register_device');
+  assert.equal(claimCall.args.p_device_id, deviceUuid, 'hub_claim_command deve receber p_device_id do LocalDeviceAgent');
+  assert.equal(finishCall.args.p_device_id, deviceUuid, 'hub_finish_command deve receber p_device_id do LocalDeviceAgent');
+
+  // 5) Resumo longo de aprovação (>2500 chars) NÃO sofre truncamento decisório na UI do PWA
+  const longSecret = 'segredo-longo-aprovacao';
+  const tailMarker = 'DESTINATARIO_FINAL_CRITICO_999';
+  const longSummary = `${'Detalhe importante '.repeat(140)}${tailMarker}`;
+  const longSummaryEnc = await core.encryptE2eeV2(longSummary, longSecret);
+  const longHarness = createAppVmHarness({
+    fetchImpl: async (url) => {
+      if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt_1', refresh_token: 'rt_1' }) };
+      if (url.includes('/rest/v1/approvals')) {
+        return { ok: true, status: 200, json: async () => [{ id: '11111111-1111-4111-8111-111111111111', tool: 'gmail.send_mail', risk_level: 'high', summary_enc: longSummaryEnc }] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }
+  });
+  await longHarness.loginViaDom({ e2ee: longSecret });
+  const renderedText = longHarness.collectAllText(longHarness.elements.get('approvalsList'));
+  assert.equal(renderedText.includes(tailMarker), true, 'Resumo de aprovação não pode sofrer truncamento decisório');
+  assert.equal(renderedText.includes('resumo truncado'), false);
 });
 
 test('PWA Rev-1 (Executor Desktop): LocalDeviceAgent processa pwa.instruction e pwa.request_revision na allowlist segura', async () => {

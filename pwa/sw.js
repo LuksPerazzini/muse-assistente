@@ -5,7 +5,7 @@
  * - Push na tela bloqueada nunca exibe conteúdo sensível, OTP, token ou corpo de e-mail.
  */
 
-const SHELL_CACHE = 'muse-pwa-shell-v2';
+const SHELL_CACHE = 'muse-pwa-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -57,11 +57,15 @@ self.addEventListener('message', (event) => {
   if (msg && msg.type === 'SET_NOTIF_PREFS' && msg.prefs && typeof msg.prefs === 'object') {
     notifPrefs = { ...notifPrefs, ...msg.prefs };
   }
+  if (msg && msg.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
+// Atualização segura: NÃO chama self.skipWaiting() no install para não quebrar sessões ativas em andamento.
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS))
   );
 });
 

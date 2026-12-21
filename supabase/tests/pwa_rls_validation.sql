@@ -1,4 +1,4 @@
--- Script versionado de validação RLS / RPC / Contrato e2ee:v2 / Claim seguro / Concorrência
+-- Script versionado de validação RLS / RPC / Devices / Contrato e2ee:v2 canônico / Claim & Finish / Alvos / Concorrência
 -- Executar SOMENTE em Postgres/Supabase de staging descartável (ex.: muse-staging-test),
 -- com role administrativa capaz de SET LOCAL ROLE authenticated/anon.
 -- Pré-requisito: migrations 1..6 + 20261221_mobile_pwa_central.sql aplicadas.
@@ -10,28 +10,32 @@ DECLARE
   v_ub uuid := gen_random_uuid();
   v_dev_a1 uuid := gen_random_uuid();
   v_dev_a2 uuid := gen_random_uuid();
-  v_dev_a_off uuid := gen_random_uuid();
+  v_dev_a_stale uuid := gen_random_uuid();
+  v_dev_a_mobile uuid := gen_random_uuid();
   v_dev_b uuid := gen_random_uuid();
   v_e2ee_ok constant text := 'e2ee:v2:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBB';
   v_denied boolean := false;
   v_res jsonb;
   v_sub jsonb;
+  v_sub_off jsonb;
   v_inst jsonb;
   v_claim jsonb;
+  v_claim_sens jsonb;
   v_b_count integer;
 BEGIN
-  -- 1) Usuários e dispositivos efêmeros na transação
+  -- 1) Usuários e dispositivos iniciais (ainda SEM desktop online/fresco para A)
   INSERT INTO auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token, email_change, email_change_token_new, recovery_token)
   VALUES
-    ('00000000-0000-0000-0000-000000000000', v_ua, 'authenticated', 'authenticated', 'pwa-p1-a@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', ''),
-    ('00000000-0000-0000-0000-000000000000', v_ub, 'authenticated', 'authenticated', 'pwa-p1-b@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '');
+    ('00000000-0000-0000-0000-000000000000', v_ua, 'authenticated', 'authenticated', 'pwa-fn-a@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', ''),
+    ('00000000-0000-0000-0000-000000000000', v_ub, 'authenticated', 'authenticated', 'pwa-fn-b@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '');
 
   INSERT INTO public.devices (id, user_id, device_key, name, platform, device_type, status, last_seen_at)
   VALUES
-    (v_dev_a_off, v_ua, 'dev-a-off', 'PC Offline', 'win32', 'desktop', 'offline', now() - interval '2 hours'),
+    (v_dev_a_stale, v_ua, 'dev-a-stale', 'PC Stale', 'win32', 'desktop', 'online', now() - interval '25 minutes'),
+    (v_dev_a_mobile, v_ua, 'dev-a-mob', 'Celular A', 'ios', 'mobile', 'online', now()),
     (v_dev_b, v_ub, 'dev-b-1', 'PC Outro', 'win32', 'desktop', 'online', now());
 
-  PERFORM public.hub_publish_project_status(v_ua, 'muse-assistente', 'feat/mobile-pwa-central', 'f7ce43b', 'verde', 'OK', 'v6', '[]'::jsonb, 'Validar P1');
+  PERFORM public.hub_publish_project_status(v_ua, 'muse-assistente', 'feat/mobile-pwa-central', 'bf3a52c', 'verde', 'OK', 'v6', '[]'::jsonb, 'Validar bloqueios funcionais');
 
   -- 2) Testes como anon: bloqueado em tabelas e RPCs
   SET LOCAL ROLE anon;
@@ -44,16 +48,32 @@ BEGIN
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: anon leu push_subscriptions!'; END IF;
 
   v_denied := false;
+  BEGIN PERFORM count(*) FROM public.devices; EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: anon leu devices!'; END IF;
+
+  v_denied := false;
   BEGIN PERFORM public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('1', 64), v_e2ee_ok, 'pwa', NULL, 'anon-1'); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: anon executou hub_submit_command!'; END IF;
 
-  -- 3) Perspectiva authenticated usuário A (ainda SEM desktop online)
+  v_denied := false;
+  BEGIN PERFORM public.hub_publish_project_status(v_ua, 'muse-assistente', 'main', 'x', 'x', 'x', 'x', '[]'::jsonb, 'x'); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: anon executou hub_publish_project_status!'; END IF;
+
+  -- 3) Perspectiva authenticated usuário A (sem desktop online/fresco)
   RESET ROLE;
   PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
   SET LOCAL ROLE authenticated;
 
-  -- Escrita direta em project_status_snapshots e leitura direta em push_subscriptions NEGADAS
+  -- Grants: escrita direta em devices, project_status_snapshots, leitura em push_subscriptions e chamada a hub_publish_project_status NEGADAS
+  v_denied := false;
+  BEGIN INSERT INTO public.devices (user_id, device_key, name, platform, device_type, status, last_seen_at) VALUES (v_ua, 'forged-dev', 'Fake PC', 'win32', 'desktop', 'online', now()); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated fabricou linha direta em public.devices!'; END IF;
+
+  v_denied := false;
+  BEGIN UPDATE public.devices SET device_type = 'desktop', status = 'online', last_seen_at = now() WHERE id = v_dev_a_mobile; EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated alterou public.devices diretamente!'; END IF;
+
   v_denied := false;
   BEGIN INSERT INTO public.project_status_snapshots (user_id, branch) VALUES (v_ua, 'hack'); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated inseriu direto em project_status_snapshots!'; END IF;
@@ -62,13 +82,33 @@ BEGIN
   BEGIN PERFORM count(*) FROM public.push_subscriptions; EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated leu push_subscriptions!'; END IF;
 
-  -- Sem desktop online elegível: pwa.instruction falha fechado (sem criar comando pending órfão)
-  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', NULL, 'p1-orphan-1');
+  v_denied := false;
+  BEGIN PERFORM public.hub_publish_project_status(v_ua, 'muse-assistente', 'hack', 'x', 'x', 'x', 'x', '[]'::jsonb, 'x'); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated executou hub_publish_project_status!'; END IF;
+
+  -- RPC hub_register_device impede upgrade mobile->desktop e impede desktop com plataforma mobile
+  v_res := public.hub_register_device('dev-a-mob', 'Fake Upgrade', 'win32', 'desktop', '[]'::jsonb);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu promover mobile para desktop!'; END IF;
+
+  v_res := public.hub_register_device('fake-ios-desk', 'Fake iOS', 'ios', 'desktop', '[]'::jsonb);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device aceitou desktop com platform=ios!'; END IF;
+
+  -- Sem desktop online/fresco: alvo automático, alvo stale, alvo mobile e alvo cross-user DEVEM falhar fechado
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', NULL, 'fn-orphan-auto');
   IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'deviceOffline')::boolean, false) THEN
-    RAISE EXCEPTION 'FALHA: comando pwa.instruction não falhou fechado sem desktop online: %', v_res;
+    RAISE EXCEPTION 'FALHA: pwa.instruction não falhou fechado sem desktop online: %', v_res;
   END IF;
 
-  -- Adiciona 2 desktops online para usuário A
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', v_dev_a_stale, 'fn-target-stale');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou desktop stale!'; END IF;
+
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', v_dev_a_mobile, 'fn-target-mobile');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou alvo mobile!'; END IF;
+
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', v_dev_b, 'fn-target-cross');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou alvo cross-user!'; END IF;
+
+  -- 4) Adiciona 2 desktops online para usuário A -> alvo automático com >1 desktop DEVE exigir escolha explícita
   RESET ROLE;
   INSERT INTO public.devices (id, user_id, device_key, name, platform, device_type, status, last_seen_at)
   VALUES
@@ -79,27 +119,39 @@ BEGIN
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
   SET LOCAL ROLE authenticated;
 
-  -- 4) Rejeições obrigatórias: plaintext, summary_enc puro, e2ee:v2 malformado, bypass canal desktop para pwa.* e bypass canal pwa para tool sensível
-  v_res := public.hub_submit_command('pwa.instruction', '{"plain":true}', repeat('b', 64), v_e2ee_ok, 'pwa', NULL, 'p1-plain-params');
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('m', 64), v_e2ee_ok, 'pwa', NULL, 'fn-multi-desktop');
+  IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'multipleDesktops')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: com 2 desktops online, alvo NULL deveria retornar multipleDesktops: %', v_res;
+  END IF;
+
+  -- 5) Regex canônica base64 RFC 4648 + plaintext + bypass de canal
+  v_res := public.hub_submit_command('pwa.instruction', '{"plain":true}', repeat('b', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-plain-params');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou params_enc em texto puro!'; END IF;
 
-  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('b', 64), 'resumo em texto puro', 'pwa', NULL, 'p1-plain-sum');
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('b', 64), 'resumo em texto puro', 'pwa', v_dev_a1, 'fn-plain-sum');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou summary_enc em texto puro!'; END IF;
 
-  v_res := public.hub_submit_command('pwa.instruction', 'e2ee:v2:iv:ct', repeat('b', 64), v_e2ee_ok, 'pwa', NULL, 'p1-malformed');
-  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou e2ee:v2 malformado!'; END IF;
+  v_res := public.hub_submit_command('pwa.instruction', 'e2ee:v2:AAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBBBB', repeat('b', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-noncanon-iv');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou IV com padding não-canônico!'; END IF;
 
-  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('b', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'p1-bypass-chan');
+  v_res := public.hub_submit_command('pwa.instruction', 'e2ee:v2:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBB', repeat('b', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-noncanon-len');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou ciphertext com comprimento base64 inválido!'; END IF;
+
+  v_res := public.hub_submit_command('pwa.instruction', 'e2ee:v2:AAAAAAAAAAAAAAAA:BB==BBBBBBBBBBBBBBBBBBBB', repeat('b', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-noncanon-midpad');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou padding no meio do base64!'; END IF;
+
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('b', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'fn-bypass-chan');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou pwa.instruction com canal desktop!'; END IF;
 
-  v_res := public.hub_submit_command('gmail.send_mail', v_e2ee_ok, repeat('b', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'p1-bypass-tool');
+  v_res := public.hub_submit_command('gmail.send_mail', v_e2ee_ok, repeat('b', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-bypass-tool');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou gmail.send_mail pelo canal pwa!'; END IF;
 
-  -- 5) Fluxo E2E pwa.instruction -> alvo automático v_dev_a1 -> claim alvo errado (v_dev_a2) negado -> claim PWA negado -> claim v_dev_a1 OK -> 2º claim negado -> finish v_dev_a2 negado -> finish v_dev_a1 OK
-  v_inst := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('c', 64), v_e2ee_ok, 'pwa', NULL, 'p1-inst-ok');
-  IF NOT COALESCE((v_inst->>'ok')::boolean, false) OR ((v_inst->'command')->>'target_device_id')::uuid <> v_dev_a1 THEN
-    RAISE EXCEPTION 'FALHA submit/target pwa.instruction: %', v_inst;
-  END IF;
+  -- 6) Claim & Finish fechados sem p_device_id + lease expirado + alvo/reclamante divergentes
+  v_inst := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('c', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-inst-ok');
+  IF NOT COALESCE((v_inst->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA submit pwa.instruction explícito: %', v_inst; END IF;
+
+  v_res := public.hub_claim_command(((v_inst->'command')->>'id')::uuid, 'desktop', repeat('c', 64), NULL);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_claim_command aceitou p_device_id NULL em pwa.instruction!'; END IF;
 
   v_res := public.hub_claim_command(((v_inst->'command')->>'id')::uuid, 'desktop', repeat('c', 64), v_dev_a2);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: desktop errado v_dev_a2 reivindicou comando de v_dev_a1!'; END IF;
@@ -113,24 +165,63 @@ BEGIN
   v_res := public.hub_claim_command(((v_inst->'command')->>'id')::uuid, 'desktop', repeat('c', 64), v_dev_a1);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: 2º claim duplicado venceu!'; END IF;
 
+  v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', NULL);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_finish_command aceitou p_device_id NULL!'; END IF;
+
   v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a2);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: desktop errado v_dev_a2 finalizou comando de v_dev_a1!'; END IF;
 
   v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
   IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA finish v_dev_a1: %', v_res; END IF;
 
-  -- 6) Revisão atômica + duplicata negada + push register/list/revoke
-  v_sub := public.hub_submit_command('gcal.create_event', v_e2ee_ok, repeat('d', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'p1-gcal-1');
-  v_res := public.hub_request_approval_revision(((v_sub->'approval')->>'id')::uuid, v_e2ee_ok, repeat('e', 64), v_e2ee_ok, 'p1-rev-1', 'pwa');
-  IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA hub_request_approval_revision: %', v_res; END IF;
-  v_res := public.hub_request_approval_revision(((v_sub->'approval')->>'id')::uuid, v_e2ee_ok, repeat('f', 64), v_e2ee_ok, 'p1-rev-2', 'pwa');
+  -- Comando sensível (approved) SEM target_device_id ainda exige p_device_id no claim, e falha com lease expirado no finish
+  v_sub := public.hub_submit_command('gcal.create_event', v_e2ee_ok, repeat('d', 64), v_e2ee_ok, 'desktop', NULL, 'fn-sens-1');
+  PERFORM public.hub_decide_approval(((v_sub->'approval')->>'id')::uuid, 'approved', 'pwa');
+
+  v_res := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('d', 64), NULL);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: comando sensível approved aceitou claim com p_device_id NULL!'; END IF;
+
+  v_claim_sens := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('d', 64), v_dev_a1);
+  IF NOT COALESCE((v_claim_sens->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA claim comando sensível com v_dev_a1: %', v_claim_sens; END IF;
+
+  -- Simula lease expirado e claimed_by_device_id nulo em comando sensível -> finish DEVE recusar ambos
+  RESET ROLE;
+  UPDATE public.commands SET lease_expires_at = now() - interval '1 minute' WHERE id = ((v_sub->'command')->>'id')::uuid;
+  PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  SET LOCAL ROLE authenticated;
+
+  v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_finish_command aceitou lease expirado!'; END IF;
+
+  RESET ROLE;
+  UPDATE public.commands SET lease_expires_at = now() + interval '5 minutes', claimed_by_device_id = NULL WHERE id = ((v_sub->'command')->>'id')::uuid;
+  PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  SET LOCAL ROLE authenticated;
+
+  v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', NULL);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_finish_command aceitou claimed_by_device_id NULL em comando sensível!'; END IF;
+
+  -- 7) Revisão atômica: NÃO faz fallback silencioso quando desktop original fica offline (mesmo com v_dev_a2 online!)
+  v_sub_off := public.hub_submit_command('gcal.create_event', v_e2ee_ok, repeat('e', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'fn-rev-nofb');
+  PERFORM public.hub_mark_device_offline('dev-a-1');
+  v_res := public.hub_request_approval_revision(((v_sub_off->'approval')->>'id')::uuid, v_e2ee_ok, repeat('f', 64), v_e2ee_ok, 'fn-rev-1', 'pwa');
+  IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'deviceOffline')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: revisão fez fallback silencioso para outro desktop: %', v_res;
+  END IF;
+  -- Volta v_dev_a1 online via RPC heartbeat -> agora revisão atômica sucede e duplicata falha
+  PERFORM public.hub_device_heartbeat('dev-a-1');
+  v_res := public.hub_request_approval_revision(((v_sub_off->'approval')->>'id')::uuid, v_e2ee_ok, repeat('f', 64), v_e2ee_ok, 'fn-rev-2', 'pwa');
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA revisão com desktop original online: %', v_res; END IF;
+  v_res := public.hub_request_approval_revision(((v_sub_off->'approval')->>'id')::uuid, v_e2ee_ok, repeat('f', 64), v_e2ee_ok, 'fn-rev-3', 'pwa');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: revisão duplicada aceita!'; END IF;
 
-  -- 7) Cross-user B: 0 linhas em status, decide/revise/claim/finish de A negados
+  -- 8) Cross-user B: isolamento completo
   PERFORM set_config('request.jwt.claim.sub', v_ub::text, true);
   SELECT count(*) INTO v_b_count FROM public.project_status_snapshots;
   IF v_b_count <> 0 THEN RAISE EXCEPTION 'FALHA: usuário B viu % linhas de A!', v_b_count; END IF;
-  v_res := public.hub_decide_approval(((v_sub->'approval')->>'id')::uuid, 'approved', 'pwa');
+  v_res := public.hub_decide_approval(((v_sub_off->'approval')->>'id')::uuid, 'approved', 'pwa');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: usuário B decidiu aprovação de A!'; END IF;
   v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'failed', NULL, 'hack', 'desktop', v_dev_b);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: usuário B finalizou comando de A!'; END IF;

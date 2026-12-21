@@ -2907,6 +2907,35 @@ app.whenReady().then(() => {
       notifyDrawer('drawer:drafts-updated', storage.getEmailDrafts());
       return { ok: true };
     },
+    onRemoteInstruction: async (item) => {
+      if (!storage) return { ok: false, error: 'Storage local indisponível para registrar instrução remota.' };
+      const isRevision = item && item.kind === 'revision';
+      const rawText = isRevision ? String(item.note || '').trim() : String((item && item.instruction) || '').trim();
+      if (!rawText) return { ok: false, error: 'Instrução remota vazia.' };
+      const prefix = isRevision ? '[Revisão PWA]' : '[PWA]';
+      const taskTitle = `${prefix} ${rawText}`.slice(0, 200);
+      const task = storage.addTask(taskTitle, 'alta', 'pwa');
+      notifyDrawer('drawer:tasks-updated', storage.getTasks());
+      broadcastBadge();
+      sendToRenderer('muse:fx', { type: 'info', text: `📱 ${taskTitle.slice(0, 70)}` });
+      try {
+        if (Notification.isSupported()) {
+          const n = new Notification({
+            title: isRevision ? 'Revisão solicitada via PWA' : 'Instrução recebida do PWA',
+            body: rawText.slice(0, 160),
+            icon: LOGO_PATH
+          });
+          n.on('click', () => toggleDrawer('tasks'));
+          n.show();
+        }
+      } catch {}
+      return {
+        ok: true,
+        kind: isRevision ? 'revision' : 'instruction',
+        taskId: task && task.id ? task.id : null,
+        recordedAt: new Date().toISOString()
+      };
+    },
     onAuditError: (err) => logMainError('local-agent', err)
   });
 

@@ -52,17 +52,25 @@
   }
 
   function scrubSensitiveText(text, maxLen = 140) {
-    return String(text || '')
+    const cleaned = String(text || '')
       .replace(/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u061C\uFEFF]/g, '')
       .replace(/[\x00-\x1F\x7F-\x9F]+/g, ' ')
       .replace(/[<>]/g, '')
       .replace(SECRET_SCRUB_RE, '[PROTEGIDO]')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, maxLen);
+      .trim();
+    return Number.isFinite(maxLen) ? cleaned.slice(0, maxLen) : cleaned;
   }
 
-  const E2EE_V2_RE = /^e2ee:v2:[A-Za-z0-9+/]{16}={0,2}:[A-Za-z0-9+/]{22,}={0,2}$/;
+  // RFC 4648 canônico: IV 12B = 16 chars sem '='; ct+tag >=16B = múltiplo de 4 com padding apenas no fim
+  const E2EE_V2_RE = /^e2ee:v2:[A-Za-z0-9+/]{16}:(?:[A-Za-z0-9+/]{4}){5,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$/;
+
+  function stableStringify(value) {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+  }
 
   function isEncryptedEnvelope(value) {
     return typeof value === 'string' && (value.startsWith('e2ee:v2:') || value.startsWith('e2ee:v1:'));
@@ -146,23 +154,21 @@
 
   async function verifyE2eeSecretAgainstSamples(secret, samples = []) {
     const clean = String(secret || '').trim();
-    if (!clean) return { ok: false, error: 'Informe a chave E2EE.' };
+    if (!clean) return { ok: false, verifiedByRecord: false, error: 'Informe a chave E2EE.' };
     const validSamples = (Array.isArray(samples) ? samples : []).filter((s) => isValidE2eeV2Format(s));
-    if (validSamples.length > 0) {
-      for (const sample of validSamples.slice(0, 5)) {
-        const dec = await decryptE2eeV2(sample, clean);
-        if (dec.ok) return { ok: true, verifiedByRecord: true };
-      }
-      return { ok: false, error: 'Chave E2EE incorreta: não foi possível decifrar os registros existentes.' };
+    if (validSamples.length === 0) {
+      return {
+        ok: false,
+        verifiedByRecord: false,
+        unverifiedNoSamples: true,
+        error: 'Sem registros cifrados (e2ee:v2) disponíveis no hub para comprovar que a chave corresponde ao desktop.'
+      };
     }
-    if (clean.length < 8) {
-      return { ok: false, error: 'Sem registros cifrados para validar, a chave E2EE deve ter pelo menos 8 caracteres.' };
+    for (const sample of validSamples.slice(0, 5)) {
+      const dec = await decryptE2eeV2(sample, clean);
+      if (dec.ok) return { ok: true, verifiedByRecord: true };
     }
-    const probe = await encryptE2eeV2('muse-e2ee-probe', clean);
-    const dec = await decryptE2eeV2(probe, clean);
-    return dec.ok && dec.text === 'muse-e2ee-probe'
-      ? { ok: true, verifiedByRecord: false }
-      : { ok: false, error: 'Falha ao validar chave E2EE.' };
+    return { ok: false, verifiedByRecord: false, error: 'Chave E2EE incorreta: não foi possível decifrar os registros existentes.' };
   }
 
   async function formatDisplayField(value, secret, maxLen = 160) {
@@ -310,7 +316,7 @@
    * - `request_correction`: RPC ATÔMICA `hub_request_approval_revision` (cria revisão + rejeita aprovação na mesma transação),
    *   com `p_params_enc` e `p_summary_enc` cifrados em `e2ee:v2:` (nunca texto puro em campo `*_enc`).
    */
-  async function buildApprovalDecisionRequest({ approvalId = '', action = '', correctionNote = '', e2eeSecret = '' } = {}) {
+  async function buildApprovalDecisionRequest({ approvalId = '', action = '', correctionNote = '', e2eeSecret = '', targetDeviceId = null } = {}) {
     const cleanId = String(approvalId || '').trim();
     const cleanAction = String(action || '').trim().toLowerCase();
     if (!UUID_RE.test(cleanId)) return { ok: false, error: 'ID de aprovação inválido.' };
@@ -340,22 +346,27 @@
     }
 
     const paramsObj = { approvalId: cleanId, note: cleanNote };
-    const paramsJson = JSON.stringify(paramsObj);
-    const paramsHash = await sha256Hex(`pwa.request_revision|${paramsJson}`);
+    const paramsJson = stableStringify(paramsObj);
+    const paramsHash = await sha256Hex(paramsJson);
     const paramsEnc = await encryptE2eeV2(paramsJson, e2eeSecret);
-    const summaryEnc = await encryptE2eeV2(`Solicitação de correção (PWA): ${cleanNote.slice(0, 120)}`, e2eeSecret);
+    const summaryEnc = await encryptE2eeV2(`Solicitação de correção (PWA): ${cleanNote}`, e2eeSecret);
+
+    const args = {
+      p_approval_id: cleanId,
+      p_params_enc: paramsEnc,
+      p_params_hash: paramsHash,
+      p_summary_enc: summaryEnc,
+      p_idempotency_key: `pwa-rev-${cleanId}-${paramsHash.slice(0, 12)}`,
+      p_channel: 'pwa'
+    };
+    if (targetDeviceId && UUID_RE.test(String(targetDeviceId).trim())) {
+      args.p_target_device_id = String(targetDeviceId).trim();
+    }
 
     return {
       ok: true,
       rpc: 'hub_request_approval_revision',
-      args: {
-        p_approval_id: cleanId,
-        p_params_enc: paramsEnc,
-        p_params_hash: paramsHash,
-        p_summary_enc: summaryEnc,
-        p_idempotency_key: `pwa-rev-${cleanId}-${paramsHash.slice(0, 12)}`,
-        p_channel: 'pwa'
-      }
+      args
     };
   }
 
@@ -371,6 +382,7 @@
     sttConfidence = null,
     visuallyConfirmed = false,
     e2eeSecret = '',
+    targetDeviceId = null,
     bucketKey = ''
   } = {}) {
     const mode = inputMode === 'voice' ? 'voice' : 'text';
@@ -400,23 +412,28 @@
       inputMode: mode,
       visuallyConfirmed: Boolean(visuallyConfirmed)
     };
-    const paramsJson = JSON.stringify(paramsObj);
-    const paramsHash = await sha256Hex(`pwa.instruction|${paramsJson}`);
+    const paramsJson = stableStringify(paramsObj);
+    const paramsHash = await sha256Hex(paramsJson);
     const paramsEnc = await encryptE2eeV2(paramsJson, e2eeSecret);
-    const summaryEnc = await encryptE2eeV2(`Instrução remota (${mode}): ${cleanText.slice(0, 120)}`, e2eeSecret);
+    const summaryEnc = await encryptE2eeV2(`Instrução remota (${mode}): ${cleanText}`, e2eeSecret);
     const bucket = String(bucketKey || Math.floor(Date.now() / 15_000));
+
+    const args = {
+      p_tool: 'pwa.instruction',
+      p_params_enc: paramsEnc,
+      p_params_hash: paramsHash,
+      p_summary_enc: summaryEnc,
+      p_source_channel: 'pwa',
+      p_idempotency_key: `pwa-cmd-${bucket}-${paramsHash.slice(0, 12)}`
+    };
+    if (targetDeviceId && UUID_RE.test(String(targetDeviceId).trim())) {
+      args.p_target_device_id = String(targetDeviceId).trim();
+    }
 
     return {
       ok: true,
       rpc: 'hub_submit_command',
-      args: {
-        p_tool: 'pwa.instruction',
-        p_params_enc: paramsEnc,
-        p_params_hash: paramsHash,
-        p_summary_enc: summaryEnc,
-        p_source_channel: 'pwa',
-        p_idempotency_key: `pwa-cmd-${bucket}-${paramsHash.slice(0, 12)}`
-      }
+      args
     };
   }
 
@@ -493,6 +510,7 @@
     NOTIFICATION_PRIORITIES,
     APPROVAL_ACTIONS,
     scrubSensitiveText,
+    stableStringify,
     isEncryptedEnvelope,
     isValidE2eeV2Format,
     verifyE2eeSecretAgainstSamples,

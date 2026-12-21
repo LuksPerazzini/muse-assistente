@@ -91,9 +91,9 @@
   }
 
   function updateE2eeBar() {
-    const unlocked = Boolean(state.e2eeSecret);
+    const unlocked = Boolean(state.e2eeSecret && state.e2eeVerified);
     if (els.e2eeStatusPill) {
-      els.e2eeStatusPill.textContent = unlocked ? '🔓 E2EE desbloqueado' : '🔒 E2EE trancado';
+      els.e2eeStatusPill.textContent = unlocked ? '🔓 E2EE verificado' : '🔒 E2EE trancado';
       els.e2eeStatusPill.className = unlocked ? 'pill ok' : 'pill warn';
     }
     if (els.e2eeLockBtn) els.e2eeLockBtn.classList.toggle('hidden', !unlocked);
@@ -222,10 +222,8 @@
       const summary = document.createElement('div');
       summary.className = 'muted';
       if (isReadable) {
-        const cleanFull = core.scrubSensitiveText(dec.text, 2000);
-        summary.textContent = String(dec.text || '').length > 2000
-          ? `${cleanFull}... [resumo truncado — verifique os detalhes completos no desktop antes de aprovar]`
-          : cleanFull;
+        // Sem truncamento decisório: exibe integralmente o resumo decifrado sanitizado
+        summary.textContent = core.scrubSensitiveText(dec.text, Infinity);
       } else {
         summary.textContent = dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.';
       }
@@ -629,11 +627,11 @@
     els.e2eeUnlockBtn.addEventListener('click', async () => {
       const secret = els.e2eeUnlockInput ? els.e2eeUnlockInput.value.trim() : '';
       const check = await core.verifyE2eeSecretAgainstSamples(secret, collectEncryptedSamples());
-      if (!check.ok) {
+      if (!check.ok || !check.verifiedByRecord) {
         state.e2eeSecret = '';
         state.e2eeVerified = false;
         updateE2eeBar();
-        showBanner(check.error, true);
+        showBanner(check.error || 'Chave E2EE não pôde ser comprovada contra registros cifrados.', true);
         return;
       }
       state.e2eeSecret = secret;
@@ -642,9 +640,7 @@
       updateE2eeBar();
       await renderApprovals();
       await renderTimeline();
-      showBanner(check.verifiedByRecord
-        ? 'Chave E2EE verificada contra registros cifrados e desbloqueada em memória.'
-        : 'Chave E2EE validada e desbloqueada em memória.');
+      showBanner('Chave E2EE verificada contra registros cifrados e desbloqueada em memória.');
     });
   }
 
@@ -697,7 +693,7 @@
       await refreshAll();
       if (rawE2ee) {
         const ver = await core.verifyE2eeSecretAgainstSamples(rawE2ee, collectEncryptedSamples());
-        if (ver.ok) {
+        if (ver.ok && ver.verifiedByRecord) {
           state.e2eeSecret = rawE2ee;
           state.e2eeVerified = true;
           updateE2eeBar();
@@ -707,7 +703,7 @@
           state.e2eeSecret = '';
           state.e2eeVerified = false;
           updateE2eeBar();
-          showBanner(`Conectado ao Hub, mas chave E2EE recusada: ${ver.error}`, true);
+          showBanner(`Conectado ao Hub, mas chave E2EE não liberada: ${ver.error}`, true);
           return;
         }
       }
@@ -829,6 +825,17 @@
   } catch {}
 
   if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      if (!reg || typeof reg.addEventListener !== 'function') return;
+      reg.addEventListener('updatefound', () => {
+        const worker = reg.installing;
+        if (!worker || typeof worker.addEventListener !== 'function') return;
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+            showBanner('Nova versão do Muse Central pronta. Feche e reabra ou atualize quando desejar.');
+          }
+        });
+      });
+    }).catch(() => {});
   }
 })();
