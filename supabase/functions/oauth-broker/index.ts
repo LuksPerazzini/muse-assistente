@@ -30,14 +30,18 @@ function jsonRes(body: Record<string, unknown>, status = 200) {
 
 function htmlRes(title: string, message: string, status = 200) {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
-  return new Response(
-    `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(title)}</title>
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(title)}</title>
     <style>body{font-family:Segoe UI,sans-serif;background:#0b1120;color:#e5e7eb;display:grid;place-items:center;height:100vh;margin:0}
     .card{background:#111827;border:1px solid #334155;border-radius:16px;padding:28px;max-width:420px;text-align:center}
     h1{font-size:18px;margin:0 0 10px}p{font-size:13px;color:#94a3b8;line-height:1.5}</style></head>
-    <body><div class="card"><h1>${esc(title)}</h1><p>${esc(message)}</p></div></body></html>`,
-    { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-  );
+    <body><div class="card"><h1>${esc(title)}</h1><p>${esc(message)}</p></div></body></html>`;
+  return new Response(new TextEncoder().encode(html), {
+    status,
+    headers: new Headers({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store'
+    })
+  });
 }
 
 function b64url(bytes: Uint8Array): string {
