@@ -400,9 +400,10 @@ BEGIN
     IF NOT v_device_ok THEN RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo reclamante inválido, não-desktop ou offline.'); END IF;
   END IF;
 
-  -- Expira pending/approved vencidos
+  -- Expira pending/approved vencidos (respeitando target_device_id antes de mutar estado)
   UPDATE public.commands SET status = 'expired'
   WHERE id = p_command_id AND user_id = v_uid AND status IN ('pending', 'approved')
+    AND (target_device_id IS NULL OR (p_device_id IS NOT NULL AND target_device_id = p_device_id))
     AND expires_at IS NOT NULL AND expires_at <= now()
   RETURNING id INTO v_exp_id;
   IF FOUND THEN
@@ -410,7 +411,8 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Comando expirado.');
   END IF;
 
-  -- Comando sensível OU não-reclaimável (inclui email.confirm_sent) cujo lease expirou NUNCA reexecuta automaticamente -> vira 'unknown'
+  -- Comando sensível OU não-reclaimável (inclui email.confirm_sent) cujo lease expirou NUNCA reexecuta -> vira 'unknown'
+  -- Valida target_device_id ANTES de mutar estado para evitar interferência de outro desktop
   UPDATE public.commands
   SET status = 'unknown',
       error_message = 'Lease expirado em comando sensível/não-reclaimável; resultado desconhecido.',
@@ -419,6 +421,7 @@ BEGIN
   WHERE id = p_command_id
     AND user_id = v_uid
     AND status = 'running'
+    AND (target_device_id IS NULL OR (p_device_id IS NOT NULL AND target_device_id = p_device_id))
     AND lease_expires_at IS NOT NULL
     AND lease_expires_at <= now()
     AND (
@@ -430,6 +433,28 @@ BEGIN
     INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
     VALUES (v_uid, v_unk_id, 'command.lease_expired_unknown', p_channel, jsonb_build_object('deviceId', p_device_id));
     RETURN jsonb_build_object('ok', false, 'unknown', true, 'error', 'Lease de comando sensível/não-reclaimável expirou; marcado como unknown sem reexecução automática.');
+  END IF;
+
+  -- Comando idempotente em running cujo lease E expires_at (TTL) venceram (ex.: TTL == 5 min) -> sai de running para 'expired'
+  UPDATE public.commands
+  SET status = 'expired',
+      execution_lease = NULL,
+      lease_expires_at = NULL
+  WHERE id = p_command_id
+    AND user_id = v_uid
+    AND status = 'running'
+    AND approval_consumed_at IS NULL
+    AND (target_device_id IS NULL OR (p_device_id IS NOT NULL AND target_device_id = p_device_id))
+    AND lease_expires_at IS NOT NULL
+    AND lease_expires_at <= now()
+    AND expires_at IS NOT NULL
+    AND expires_at <= now()
+    AND tool IN ('device.get_status', 'device.search_docs', 'pwa.instruction', 'pwa.request_revision')
+  RETURNING id INTO v_exp_id;
+  IF FOUND THEN
+    INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
+    VALUES (v_uid, v_exp_id, 'command.expired', p_channel, jsonb_build_object('fromRunning', true, 'deviceId', p_device_id));
+    RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Comando em execução expirou (lease e TTL vencidos).');
   END IF;
 
   SELECT (status = 'running') INTO v_was_reclaim FROM public.commands WHERE id = p_command_id AND user_id = v_uid;
@@ -578,7 +603,7 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'idempotent', false, 'command', to_jsonb(v_cmd));
   END IF;
 
-  -- Verifica se o comando tem mesmo lease expirado -> permite transição explícita para 'unknown' (nunca 'completed' com lease vencido)
+  -- Verifica se o comando tem mesmo lease expirado -> permite transição explícita para 'unknown' (inclusive par nulo em tools seguras/órfãs)
   IF p_status = 'unknown' THEN
     UPDATE public.commands
     SET status = 'unknown',
@@ -588,7 +613,10 @@ BEGIN
         lease_expires_at = NULL
     WHERE id = p_command_id AND user_id = v_uid AND status = 'running' AND execution_lease = p_lease
       AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
-      AND claimed_by_device_id IS NOT NULL AND p_device_id IS NOT NULL AND claimed_by_device_id = p_device_id
+      AND (
+        (claimed_by_device_id IS NOT NULL AND p_device_id IS NOT NULL AND claimed_by_device_id = p_device_id)
+        OR (claimed_by_device_id IS NULL AND p_device_id IS NULL AND target_device_id IS NULL AND tool IN ('email.confirm_sent', 'device.get_status', 'device.search_docs'))
+      )
     RETURNING * INTO v_cmd;
     IF FOUND THEN
       INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
@@ -597,16 +625,17 @@ BEGIN
     END IF;
   END IF;
 
-  -- Finish idempotente em retry de rede: exige EXATAMENTE o mesmo lease finalizador + mesmo status + mesmo dispositivo
+  -- Finish idempotente em retry de rede: exige EXATAMENTE o mesmo lease finalizador + mesmo status + dispositivo consistente
   SELECT * INTO v_existing
   FROM public.commands
   WHERE id = p_command_id AND user_id = v_uid
     AND status = p_status
     AND status IN ('completed', 'failed', 'unknown')
     AND last_finished_lease = p_lease
-    AND claimed_by_device_id IS NOT NULL
-    AND p_device_id IS NOT NULL
-    AND claimed_by_device_id = p_device_id;
+    AND (
+      (claimed_by_device_id IS NOT NULL AND p_device_id IS NOT NULL AND claimed_by_device_id = p_device_id)
+      OR (claimed_by_device_id IS NULL AND p_device_id IS NULL AND target_device_id IS NULL AND tool IN ('email.confirm_sent', 'device.get_status', 'device.search_docs'))
+    );
   IF FOUND THEN
     RETURN jsonb_build_object('ok', true, 'idempotent', true, 'command', to_jsonb(v_existing));
   END IF;

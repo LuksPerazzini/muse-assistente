@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const {
   COMMAND_STATUSES,
@@ -13,6 +15,10 @@ const {
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
 const { SupabaseHubProvider } = require('../lib/supabase-hub-provider.js');
 const { LocalDeviceAgent } = require('../lib/local-agent.js');
+const { installElectronMock, makeTempDir, cleanupTempDir } = require('./helpers.js');
+
+installElectronMock();
+const { MuseStorage } = require('../storage.js');
 
 function waitMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,6 +29,7 @@ test('Tarefa 1.1: contrato explícito de estados e transições válidas/inváli
     assert.equal(COMMAND_STATUSES.has(st), true, `Estado obrigatório ausente: ${st}`);
   }
   assert.equal(TERMINAL_STATUSES.has('completed'), true);
+  assert.equal(TERMINAL_STATUSES.has('failed'), true);
   assert.equal(TERMINAL_STATUSES.has('unknown'), true);
   assert.equal(TERMINAL_STATUSES.has('expired'), true);
   assert.equal(TERMINAL_STATUSES.has('rejected'), true);
@@ -319,4 +326,119 @@ test('Tarefa 1.6 & 1.7: finish idempotente só com mesmo device+lease+status; fi
   assert.ok(rpcCalls.some((c) => c.name === 'hub_claim_command' && c.args.p_device_id === devId));
   assert.ok(rpcCalls.some((c) => c.name === 'hub_renew_command_lease' && c.args.p_lease === newLease && c.args.p_device_id === devId));
   assert.ok(rpcCalls.some((c) => c.name === 'hub_finish_command' && c.args.p_lease === newLease && c.args.p_status === 'completed'));
+});
+
+test('Tarefa 1.1: failed é terminal (sem novo claim), TTL==lease vira expired, target order protege unknown, par device nulo consistente, dedup pós-efeito colateral e sem unknown sintético', async (t) => {
+  let fakeNow = Date.parse('2026-12-21T16:35:00Z');
+  const provider = new InMemoryHubProvider({ now: () => fakeNow });
+  const engine = new CommandEngine(provider, { now: () => fakeNow });
+  const d1 = await provider.registerDevice({ deviceKey: 't11-d1', name: 'PC 1' });
+  const d2 = await provider.registerDevice({ deviceKey: 't11-d2', name: 'PC 2' });
+
+  // 1) failed é terminal: executeCommand curto-circuita sem chamar claimCommand
+  engine.registerHandler('device.get_status', async () => ({ ok: false, error: 'falha controlada' }));
+  const fSub = await engine.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't11-failed-term' });
+  const fExec = await engine.executeCommand(fSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(fExec.ok, false);
+  assert.equal((await provider.getCommandById(fSub.command.id)).status, 'failed');
+
+  let claimCalledOnFailed = false;
+  const origClaim = provider.claimCommand.bind(provider);
+  provider.claimCommand = async (...args) => { claimCalledOnFailed = true; return origClaim(...args); };
+  const fRetry = await engine.executeCommand(fSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(fRetry.ok, false);
+  assert.equal(fRetry.alreadyExecuted, true);
+  assert.equal(claimCalledOnFailed, false, 'Comando failed não pode disparar novo claim');
+  provider.claimCommand = origClaim;
+
+  // 2) TTL == lease (device.get_status tem ttlMs=5min == lease 5min): após 6min sai de running para expired (nunca preso em running!)
+  const ttlSub = await engine.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't11-ttl-eq-lease' });
+  await provider.claimCommand(ttlSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  fakeNow += 6 * 60 * 1000;
+  const ttlRec = await provider.claimCommand(ttlSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(ttlRec.ok, false);
+  assert.equal(ttlRec.expired, true);
+  assert.equal((await provider.getCommandById(ttlSub.command.id)).status, 'expired');
+
+  // 3) Target order antes de forçar unknown em expirado: d2 NÃO pode forçar unknown em comando de d1
+  const ordSub = await engine.submitCommand({ tool: 'email.confirm_sent', params: { draftId: 'dr-1', subject: 'S' }, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't11-target-order' });
+  await provider.claimCommand(ordSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  fakeNow += 6 * 60 * 1000;
+  const wrongDevAttempt = await provider.claimCommand(ordSub.command.id, { channel: 'desktop', deviceId: d2.device.id });
+  assert.equal(wrongDevAttempt.ok, false);
+  assert.equal(Boolean(wrongDevAttempt.unknown), false);
+  assert.equal((await provider.getCommandById(ordSub.command.id)).status, 'running', 'Desktop errado não pode mutar estado de d1 para unknown');
+  const rightDevAttempt = await provider.claimCommand(ordSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(rightDevAttempt.unknown, true);
+  assert.equal((await provider.getCommandById(ordSub.command.id)).status, 'unknown');
+
+  // 4) Par device nulo consistente (email.confirm_sent órfão): finish('unknown') expirado + retry idempotente aceitos
+  const nullSub = await engine.submitCommand({ tool: 'email.confirm_sent', params: { draftId: 'dr-null', subject: 'N' }, sourceChannel: 'desktop', targetDeviceId: null, idempotencyKey: 't11-null-dev-fin' });
+  const nullClaim = await provider.claimCommand(nullSub.command.id, { channel: 'desktop', deviceId: null });
+  fakeNow += 6 * 60 * 1000;
+  const nullUnk = await provider.finishCommand(nullSub.command.id, nullClaim.lease, { status: 'unknown', errorMessage: 'exp', channel: 'desktop', deviceId: null });
+  assert.equal(nullUnk.ok, true);
+  const nullIdem = await provider.finishCommand(nullSub.command.id, nullClaim.lease, { status: 'unknown', errorMessage: 'exp', channel: 'desktop', deviceId: null });
+  assert.equal(nullIdem.ok, true);
+  assert.equal(nullIdem.idempotent, true);
+
+  // 5) Dedup real de pwa.instruction pós-efeito colateral em MuseStorage ANTES do finish (crash-after-write)
+  const tmpDir = makeTempDir();
+  t.after(() => cleanupTempDir(tmpDir));
+  const realStorage = new MuseStorage(tmpDir);
+  const dedupAgent = new LocalDeviceAgent({
+    deviceKey: 't11-dedup-pc',
+    deviceName: 'PC Dedup',
+    provider,
+    engine,
+    now: () => fakeNow,
+    onRemoteInstruction: async (item) => {
+      realStorage.addTask({ title: `[PWA] ${item.instruction}`, priority: 'high', due: 'pwa', commandId: item.commandId });
+      return { ok: true, count: realStorage.getTasks().length };
+    }
+  });
+  await dedupAgent.register();
+  const pwaSub = await engine.submitCommand({
+    tool: 'pwa.instruction',
+    params: { instruction: 'Criar tarefa idempotente única', inputMode: 'text' },
+    sourceChannel: 'pwa',
+    targetDeviceId: dedupAgent.deviceId,
+    idempotencyKey: 't11-crash-after-side-effect'
+  });
+  // Simula claim -> efeito colateral gravado em disco -> crash ANTES de finishCommand
+  await provider.claimCommand(pwaSub.command.id, { channel: 'desktop', deviceId: dedupAgent.deviceId });
+  realStorage.addTask({ title: '[PWA] Criar tarefa idempotente única', priority: 'high', due: 'pwa', commandId: pwaSub.command.id });
+  assert.equal(realStorage.getTasks().length, 1);
+
+  // Lease expira -> polling faz reclaim -> reexecuta handler -> MuseStorage deduplica por commandId -> 1 única tarefa + completed!
+  fakeNow += 6 * 60 * 1000;
+  const dedupPoll = await dedupAgent.pollAndExecute();
+  assert.equal(dedupPoll.processed, 1);
+  assert.equal(dedupPoll.results[0].ok, true);
+  assert.equal(realStorage.getTasks().length, 1, 'Reclaim após efeito colateral não pode duplicar tarefa no disco');
+  assert.equal((await provider.getCommandById(pwaSub.command.id)).status, 'completed');
+
+  // 6) Sem unknown sintético quando finishCommand('unknown') falha após perda de lease
+  const synthEng = new CommandEngine(provider, { now: () => fakeNow });
+  synthEng.leaseRenewIntervalMs = 20;
+  const origRenew = provider.renewCommandLease.bind(provider);
+  const origFinish = provider.finishCommand.bind(provider);
+  provider.renewCommandLease = async () => ({ ok: false, error: 'lost' });
+  provider.finishCommand = async () => ({ ok: false, conflict: true, error: 'db unreachable' });
+  synthEng.registerHandler('device.get_status', async () => { await waitMs(55); return { ok: true }; });
+  const synthSub = await synthEng.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: d1.device.id, idempotencyKey: 't11-no-synth-unknown' });
+  const synthRes = await synthEng.executeCommand(synthSub.command.id, { channel: 'desktop', deviceId: d1.device.id });
+  assert.equal(synthRes.ok, false);
+  assert.equal(synthRes.persisted, false, 'Não deve alegar unknown persistido quando finishCommand falhar');
+  assert.equal(synthRes.command.status, 'running');
+  provider.renewCommandLease = origRenew;
+  provider.finishCommand = origFinish;
+
+  // 7) Paridade SQL verificada contra 20261221_mobile_pwa_central.sql e pwa_rls_validation.sql
+  const migSql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', '20261221_mobile_pwa_central.sql'), 'utf8');
+  assert.match(migSql, /fromRunning/);
+  assert.match(migSql, /last_finished_lease = p_lease/);
+  const rlsSql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'tests', 'pwa_rls_validation.sql'), 'utf8');
+  assert.match(rlsSql, /fn-ttl-eq-lease/);
+  assert.match(rlsSql, /fn-null-dev-finish/);
 });

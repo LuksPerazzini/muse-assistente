@@ -7,12 +7,12 @@
 | Campo | Valor |
 |---|---|
 | **Branch** | `feat/mobile-pwa-central` |
-| **Commit base revisado** | `09986fc` (esta evidência corresponde aos arquivos finais commitados neste HEAD) |
+| **Commit base revisado** | `833fd05` (atualizado na Tarefa 1.1 com paridade TTL/lease, target order e par device nulo) |
 | **Projeto Supabase (descartável)** | `muse-staging-test` (`ref: gzihhrnebuzvsbicqnyf`) — **produção (`uvhcjjyphvcnprxxvwih`) intocada** |
-| **Timestamp da execução** | `2026-12-21T18:22:00Z` (`2026-12-21 15:22 BRT`) |
-| **SHA-256 `supabase/migrations/20261221_mobile_pwa_central.sql`** | `FC7B35D292243C8848D4A5CEA3B5F3F81CE0624FC1E7BBD3ACD06617E2C633F3` |
+| **Timestamp da execução** | `2026-12-21T19:40:00Z` (`2026-12-21 16:40 BRT`) |
+| **SHA-256 `supabase/migrations/20261221_mobile_pwa_central.sql`** | `43A7DBB8B90E829B0362EC81AFBEFD5656086E9C2CDA2E5796F17BE553BF1113` |
 | **SHA-256 `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql`** | `0D14296A8C0F142D1697B6D8F658DECB38A1388D4C50D6907C5619A7867DFA80` |
-| **SHA-256 `supabase/tests/pwa_rls_validation.sql`** | `BD7B0259F73C8D5B4EE62F07414C79B2C2DC90829AAC4348B1E52F13761A18AD` |
+| **SHA-256 `supabase/tests/pwa_rls_validation.sql`** | `874C51B2A56B756CF49451DCAFDDE27B5C597649912B3C73C7C3F0476F23E985` |
 
 ## 2. Resultados Executados no Staging Descartável (`gzihhrnebuzvsbicqnyf`)
 
@@ -22,8 +22,9 @@
 2. **Rollback Real com `COMMIT` + Smoke Desktop Legado:**
    - Rollback `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql` executado com `BEGIN; ... COMMIT;` em `gzihhrnebuzvsbicqnyf`.
    - Smoke pós-rollback (escrita legada em `public.devices` + `hub_submit_command` + `hub_claim_command(3)` + `hub_finish_command(6)`): **`LEGACY_DESKTOP_POST_ROLLBACK_COMMIT_PASSED`**.
-3. **Reaplicação Limpa da `20261221` pós-rollback:**
-   - Saída: `{"reapplied": true, "hasLastFinishedLease": true}`.
+3. **Reaplicação Limpa da `20261221` pós-rollback + Validação Tarefa 1.1:**
+   - Reaplicação: `{"reapplied": true, "hasLastFinishedLease": true}`.
+   - Novos cenários Tarefa 1.1 executados em `gzihhrnebuzvsbicqnyf` (zero resíduo): **`TAREFA_1_1_STAGING_ALL_PASSED`** — comprovou: (a) ordem de `target_device_id` antes de forçar `unknown` (desktop errado recusado sem mutar estado); (b) `running` idempotente com lease expirado e `expires_at` vencido (`TTL == lease`) saindo de `running` para `expired`; (c) par `claimed_by_device_id IS NULL` / `p_device_id IS NULL` consistente em `hub_finish_command` (`unknown` expirado + retry idempotente com `last_finished_lease`).
 
 ## 3. Fronteira de Confiança e Pendências Declaradas
 

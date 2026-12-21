@@ -204,7 +204,8 @@ BEGIN
   v_res := public.hub_register_device('dev-a-1', 'PC Principal', 'linux', 'desktop', '[]'::jsonb, 'e2ee:v2:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDDDDDDDDDD');
   IF (v_res->'device')->>'platform' <> 'win32' THEN RAISE EXCEPTION 'FALHA: hub_register_device sobrescreveu platform!'; END IF;
 
-  -- email.confirm_sent (não-reclaimável) com lease expirado vira unknown (nunca reclaim)
+  -- email.confirm_sent (não-reclaimável) com lease expirado -> target errado (v_dev_a2) NÃO pode forçar unknown;
+  -- target correto (v_dev_a1) transita para unknown!
   v_sub := public.hub_submit_command('email.confirm_sent', v_e2ee_ok, repeat('6', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'fn-confirm-sent-exp');
   v_claim := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('6', 64), v_dev_a1);
   RESET ROLE;
@@ -212,9 +213,43 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
   SET LOCAL ROLE authenticated;
+  v_res := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('6', 64), v_dev_a2);
+  IF COALESCE((v_res->>'ok')::boolean, false) OR COALESCE((v_res->>'unknown')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: desktop errado v_dev_a2 forçou unknown em comando de v_dev_a1: %', v_res;
+  END IF;
   v_res := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('6', 64), v_dev_a1);
   IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'unknown')::boolean, false) THEN
-    RAISE EXCEPTION 'FALHA: email.confirm_sent com lease expirado deveria virar unknown: %', v_res;
+    RAISE EXCEPTION 'FALHA: email.confirm_sent expirado deveria virar unknown para v_dev_a1: %', v_res;
+  END IF;
+
+  -- Idempotente em running com lease expirado E expires_at vencido (TTL == lease) -> sai de running para 'expired'
+  v_sub := public.hub_submit_command('device.get_status', v_e2ee_ok, repeat('5', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'fn-ttl-eq-lease');
+  v_claim := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('5', 64), v_dev_a1);
+  RESET ROLE;
+  UPDATE public.commands SET lease_expires_at = now() - interval '1 minute', expires_at = now() - interval '1 minute' WHERE id = ((v_sub->'command')->>'id')::uuid;
+  PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  SET LOCAL ROLE authenticated;
+  v_res := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('5', 64), v_dev_a1);
+  IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'expired')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: running idempotente com lease+TTL vencidos deveria virar expired: %', v_res;
+  END IF;
+
+  -- Par nulo consistente (email.confirm_sent órfão sem target/device): finish('unknown') expirado + retry idempotente aceitos
+  v_sub := public.hub_submit_command('email.confirm_sent', v_e2ee_ok, repeat('4', 64), v_e2ee_ok, 'desktop', NULL, 'fn-null-dev-finish');
+  v_claim := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('4', 64), NULL);
+  RESET ROLE;
+  UPDATE public.commands SET lease_expires_at = now() - interval '1 minute' WHERE id = ((v_sub->'command')->>'id')::uuid;
+  PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  SET LOCAL ROLE authenticated;
+  v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'unknown', NULL, 'expirado órfão', 'desktop', NULL);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'leaseExpired')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: finish(unknown) com par device nulo deveria ser aceito: %', v_res;
+  END IF;
+  v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'unknown', NULL, 'expirado órfão', 'desktop', NULL);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'idempotent')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: finish idempotente com par device nulo falhou: %', v_res;
   END IF;
 
   -- Renovação de lease (hub_renew_command_lease) e transição unknown em lease expirado de comando sensível
