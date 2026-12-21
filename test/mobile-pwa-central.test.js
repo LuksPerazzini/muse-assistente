@@ -228,7 +228,11 @@ test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) inva
 
 test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto risco exige checkbox reforçado e anti-duplo-clique', async () => {
   const validId = '11111111-1111-4111-8111-111111111111';
+  const linkedCmdId = '99999999-9999-4999-8999-999999999999';
   const secret = 'chave-e2ee-teste-aprovacao';
+  const paramsObj = { toEmail: 'cliente@example.com', subject: 'Proposta' };
+  const paramsEnc = await core.encryptE2eeV2(core.stableStringify(paramsObj), secret);
+  const paramsHash = await core.sha256Hex(core.stableStringify(paramsObj));
   const summaryEnc = await core.encryptE2eeV2('Enviar e-mail para cliente@example.com', secret);
   let approveRpcCalls = 0;
 
@@ -236,7 +240,10 @@ test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto 
     fetchImpl: async (url) => {
       if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt_1', refresh_token: 'rt_1' }) };
       if (url.includes('/rest/v1/approvals')) {
-        return { ok: true, status: 200, json: async () => [{ id: validId, tool: 'gmail.send_mail', risk_level: 'high', summary_enc: summaryEnc }] };
+        return { ok: true, status: 200, json: async () => [{ id: validId, command_id: linkedCmdId, tool: 'gmail.send_mail', risk_level: 'high', params_hash: paramsHash, summary_enc: summaryEnc }] };
+      }
+      if (url.includes('/rest/v1/commands')) {
+        return { ok: true, status: 200, json: async () => [{ id: linkedCmdId, tool: 'gmail.send_mail', params_enc: paramsEnc, params_hash: paramsHash }] };
       }
       if (url.includes('/rest/v1/rpc/hub_decide_approval')) {
         approveRpcCalls += 1;
@@ -277,11 +284,9 @@ test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto 
 });
 
 test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, headers _headers, Push preview honesto e contrato SQL completo', () => {
-  const prodHarness = createAppVmHarness({ hostname: 'staging-pwa.example.com' });
-  assert.equal(prodHarness.elements.get('demoModeBtn').classList.contains('hidden'), true);
-
-  // Staging host aceita SOMENTE staging ref (recusa prod); prod host aceita SOMENTE prod ref (recusa staging)
-  const stagingHarness = createAppVmHarness({ hostname: 'staging-pwa.example.com' });
+  // Staging host exato aceita SOMENTE staging ref (recusa prod e recusa substring staging.evil.com!)
+  const stagingHarness = createAppVmHarness({ hostname: 'muse-staging.vercel.app' });
+  assert.equal(stagingHarness.elements.get('demoModeBtn').classList.contains('hidden'), true);
   assert.deepEqual(Array.from(stagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['gzihhrnebuzvsbicqnyf']);
   assert.equal(core.validatePwaConfig({
     supabaseUrl: 'https://uvhcjjyphvcnprxxvwih.supabase.co',
@@ -289,7 +294,10 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
     allowedProjectRefs: stagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
   }).ok, false, 'Host de staging não pode aceitar projeto de produção');
 
-  const prodOnlyHarness = createAppVmHarness({ hostname: 'muse-central.example.com' });
+  const fakeSubstrHarness = createAppVmHarness({ hostname: 'staging.evil.com' });
+  assert.deepEqual(Array.from(fakeSubstrHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), [], 'Substring staging.evil.com deve ser bloqueada');
+
+  const prodOnlyHarness = createAppVmHarness({ hostname: 'muse-central.vercel.app' });
   assert.deepEqual(Array.from(prodOnlyHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['uvhcjjyphvcnprxxvwih']);
   assert.equal(core.validatePwaConfig({
     supabaseUrl: 'https://gzihhrnebuzvsbicqnyf.supabase.co',
@@ -339,7 +347,7 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   assert.equal(/^\s*COMMIT\s*;/im.test(rollbackSql), false, 'Rollback não pode conter COMMIT interno perigoso');
   const evidenceDoc = fs.readFileSync(path.join(ROOT, 'docs', 'staging-validation-evidence.md'), 'utf8');
   assert.match(evidenceDoc, /PWA_STAGING_RLS_ALL_PASSED/);
-  assert.match(evidenceDoc, /ROLLBACK_DRY_RUN_PASSED/);
+  assert.match(evidenceDoc, /LEGACY_DESKTOP_POST_ROLLBACK_COMMIT_PASSED/);
   const pushSenderSrc = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', 'pwa-push-sender', 'index.ts'), 'utf8');
   assert.match(pushSenderSrc, /notImplemented:\s*true/);
   assert.match(pushSenderSrc, /501\)/);
@@ -458,16 +466,23 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
   assert.equal(claimCall.args.p_device_id, deviceUuid, 'hub_claim_command deve receber p_device_id do LocalDeviceAgent');
   assert.equal(finishCall.args.p_device_id, deviceUuid, 'hub_finish_command deve receber p_device_id do LocalDeviceAgent');
 
-  // 5) Resumo longo de aprovação (>2500 chars) NÃO sofre truncamento decisório na UI do PWA
+  // 5) Resumo longo de aprovação (>2500 chars) NÃO sofre truncamento decisório na UI do PWA e exibe parâmetros verificados
   const longSecret = 'segredo-longo-aprovacao';
   const tailMarker = 'DESTINATARIO_FINAL_CRITICO_999';
   const longSummary = `${'Detalhe importante '.repeat(140)}${tailMarker}`;
   const longSummaryEnc = await core.encryptE2eeV2(longSummary, longSecret);
+  const longParams = { toEmail: 'final@empresa.com', ref: tailMarker };
+  const longParamsEnc = await core.encryptE2eeV2(core.stableStringify(longParams), longSecret);
+  const longParamsHash = await core.sha256Hex(core.stableStringify(longParams));
+  const longCmdId = '88888888-8888-4888-8888-888888888888';
   const longHarness = createAppVmHarness({
     fetchImpl: async (url) => {
       if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt_1', refresh_token: 'rt_1' }) };
       if (url.includes('/rest/v1/approvals')) {
-        return { ok: true, status: 200, json: async () => [{ id: '11111111-1111-4111-8111-111111111111', tool: 'gmail.send_mail', risk_level: 'high', summary_enc: longSummaryEnc }] };
+        return { ok: true, status: 200, json: async () => [{ id: '11111111-1111-4111-8111-111111111111', command_id: longCmdId, tool: 'gmail.send_mail', risk_level: 'high', params_hash: longParamsHash, summary_enc: longSummaryEnc }] };
+      }
+      if (url.includes('/rest/v1/commands')) {
+        return { ok: true, status: 200, json: async () => [{ id: longCmdId, tool: 'gmail.send_mail', params_enc: longParamsEnc, params_hash: longParamsHash }] };
       }
       return { ok: true, status: 200, json: async () => [] };
     }
@@ -475,6 +490,7 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
   await longHarness.loginViaDom({ e2ee: longSecret });
   const renderedText = longHarness.collectAllText(longHarness.elements.get('approvalsList'));
   assert.equal(renderedText.includes(tailMarker), true, 'Resumo de aprovação não pode sofrer truncamento decisório');
+  assert.equal(renderedText.includes('Parâmetros verificados (SHA-256 OK)'), true);
   assert.equal(renderedText.includes('resumo truncado'), false);
 });
 
@@ -587,9 +603,14 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
   assert.equal(sentRpcs.length, 1);
   assert.equal(sentRpcs[0].p_target_device_id, dev2);
 
-  // P1-8 & P1-9: plaintext em cloud NÃO é aprovável; destinatário de e-mail preservado sem scrub silencioso
+  // P1-8 & P1-9: plaintext em cloud NÃO é aprovável; paramsHashOk fail-closed (sem comando vinculado bloqueia); destinatário preservado
   const appPlainId = 'aaaa1111-1111-4111-8111-111111111111';
   const appEncId = 'bbbb2222-2222-4222-8222-222222222222';
+  const appMissingCmdId = 'cccc3333-3333-4333-8333-333333333333';
+  const encCmdId = 'dddd4444-4444-4444-8444-444444444444';
+  const encParamsObj = { toEmail: 'diretor@empresa.com', subject: 'Relatório Q4' };
+  const encParamsStr = await core.encryptE2eeV2(core.stableStringify(encParamsObj), secret);
+  const encParamsHash = await core.sha256Hex(core.stableStringify(encParamsObj));
   const sumRealEnc = await core.encryptE2eeV2('Enviar Gmail para diretor@empresa.com — Assunto: Relatório Q4', secret);
   const plainAppHarness = createAppVmHarness({
     fetchImpl: async (url) => {
@@ -599,10 +620,14 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
           ok: true,
           status: 200,
           json: async () => [
-            { id: appPlainId, tool: 'gmail.send_mail', risk_level: 'high', summary_enc: 'Resumo em texto puro malicioso' },
-            { id: appEncId, tool: 'gmail.send_mail', risk_level: 'medium', summary_enc: sumRealEnc }
+            { id: appPlainId, command_id: encCmdId, tool: 'gmail.send_mail', risk_level: 'high', params_hash: encParamsHash, summary_enc: 'Resumo em texto puro malicioso' },
+            { id: appEncId, command_id: encCmdId, tool: 'gmail.send_mail', risk_level: 'medium', params_hash: encParamsHash, summary_enc: sumRealEnc },
+            { id: appMissingCmdId, command_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', tool: 'gmail.send_mail', risk_level: 'medium', params_hash: encParamsHash, summary_enc: sumRealEnc }
           ]
         };
+      }
+      if (url.includes('/rest/v1/commands')) {
+        return { ok: true, status: 200, json: async () => [{ id: encCmdId, tool: 'gmail.send_mail', params_enc: encParamsStr, params_hash: encParamsHash }] };
       }
       return { ok: true, status: 200, json: async () => [] };
     }
@@ -611,8 +636,12 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
   const cards = plainAppHarness.elements.get('approvalsList').children;
   const plainApproveBtn = plainAppHarness.findAll(cards[0], (n) => n.dataset && n.dataset.action === 'approve')[0];
   assert.equal(plainApproveBtn.disabled, true, 'Resumo plaintext em cloud nunca pode habilitar Aprovar');
+  const encApproveBtn = plainAppHarness.findAll(cards[1], (n) => n.dataset && n.dataset.action === 'approve')[0];
+  assert.equal(encApproveBtn.disabled, false, 'Aprovação com summary+params+hash válidos deve habilitar');
   const encCardText = plainAppHarness.collectAllText(cards[1]);
   assert.equal(encCardText.includes('diretor@empresa.com'), true, 'Destinatário decisório deve ser preservado sem scrub silencioso');
+  const missingCmdBtn = plainAppHarness.findAll(cards[2], (n) => n.dataset && n.dataset.action === 'approve')[0];
+  assert.equal(missingCmdBtn.disabled, true, 'paramsHashOk fail-closed: comando ausente/erro de busca deve bloquear Aprovar');
 
   // P1-9: input muito longo ou com segredo é recusado com erro explícito (sem truncar/alterar silenciosamente)
   assert.equal((await core.buildPwaInstructionCommand({ text: 'x'.repeat(650), e2eeSecret: secret })).ok, false);
@@ -677,4 +706,70 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
   assert.equal(lf1.ok, true);
   assert.equal(lf2.ok, true);
   assert.equal(lf2.idempotent, true);
+});
+
+test('PWA Reconciliação pós-crash & Falha de renew: running expirado faz reclaim seguro de idempotente, marca unknown em sensível/email.confirm_sent e falha de renew não marca completed', async () => {
+  let fakeNow = Date.parse('2026-12-21T15:00:00Z');
+  const provider = new InMemoryHubProvider({ now: () => fakeNow });
+  const engine = new CommandEngine(provider, { now: () => fakeNow });
+  let pwaRuns = 0;
+  let confirmRuns = 0;
+  engine.registerHandler('email.confirm_sent', async () => { confirmRuns += 1; return { ok: true }; });
+
+  const agent = new LocalDeviceAgent({
+    deviceKey: 'pc-crash-test',
+    deviceName: 'PC Crash',
+    provider,
+    engine,
+    now: () => fakeNow,
+    onRemoteInstruction: async () => { pwaRuns += 1; return { ok: true }; }
+  });
+  await agent.register();
+
+  // 1) Crash pós-claim em pwa.instruction (idempotente) + email.confirm_sent (não-reclaimável)
+  const inst = await engine.submitCommand({
+    tool: 'pwa.instruction',
+    params: { instruction: 'Reconciliar após crash', inputMode: 'text' },
+    sourceChannel: 'pwa',
+    targetDeviceId: agent.deviceId,
+    idempotencyKey: 'crash-inst-1'
+  });
+  const conf = await engine.submitCommand({
+    tool: 'email.confirm_sent',
+    params: { draftId: 'draft-99', subject: 'Confirmar' },
+    sourceChannel: 'desktop',
+    targetDeviceId: agent.deviceId,
+    idempotencyKey: 'crash-conf-1'
+  });
+  await provider.claimCommand(inst.command.id, { channel: 'desktop', deviceId: agent.deviceId });
+  await provider.claimCommand(conf.command.id, { channel: 'desktop', deviceId: agent.deviceId });
+
+  // Avança relógio 6 minutos (lease de 5 min expira) -> agente reinicia e roda pollAndExecute()
+  fakeNow += 6 * 60 * 1000;
+  const poll = await agent.pollAndExecute();
+  assert.equal(poll.processed, 2);
+  assert.equal((await provider.getCommandById(inst.command.id)).status, 'completed', 'pwa.instruction idempotente deve ser reclaimed e concluída');
+  assert.equal(pwaRuns, 1);
+  assert.equal((await provider.getCommandById(conf.command.id)).status, 'unknown', 'email.confirm_sent não-reclaimável deve virar unknown sem reexecutar');
+  assert.equal(confirmRuns, 0);
+
+  // 2) Falha de renewCommandLease durante handler longo NÃO é ignorada -> marca como unknown (nunca completed)
+  const slowEngine = new CommandEngine(provider, { now: () => fakeNow });
+  slowEngine.leaseRenewIntervalMs = 20;
+  provider.renewCommandLease = async () => ({ ok: false, error: 'lease perdido' });
+  slowEngine.registerHandler('device.get_status', async () => {
+    await flushMicrotasks(55);
+    return { ok: true };
+  });
+  const slowSub = await slowEngine.submitCommand({
+    tool: 'device.get_status',
+    params: {},
+    sourceChannel: 'desktop',
+    targetDeviceId: agent.deviceId,
+    idempotencyKey: 'slow-renew-fail-1'
+  });
+  const slowExec = await slowEngine.executeCommand(slowSub.command.id, { channel: 'desktop', deviceId: agent.deviceId });
+  assert.equal(slowExec.ok, false);
+  assert.equal(slowExec.unknown, true);
+  assert.equal((await provider.getCommandById(slowSub.command.id)).status, 'unknown');
 });

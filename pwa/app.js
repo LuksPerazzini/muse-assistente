@@ -113,9 +113,13 @@
   function renderDesktopSelector() {
     if (!els.desktopSelectorWrap || !els.targetDeviceSelect) return;
     const list = Array.isArray(state.onlineDesktops) ? state.onlineDesktops : [];
+    const prevSelected = state.selectedTargetDeviceId;
     els.targetDeviceSelect.textContent = '';
     if (list.length <= 1) {
       state.selectedTargetDeviceId = list.length === 1 ? list[0].id : '';
+      if (prevSelected && prevSelected !== state.selectedTargetDeviceId) {
+        showBanner('O desktop anteriormente selecionado ficou offline.', true);
+      }
       els.desktopSelectorWrap.classList.add('hidden');
       return;
     }
@@ -129,9 +133,10 @@
       opt.textContent = core.scrubSensitiveText(d.name || 'PC Desktop', 60);
       els.targetDeviceSelect.appendChild(opt);
     }
-    if (list.some((d) => d.id === state.selectedTargetDeviceId)) {
-      els.targetDeviceSelect.value = state.selectedTargetDeviceId;
+    if (prevSelected && list.some((d) => d.id === prevSelected)) {
+      els.targetDeviceSelect.value = prevSelected;
     } else {
+      if (prevSelected) showBanner('O desktop selecionado anteriormente ficou offline; escolha outro alvo.', true);
       state.selectedTargetDeviceId = '';
       els.targetDeviceSelect.value = '';
     }
@@ -220,9 +225,15 @@
     const snap = core.formatProjectStatusSummary(state.statusSnapshot);
     els.stBranch.textContent = snap.branch;
     els.stHead.textContent = snap.head;
-    els.stCi.textContent = snap.ciStatus;
+    const updatedMs = snap.updatedAt ? Date.parse(snap.updatedAt) : NaN;
+    const isStale = !Number.isFinite(updatedMs) || (Date.now() - updatedMs) > 24 * 60 * 60 * 1000;
+    els.stCi.textContent = isStale && state.mode === 'cloud'
+      ? `${snap.ciStatus} (⚠️ desatualizado)`
+      : snap.ciStatus;
     els.stEnv.textContent = `${snap.stagingStatus} / ${snap.prodStatus}`;
-    els.stNext.textContent = snap.nextStep;
+    els.stNext.textContent = snap.updatedAt
+      ? `${snap.nextStep} · Atualizado: ${new Date(updatedMs).toLocaleString('pt-BR')}`
+      : (state.mode === 'cloud' ? `${snap.nextStep} (⚠️ sem snapshot recente)` : snap.nextStep);
     els.stBlockers.textContent = '';
     if (snap.blockers.length === 0) {
       const p = document.createElement('div');
@@ -264,25 +275,42 @@
       head.append(title, pill);
 
       const dec = await core.decryptE2eeV2(app.summary_enc || '', state.e2eeSecret);
-      // Em modo cloud, resumo plaintext (não cifrado em e2ee:v2) NUNCA é aprovável como se fosse decifrado
+      // Em modo cloud:
+      // 1) resumo plaintext (não cifrado em e2ee:v2) NUNCA é aprovável;
+      // 2) paramsHashOk é FAIL-CLOSED: erro de busca do comando, params_enc vazio, hash ausente ou divergente BLOQUEIA Aprovar;
+      // 3) exibe explicitamente os parâmetros decifrados verificados por SHA-256.
       const isEncryptedOrDemo = state.mode === 'demo' || dec.encrypted === true;
-      let paramsHashOk = true;
+      let paramsHashOk = state.mode === 'demo';
       let paramsWarning = '';
-      if (state.mode === 'cloud' && app.command_id && state.commandsById.has(app.command_id)) {
-        const linkedCmd = state.commandsById.get(app.command_id);
-        if (linkedCmd && linkedCmd.params_enc) {
+      let verifiedParamsDisplay = '';
+      if (state.mode === 'cloud') {
+        const linkedCmd = app.command_id ? state.commandsById.get(app.command_id) : null;
+        if (!app.command_id || !linkedCmd) {
+          paramsHashOk = false;
+          paramsWarning = '⚠️ Comando vinculado indisponível (erro de busca ou ausente) — aprovação bloqueada.';
+        } else if (!linkedCmd.params_enc || !core.isValidE2eeV2Format(linkedCmd.params_enc)) {
+          paramsHashOk = false;
+          paramsWarning = '⚠️ params_enc ausente ou não cifrado em e2ee:v2 — aprovação bloqueada.';
+        } else {
           const decParams = await core.decryptE2eeV2(linkedCmd.params_enc, state.e2eeSecret);
+          const expectedHash = String(linkedCmd.params_hash || app.params_hash || '').trim();
           if (!decParams.ok || !decParams.encrypted) {
             paramsHashOk = false;
-            paramsWarning = '⚠️ Parâmetros cifrados do comando indisponíveis — aprovação bloqueada.';
+            paramsWarning = '⚠️ Não foi possível decifrar params_enc do comando — aprovação bloqueada.';
+          } else if (expectedHash.length < 32) {
+            paramsHashOk = false;
+            paramsWarning = '⚠️ params_hash ausente ou inválido — aprovação bloqueada.';
           } else {
             try {
               const parsed = JSON.parse(decParams.text);
               const recomputed = await core.sha256Hex(core.stableStringify(parsed));
-              const expectedHash = linkedCmd.params_hash || app.params_hash || '';
-              if (expectedHash && recomputed !== expectedHash) {
+              if (recomputed !== expectedHash) {
                 paramsHashOk = false;
                 paramsWarning = '⚠️ Divergência entre parâmetros decifrados e params_hash aprovado — bloqueado.';
+              } else {
+                paramsHashOk = true;
+                const safeParams = core.sanitizeApprovalText(JSON.stringify(parsed));
+                verifiedParamsDisplay = `Parâmetros verificados (SHA-256 OK): ${safeParams.text}`;
               }
             } catch {
               paramsHashOk = false;
@@ -301,11 +329,11 @@
       } else if (!paramsHashOk) {
         summary.textContent = paramsWarning;
       } else if (isReadable) {
-        // Sem truncamento decisório e preservando destinatários/valores reais
         const safeApp = core.sanitizeApprovalText(dec.text);
-        summary.textContent = safeApp.redacted
+        const baseTxt = safeApp.redacted
           ? `${safeApp.text} [atenção: token técnico ocultado]`
           : safeApp.text;
+        summary.textContent = verifiedParamsDisplay ? `${baseTxt} | ${verifiedParamsDisplay}` : baseTxt;
       } else {
         summary.textContent = dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.';
       }
@@ -589,7 +617,7 @@
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
         supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
         supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
-        supaFetch('/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=10').catch(() => [])
+        supaFetch('/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=50').catch(() => [])
       ]);
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
@@ -684,7 +712,7 @@
     if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage({ type: 'SET_NOTIF_PREFS', prefs });
     }
-    showBanner('Preferências locais salvas (Preview: envio Web Push real pendente de VAPID e hospedagem HTTPS em staging).');
+    showBanner('Preferências locais salvas neste aparelho (Push remoto fora do MVP).');
   }
 
   function loadDemoData() {

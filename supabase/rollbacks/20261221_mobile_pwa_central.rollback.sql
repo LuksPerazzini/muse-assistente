@@ -26,6 +26,7 @@ DROP FUNCTION IF EXISTS public.hub_finish_command(uuid, uuid, text, text, text, 
 DROP TABLE IF EXISTS public.push_subscriptions CASCADE;
 DROP TABLE IF EXISTS public.project_status_snapshots CASCADE;
 
+ALTER TABLE public.commands DROP COLUMN IF EXISTS last_finished_lease;
 ALTER TABLE public.commands DROP COLUMN IF EXISTS claimed_by_device_id;
 ALTER TABLE public.devices DROP COLUMN IF EXISTS e2ee_check_enc;
 ALTER TABLE public.devices DROP COLUMN IF EXISTS device_type;

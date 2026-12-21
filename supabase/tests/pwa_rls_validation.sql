@@ -181,10 +181,40 @@ BEGIN
   v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
   IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA finish v_dev_a1: %', v_res; END IF;
 
-  -- Finish idempotente (retry de rede com mesmo status/dispositivo) DEVE retornar ok:true + idempotent:true
+  -- Finish idempotente (retry de rede com mesmo lease/status/dispositivo) DEVE retornar ok:true + idempotent:true;
+  -- retry com lease DIFERENTE DEVE ser recusado!
+  v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, gen_random_uuid(), 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: finish idempotente aceitou lease diferente!'; END IF;
+
   v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
   IF NOT COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'idempotent')::boolean, false) THEN
     RAISE EXCEPTION 'FALHA: finish idempotente não retornou ok/idempotent: %', v_res;
+  END IF;
+
+  -- Idempotência divergente (mesma chave com params_hash diferente) DEVE retornar conflito;
+  -- plaintext em canal desktop também DEVE ser recusado no servidor
+  v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('7', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-inst-ok');
+  IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'conflict')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: idempotência divergente não retornou conflict: %', v_res;
+  END IF;
+  v_res := public.hub_submit_command('device.get_status', '{"plain":1}', repeat('8', 64), '', 'desktop', v_dev_a1, 'fn-desk-plain');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou params_enc plaintext no canal desktop!'; END IF;
+
+  -- e2ee_check_enc e platform são imutáveis após registro inicial
+  v_res := public.hub_register_device('dev-a-1', 'PC Principal', 'linux', 'desktop', '[]'::jsonb, 'e2ee:v2:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDDDDDDDDDD');
+  IF (v_res->'device')->>'platform' <> 'win32' THEN RAISE EXCEPTION 'FALHA: hub_register_device sobrescreveu platform!'; END IF;
+
+  -- email.confirm_sent (não-reclaimável) com lease expirado vira unknown (nunca reclaim)
+  v_sub := public.hub_submit_command('email.confirm_sent', v_e2ee_ok, repeat('6', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'fn-confirm-sent-exp');
+  v_claim := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('6', 64), v_dev_a1);
+  RESET ROLE;
+  UPDATE public.commands SET lease_expires_at = now() - interval '1 minute' WHERE id = ((v_sub->'command')->>'id')::uuid;
+  PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  SET LOCAL ROLE authenticated;
+  v_res := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('6', 64), v_dev_a1);
+  IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'unknown')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: email.confirm_sent com lease expirado deveria virar unknown: %', v_res;
   END IF;
 
   -- Renovação de lease (hub_renew_command_lease) e transição unknown em lease expirado de comando sensível

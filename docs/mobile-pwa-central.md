@@ -13,24 +13,22 @@
 | Rollback Autossuficiente | `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql` | Fora de `supabase/migrations/` para nunca ser auto-executado pelo CLI; reverte tabelas/colunas/policies e restaura integralmente as funções `20261214` (`hub_submit_command`, `hub_claim_command`, `hub_finish_command`) com grants |
 | Validação RLS/RPC | `supabase/tests/pwa_rls_validation.sql` | Validação transacional (zero resíduo via `RAISE EXCEPTION 'PWA_STAGING_RLS_ALL_PASSED'`) em staging descartável |
 
-## 2. Limites e Escopo Honesto
+## 2. Limites, Fronteira de Confiança e Escopo Honesto
 
-- **Web Push remoto e publicação automática de status:** não estão implantados nesta branch. O card do PWA salva apenas preferências locais de silêncio/prioridade. `supabase/functions/pwa-push-sender/index.ts` é mantido apenas como rascunho type-checked no CI (não implantado).
-- **Modelo de confiança JWT vs dispositivo:** revogar escrita direta em `public.devices` e exigir `hub_register_device` impede fabricação direta via REST e impede promoção de dispositivo `mobile`/`pwa` para `desktop`. Como ambos os clientes usam o JWT do mesmo usuário, a proteção completa contra **JWT roubado** continua dependendo de atestação criptográfica por chave de dispositivo protegida no PC (etapa futura).
-- **Prova E2EE:** sem registros `e2ee:v2` existentes no hub, o PWA não libera a chave como validada (`unverifiedNoSamples: true`).
+- **Web Push remoto fora do MVP:** não está implementado nem ativo nesta branch. `supabase/functions/pwa-push-sender/index.ts` retorna HTTP `501` (`ok: false, notImplemented: true`, zero falso sucesso). O card do PWA salva apenas preferências locais de silêncio/prioridade.
+- **Fronteira de confiança = JWT do usuário:** `public.devices` revoga escrita direta via REST, impede promoção `mobile/pwa -> desktop`, e mantém `platform` e `e2ee_check_enc` imutáveis após registro inicial. Ainda assim, como desktop e PWA autenticam com o JWT do mesmo usuário, **o JWT é a fronteira de confiança atual**: `e2ee_check_enc` serve apenas como bootstrap de UX para verificar a chave E2EE do próprio usuário e **não** impede um JWT roubado de registrar um novo `device_key`. Proteção contra sessão roubada exige atestação por chave criptográfica protegida no PC (etapa futura).
+- **Hostnames exatos (`pwa/env-config.js`):** pin estrito sem substring (`STAGING_HOSTS`: `127.0.0.1`, `localhost`, `muse-staging.vercel.app`; `PROD_HOSTS`: `muse-central.vercel.app`); qualquer outro host ou `env-config.js` ausente falha fechado (`allowedProjectRefs: []`).
 
-## 3. Janela Coordenada de Rollout e Rollback (Migration × Desktop)
+## 3. Matriz de Compatibilidade e Janela Coordenada (Migration × Desktop)
 
-### Compatibilidade Bidirecional
-- **Desktop novo + Banco pré-`20261221` (20261214):** `SupabaseHubProvider` detecta `42883`/`PGRST202` nas novas RPCs (`hub_register_device`, `hub_device_heartbeat`, `hub_mark_device_offline`, `hub_claim_command(4)`, `hub_finish_command(7)`) e degrada de forma segura apenas para o caminho legado compatível (`devices` upsert/update + assinaturas 3/6 args com `p_expected_params_hash`), **nunca** reabrindo escrita direta em `commands`/`approvals`/`audit_log`.
-- **Ordem obrigatória de rollout:**
-  1. Atualizar o app Electron desktop (compatível com ambos os schemas).
-  2. Aplicar `supabase/migrations/20261221_mobile_pwa_central.sql`.
-  3. Publicar/habilitar o PWA com `pwa/env-config.js` configurado para o host exato.
-- **Ordem obrigatória de rollback:**
-  1. Ensaiar rollback sem alterar o banco: `BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; ROLLBACK;`.
-  2. Aplicar rollback real: `BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; COMMIT;`.
-  3. O desktop novo continua operando automaticamente contra as RPCs `20261214` restauradas; caso necessário, fazer rollback do binário desktop para a versão da tag anterior (`main` pré-merge).
+| Desktop \ Banco | Pré-`20261221` (`20261214`) | `20261221` (Nova) | Pós-Rollback (`20261214`) |
+|---|---|---|---|
+| **Desktop antigo** | OK (nativo) | Falha escrita direta em `devices` (esperado: atualizar desktop antes) | OK (validado em staging com `COMMIT`) |
+| **Desktop novo** | OK (fallback seguro em `42883`/`PGRST202` para `devices` e 3/6 args) | OK (RPCs `hub_register_device`, `hub_claim_command(4)`, `hub_renew_command_lease`, `hub_finish_command(7)`) | OK (degrada automaticamente para 3/6 args) |
+
+### Ordem Obrigatória de Rollout / Rollback
+- **Rollout:** 1) Atualizar Electron desktop → 2) Aplicar `20261221_mobile_pwa_central.sql` → 3) Publicar PWA no host exato configurado em `pwa/env-config.js`.
+- **Rollback:** 1) Ensaiar com `BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; ROLLBACK;` → 2) Aplicar com `BEGIN; ... COMMIT;` → 3) Desktop novo segue operando automaticamente ou pode retornar à tag anterior da `main`.
 
 ## 4. Como Executar Validação em Staging Descartável
 

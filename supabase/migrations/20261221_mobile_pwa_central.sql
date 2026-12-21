@@ -26,6 +26,9 @@ ALTER TABLE public.devices
 ALTER TABLE public.commands
   ADD COLUMN IF NOT EXISTS claimed_by_device_id uuid REFERENCES public.devices(id) ON DELETE SET NULL;
 
+ALTER TABLE public.commands
+  ADD COLUMN IF NOT EXISTS last_finished_lease uuid;
+
 DO $$
 DECLARE pol RECORD;
 BEGIN
@@ -104,9 +107,9 @@ BEGIN
   )
   ON CONFLICT (user_id, device_key) DO UPDATE SET
     name = EXCLUDED.name,
-    platform = EXCLUDED.platform,
+    -- platform é imutável após registro inicial; e2ee_check_enc é write-once (nunca sobrescrito por sessão comum)
     capabilities = EXCLUDED.capabilities,
-    e2ee_check_enc = CASE WHEN v_seed IS NOT NULL THEN v_seed ELSE public.devices.e2ee_check_enc END,
+    e2ee_check_enc = CASE WHEN public.devices.e2ee_check_enc = '' AND v_seed IS NOT NULL THEN v_seed ELSE public.devices.e2ee_check_enc END,
     status = 'online',
     last_seen_at = now()
   RETURNING * INTO v_dev;
@@ -277,13 +280,22 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'Canal PWA só pode submeter pwa.instruction via hub_submit_command.');
   END IF;
 
-  -- Contrato estrutural canônico e2ee:v2 imposto no servidor
+  -- Contrato estrutural canônico e2ee:v2 imposto no servidor:
+  -- * Canal PWA exige params_enc e summary_enc preenchidos em e2ee:v2 canônico.
+  -- * Demais canais: qualquer valor não-vazio em params_enc/summary_enc também deve ser e2ee:v2 canônico (bloqueia plaintext no servidor).
   IF p_source_channel = 'pwa' OR p_tool = 'pwa.instruction' THEN
     IF p_params_enc IS NULL OR p_params_enc !~ v_e2ee_re THEN
       RETURN jsonb_build_object('ok', false, 'error', 'params_enc deve ser um envelope e2ee:v2 canônico válido.');
     END IF;
     IF p_summary_enc IS NULL OR p_summary_enc !~ v_e2ee_re THEN
       RETURN jsonb_build_object('ok', false, 'error', 'summary_enc deve ser um envelope e2ee:v2 canônico válido.');
+    END IF;
+  ELSE
+    IF p_params_enc IS NOT NULL AND p_params_enc <> '' AND p_params_enc !~ v_e2ee_re THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'params_enc não-vazio deve ser um envelope e2ee:v2 canônico (texto puro recusado).');
+    END IF;
+    IF p_summary_enc IS NOT NULL AND p_summary_enc <> '' AND p_summary_enc !~ v_e2ee_re THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'summary_enc não-vazio deve ser um envelope e2ee:v2 canônico (texto puro recusado).');
     END IF;
   END IF;
 
@@ -333,6 +345,9 @@ BEGIN
 
   IF NOT FOUND THEN
     SELECT * INTO v_existing FROM public.commands WHERE user_id = v_uid AND idempotency_key = trim(p_idempotency_key);
+    IF v_existing.tool <> p_tool OR v_existing.params_hash <> trim(p_params_hash) THEN
+      RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Chave de idempotência já utilizada para ferramenta ou parâmetros divergentes.');
+    END IF;
     RETURN jsonb_build_object('ok', true, 'deduplicated', true, 'command', to_jsonb(v_existing));
   END IF;
 
@@ -395,23 +410,26 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Comando expirado.');
   END IF;
 
-  -- Comando sensível (aprovação já consumida) cujo lease expirou NUNCA reexecuta automaticamente -> vira 'unknown'
+  -- Comando sensível OU não-reclaimável (inclui email.confirm_sent) cujo lease expirou NUNCA reexecuta automaticamente -> vira 'unknown'
   UPDATE public.commands
   SET status = 'unknown',
-      error_message = 'Lease expirado durante execução de comando sensível; resultado desconhecido.',
+      error_message = 'Lease expirado em comando sensível/não-reclaimável; resultado desconhecido.',
       execution_lease = NULL,
       lease_expires_at = NULL
   WHERE id = p_command_id
     AND user_id = v_uid
     AND status = 'running'
-    AND approval_consumed_at IS NOT NULL
     AND lease_expires_at IS NOT NULL
     AND lease_expires_at <= now()
+    AND (
+      approval_consumed_at IS NOT NULL
+      OR tool NOT IN ('device.get_status', 'device.search_docs', 'pwa.instruction', 'pwa.request_revision')
+    )
   RETURNING id INTO v_unk_id;
   IF FOUND THEN
     INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
     VALUES (v_uid, v_unk_id, 'command.lease_expired_unknown', p_channel, jsonb_build_object('deviceId', p_device_id));
-    RETURN jsonb_build_object('ok', false, 'unknown', true, 'error', 'Lease de comando sensível expirou; marcado como unknown sem reexecução automática.');
+    RETURN jsonb_build_object('ok', false, 'unknown', true, 'error', 'Lease de comando sensível/não-reclaimável expirou; marcado como unknown sem reexecução automática.');
   END IF;
 
   SELECT (status = 'running') INTO v_was_reclaim FROM public.commands WHERE id = p_command_id AND user_id = v_uid;
@@ -542,6 +560,7 @@ BEGIN
       result_enc = p_result_enc,
       error_message = CASE WHEN p_error_message IS NULL THEN NULL ELSE left(p_error_message, 240) END,
       executed_at = CASE WHEN p_status = 'completed' THEN now() ELSE executed_at END,
+      last_finished_lease = p_lease,
       execution_lease = NULL,
       lease_expires_at = NULL
   WHERE id = p_command_id AND user_id = v_uid AND status = 'running' AND execution_lease = p_lease
@@ -564,6 +583,7 @@ BEGIN
     UPDATE public.commands
     SET status = 'unknown',
         error_message = COALESCE(left(p_error_message, 240), 'Lease expirado durante execução; desfecho desconhecido.'),
+        last_finished_lease = p_lease,
         execution_lease = NULL,
         lease_expires_at = NULL
     WHERE id = p_command_id AND user_id = v_uid AND status = 'running' AND execution_lease = p_lease
@@ -577,16 +597,16 @@ BEGIN
     END IF;
   END IF;
 
-  -- Finish idempotente em retry de rede: mesmo status terminal + mesmo dispositivo reclamante
+  -- Finish idempotente em retry de rede: exige EXATAMENTE o mesmo lease finalizador + mesmo status + mesmo dispositivo
   SELECT * INTO v_existing
   FROM public.commands
   WHERE id = p_command_id AND user_id = v_uid
     AND status = p_status
     AND status IN ('completed', 'failed', 'unknown')
-    AND (
-      (claimed_by_device_id IS NOT NULL AND p_device_id IS NOT NULL AND claimed_by_device_id = p_device_id)
-      OR (claimed_by_device_id IS NULL AND p_device_id IS NULL AND target_device_id IS NULL)
-    );
+    AND last_finished_lease = p_lease
+    AND claimed_by_device_id IS NOT NULL
+    AND p_device_id IS NOT NULL
+    AND claimed_by_device_id = p_device_id;
   IF FOUND THEN
     RETURN jsonb_build_object('ok', true, 'idempotent', true, 'command', to_jsonb(v_existing));
   END IF;
