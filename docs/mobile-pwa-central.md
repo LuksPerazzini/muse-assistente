@@ -17,7 +17,7 @@
 
 - **Web Push remoto fora do MVP:** não está implementado nem ativo nesta branch. `supabase/functions/pwa-push-sender/index.ts` retorna HTTP `501` (`ok: false, notImplemented: true`, zero falso sucesso). O card do PWA salva apenas preferências locais de silêncio/prioridade.
 - **Fronteira de confiança = JWT do usuário:** `public.devices` revoga escrita direta via REST, impede promoção `mobile/pwa -> desktop`, e mantém `platform` e `e2ee_check_enc` imutáveis após registro inicial. Ainda assim, como desktop e PWA autenticam com o JWT do mesmo usuário, **o JWT é a fronteira de confiança atual**: `e2ee_check_enc` serve apenas como bootstrap de UX para verificar a chave E2EE do próprio usuário e **não** impede um JWT roubado de registrar um novo `device_key`. Proteção contra sessão roubada exige atestação por chave criptográfica protegida no PC (etapa futura).
-- **Hostnames exatos (`pwa/env-config.js`):** pin estrito sem substring (`STAGING_HOSTS`: `127.0.0.1`, `localhost`, `muse-staging.vercel.app`; `PROD_HOSTS`: `muse-central.vercel.app`); qualquer outro host ou `env-config.js` ausente falha fechado (`allowedProjectRefs: []`).
+- **Hostnames exatos (`pwa/env-config.js`):** atualmente apenas `127.0.0.1` e `localhost` estão pinados (exclusivamente para o staging descartável `gzihhrnebuzvsbicqnyf`). Hosts HTTPS de staging e produção permanecem **pendentes** até Lucas criar e comprovar posse; qualquer outro host ou ausência de `env-config.js` falha fechado (`allowedProjectRefs: []`).
 
 ## 3. Matriz de Compatibilidade e Janela Coordenada (Migration × Desktop)
 

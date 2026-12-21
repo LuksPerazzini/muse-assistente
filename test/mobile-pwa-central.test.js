@@ -284,26 +284,21 @@ test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto 
 });
 
 test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, headers _headers, Push preview honesto e contrato SQL completo', () => {
-  // Staging host exato aceita SOMENTE staging ref (recusa prod e recusa substring staging.evil.com!)
-  const stagingHarness = createAppVmHarness({ hostname: 'muse-staging.vercel.app' });
-  assert.equal(stagingHarness.elements.get('demoModeBtn').classList.contains('hidden'), true);
-  assert.deepEqual(Array.from(stagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['gzihhrnebuzvsbicqnyf']);
+  // Localhost/127.0.0.1 aceita SOMENTE staging ref (recusa prod); hosts HTTPS não pinados (inclusive nomes genéricos/substrings) falham fechado!
+  const localStagingHarness = createAppVmHarness({ hostname: 'localhost' });
+  assert.deepEqual(Array.from(localStagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['gzihhrnebuzvsbicqnyf']);
   assert.equal(core.validatePwaConfig({
     supabaseUrl: 'https://uvhcjjyphvcnprxxvwih.supabase.co',
     publishableKey: 'sb_publishable_fake',
-    allowedProjectRefs: stagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
-  }).ok, false, 'Host de staging não pode aceitar projeto de produção');
+    allowedProjectRefs: localStagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
+  }).ok, false, 'Localhost staging não pode aceitar projeto de produção');
 
-  const fakeSubstrHarness = createAppVmHarness({ hostname: 'staging.evil.com' });
-  assert.deepEqual(Array.from(fakeSubstrHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), [], 'Substring staging.evil.com deve ser bloqueada');
-
-  const prodOnlyHarness = createAppVmHarness({ hostname: 'muse-central.vercel.app' });
-  assert.deepEqual(Array.from(prodOnlyHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['uvhcjjyphvcnprxxvwih']);
-  assert.equal(core.validatePwaConfig({
-    supabaseUrl: 'https://gzihhrnebuzvsbicqnyf.supabase.co',
-    publishableKey: 'sb_publishable_fake',
-    allowedProjectRefs: prodOnlyHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
-  }).ok, false, 'Host de produção não pode aceitar projeto de staging');
+  for (const blockedHost of ['staging.evil.com', 'muse-staging.vercel.app', 'muse-central.vercel.app', 'unknown.example.org']) {
+    const h = createAppVmHarness({ hostname: blockedHost });
+    assert.deepEqual(Array.from(h.sandbox.MUSE_PWA_ENV.allowedProjectRefs), [], `Host não pinado ${blockedHost} deve falhar fechado`);
+    assert.equal(h.elements.get('demoModeBtn').classList.contains('hidden'), true);
+    assert.equal(h.elements.get('cfgUrl').disabled, true);
+  }
 
   // Validação estrutural canônica e2ee:v2 (RFC 4648) + rollback fora de migrations e autossuficiente
   assert.equal(core.isValidE2eeV2Format('e2ee:v2:iv:ct'), false);
@@ -324,9 +319,13 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   assert.match(headersFile, /frame-ancestors 'none'/);
   assert.match(SECURITY_HEADERS['Content-Security-Policy'], /frame-ancestors 'none'/);
 
-  // Push honesto (sem promessa de push remoto) + SW sem skipWaiting() cego no install + main.js com onRemoteInstruction
+  // Push/status/timeline honestos no HTML e manifest (sem promessa de automação ou push remoto)
   const html = fs.readFileSync(path.join(ROOT, 'pwa', 'index.html'), 'utf8');
   assert.match(html, /Preferências Locais \(Sem Push Remoto\)/);
+  assert.match(html, /Status do Projeto \(Manual · Fora do MVP\)/);
+  assert.match(html, /Linha do Tempo \(Manual · Fora do MVP\)/);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'pwa', 'manifest.webmanifest'), 'utf8'));
+  assert.equal(/status|linha do tempo|push/i.test(manifest.description), false, 'manifest.webmanifest não pode prometer status/timeline/push no MVP');
   const swSrc = fs.readFileSync(path.join(ROOT, 'pwa', 'sw.js'), 'utf8');
   assert.equal(/install[\s\S]*skipWaiting\(\)/.test(swSrc), false, 'SW não pode chamar skipWaiting() cegamente no install');
   assert.match(swSrc, /SKIP_WAITING/);

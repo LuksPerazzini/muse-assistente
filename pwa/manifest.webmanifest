@@ -1,7 +1,7 @@
 {
   "name": "Muse Assistente · Central Remota",
   "short_name": "Muse Central",
-  "description": "Central remota de aprovações, status do projeto, linha do tempo e comandos seguros do Muse Assistente.",
+  "description": "Central remota de aprovações e instruções seguras do Muse Assistente (MVP).",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

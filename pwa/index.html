@@ -61,11 +61,11 @@
         </div>
       </section>
 
-      <!-- ABA 1: STATUS RESUMIDO (LEITURA MANUAL — PUBLICAÇÃO AUTOMÁTICA FORA DO MVP) -->
+      <!-- ABA 1: STATUS RESUMIDO (MANUAL / FORA DO MVP) -->
       <section class="view active" id="view-status">
         <div class="card">
-          <h2>Status do Projeto (Manual)</h2>
-          <p class="muted">Publicação automática de status está fora do MVP; exibe apenas o último snapshot manual disponível no hub.</p>
+          <h2>Status do Projeto (Manual · Fora do MVP)</h2>
+          <p class="muted">Status automático está fora do MVP; esta aba exibe apenas leitura manual caso exista snapshot no hub.</p>
           <div class="grid-2">
             <div class="stat-box"><div class="stat-label">Branch</div><div class="stat-val" id="stBranch">—</div></div>
             <div class="stat-box"><div class="stat-label">HEAD</div><div class="stat-val" id="stHead">—</div></div>
@@ -92,10 +92,11 @@
         </div>
       </section>
 
-      <!-- ABA 3: LINHA DO TEMPO -->
+      <!-- ABA 3: LINHA DO TEMPO (MANUAL / FORA DO MVP) -->
       <section class="view" id="view-timeline">
         <div class="card">
-          <h2>Linha do Tempo do Projeto</h2>
+          <h2>Linha do Tempo (Manual · Fora do MVP)</h2>
+          <p class="muted">Linha do tempo automática está fora do MVP; exibe apenas leitura manual de eventos já presentes no hub.</p>
           <div class="chip-bar" id="timelineFilters">
             <button type="button" class="chip active" data-source="all">Todos</button>
             <button type="button" class="chip" data-source="github">GitHub/CI</button>
@@ -159,9 +160,9 @@
     </main>
 
     <nav class="bottom-nav hidden" id="bottomNav" aria-label="Navegação principal">
-      <button type="button" class="nav-btn active" data-view="status">Status</button>
+      <button type="button" class="nav-btn active" data-view="status">Status (Manual)</button>
       <button type="button" class="nav-btn" data-view="approvals">Aprovações</button>
-      <button type="button" class="nav-btn" data-view="timeline">Eventos</button>
+      <button type="button" class="nav-btn" data-view="timeline">Eventos (Manual)</button>
       <button type="button" class="nav-btn" data-view="command">Comando</button>
     </nav>
   </div>
