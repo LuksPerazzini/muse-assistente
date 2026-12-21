@@ -7,7 +7,7 @@
   const envCfg = (typeof window !== 'undefined' && window.MUSE_PWA_ENV) || {};
   const ALLOWED_PROJECT_REFS = Array.isArray(envCfg.allowedProjectRefs) && envCfg.allowedProjectRefs.length > 0
     ? envCfg.allowedProjectRefs
-    : ['uvhcjjyphvcnprxxvwih', 'gzihhrnebuzvsbicqnyf'];
+    : ['uvhcjjyphvcnprxxvwih'];
 
   const STORAGE_CFG_KEY = 'muse_pwa_cfg_v2';
   const STORAGE_PREFS_KEY = 'muse_pwa_notif_prefs_v2';
@@ -23,6 +23,7 @@
     accessToken: '',
     refreshToken: '',
     e2eeSecret: '', // Mantido SOMENTE em memória (nunca exposto em window nem salvo em disco)
+    e2eeVerified: false,
     subscriptionId: '',
     activeView: 'status',
     timelineFilter: 'all',
@@ -220,9 +221,14 @@
 
       const summary = document.createElement('div');
       summary.className = 'muted';
-      summary.textContent = isReadable
-        ? core.scrubSensitiveText(dec.text, 180)
-        : (dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.');
+      if (isReadable) {
+        const cleanFull = core.scrubSensitiveText(dec.text, 2000);
+        summary.textContent = String(dec.text || '').length > 2000
+          ? `${cleanFull}... [resumo truncado — verifique os detalhes completos no desktop antes de aprovar]`
+          : cleanFull;
+      } else {
+        summary.textContent = dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.';
+      }
 
       const noteInput = document.createElement('input');
       noteInput.type = 'text';
@@ -442,6 +448,11 @@
       return { ok: true };
     }
 
+    if (!state.e2eeSecret || !state.e2eeVerified) {
+      showBanner('Valide e desbloqueie sua chave E2EE antes de enviar instruções cifradas.', true);
+      return { ok: false, needsE2eeUnlock: true };
+    }
+
     const req = await core.buildPwaInstructionCommand({
       text: rawText,
       inputMode: state.commandOrigin,
@@ -540,6 +551,7 @@
     state.accessToken = '';
     state.refreshToken = '';
     state.e2eeSecret = '';
+    state.e2eeVerified = false;
     state.subscriptionId = '';
     state.mode = 'offline';
     state.approvals = [];
@@ -601,25 +613,45 @@
     showBanner('Modo Demo Local ativo (somente localhost, nenhuma conta real conectada).');
   }
 
+  function collectEncryptedSamples() {
+    const out = [];
+    for (const a of state.approvals || []) {
+      if (a && core.isValidE2eeV2Format(a.summary_enc)) out.push(a.summary_enc);
+    }
+    for (const e of state.events || []) {
+      if (e && core.isValidE2eeV2Format(e.title_enc)) out.push(e.title_enc);
+      if (e && core.isValidE2eeV2Format(e.safe_summary_enc)) out.push(e.safe_summary_enc);
+    }
+    return out;
+  }
+
   if (els.e2eeUnlockBtn) {
     els.e2eeUnlockBtn.addEventListener('click', async () => {
       const secret = els.e2eeUnlockInput ? els.e2eeUnlockInput.value.trim() : '';
-      if (secret.length < 4) {
-        showBanner('Informe sua chave E2EE para desbloquear em memória.', true);
+      const check = await core.verifyE2eeSecretAgainstSamples(secret, collectEncryptedSamples());
+      if (!check.ok) {
+        state.e2eeSecret = '';
+        state.e2eeVerified = false;
+        updateE2eeBar();
+        showBanner(check.error, true);
         return;
       }
       state.e2eeSecret = secret;
+      state.e2eeVerified = true;
       if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
       updateE2eeBar();
       await renderApprovals();
       await renderTimeline();
-      showBanner('Chave E2EE desbloqueada em memória.');
+      showBanner(check.verifiedByRecord
+        ? 'Chave E2EE verificada contra registros cifrados e desbloqueada em memória.'
+        : 'Chave E2EE validada e desbloqueada em memória.');
     });
   }
 
   if (els.e2eeLockBtn) {
     els.e2eeLockBtn.addEventListener('click', async () => {
       state.e2eeSecret = '';
+      state.e2eeVerified = false;
       updateE2eeBar();
       await renderApprovals();
       await renderTimeline();
@@ -632,7 +664,7 @@
     const check = core.validatePwaConfig({
       supabaseUrl: els.cfgUrl.value,
       publishableKey: els.cfgKey.value,
-      allowedProjectRefs: isLocalhost ? [] : ALLOWED_PROJECT_REFS
+      allowedProjectRefs: ALLOWED_PROJECT_REFS
     });
     if (!check.ok) {
       showBanner(check.error, true);
@@ -656,13 +688,29 @@
       state.publishableKey = check.publishableKey;
       state.accessToken = data.access_token;
       state.refreshToken = data.refresh_token || '';
-      state.e2eeSecret = els.e2eePass ? els.e2eePass.value : '';
+      const rawE2ee = els.e2eePass ? els.e2eePass.value.trim() : '';
       els.loginPassword.value = '';
       if (els.e2eePass) els.e2eePass.value = '';
       try { localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify({ url: check.supabaseUrl, key: check.publishableKey })); } catch {}
       persistSession();
       enterApp('cloud');
       await refreshAll();
+      if (rawE2ee) {
+        const ver = await core.verifyE2eeSecretAgainstSamples(rawE2ee, collectEncryptedSamples());
+        if (ver.ok) {
+          state.e2eeSecret = rawE2ee;
+          state.e2eeVerified = true;
+          updateE2eeBar();
+          await renderApprovals();
+          await renderTimeline();
+        } else {
+          state.e2eeSecret = '';
+          state.e2eeVerified = false;
+          updateE2eeBar();
+          showBanner(`Conectado ao Hub, mas chave E2EE recusada: ${ver.error}`, true);
+          return;
+        }
+      }
       showBanner('Conectado ao Hub com segurança (RLS ativa).');
     } catch {
       showBanner('Não foi possível conectar ao Supabase agora.', true);
@@ -755,18 +803,28 @@
   try {
     const sess = JSON.parse(sessionStorage.getItem(SESSION_AUTH_KEY) || 'null');
     if (sess && sess.url && sess.key && sess.refreshToken) {
-      state.supabaseUrl = sess.url;
-      state.publishableKey = sess.key;
-      state.refreshToken = sess.refreshToken;
-      state.subscriptionId = sess.subscriptionId || '';
-      refreshSessionToken().then((ok) => {
-        if (ok) {
-          enterApp('cloud');
-          refreshAll();
-        } else {
-          clearSessionStorage();
-        }
+      // Revalida config salva contra pin do ambiente antes de restaurar sessão
+      const recheck = core.validatePwaConfig({
+        supabaseUrl: sess.url,
+        publishableKey: sess.key,
+        allowedProjectRefs: ALLOWED_PROJECT_REFS
       });
+      if (!recheck.ok) {
+        clearSessionStorage();
+      } else {
+        state.supabaseUrl = recheck.supabaseUrl;
+        state.publishableKey = recheck.publishableKey;
+        state.refreshToken = sess.refreshToken;
+        state.subscriptionId = sess.subscriptionId || '';
+        refreshSessionToken().then((ok) => {
+          if (ok) {
+            enterApp('cloud');
+            refreshAll();
+          } else {
+            clearSessionStorage();
+          }
+        });
+      }
     }
   } catch {}
 

@@ -1,20 +1,27 @@
--- Proposta de Migration Aditiva: Muse Central Mobile/PWA (21/12/2026 — Revisão Final)
+-- Proposta de Migration Aditiva: Muse Central Mobile/PWA (21/12/2026 — Revisão P1 Final)
 -- ATENÇÃO: NÃO APLICAR EM PRODUÇÃO SEM APROVAÇÃO EXPLÍCITA DO LUCAS E VALIDAÇÃO EM STAGING.
 -- Garantias de segurança:
---   1. public.project_status_snapshots: authenticated tem APENAS SELECT do próprio dono; escrita exclusiva service_role.
---   2. public.push_subscriptions: ZERO grants e ZERO policies para PUBLIC/anon/authenticated;
---      metadados sem endpoint/chaves apenas via hub_list_my_mobile_devices().
---   3. Contrato *_enc imposto no servidor: canal 'pwa' e tools pwa.* exigem prefixo 'e2ee:v2:' em params_enc e summary_enc.
---   4. Validação estrita: canal válido, target_device_id pertencente ao próprio usuário (com resolução automática do
---      dispositivo desktop mais recente para pwa.instruction / pwa.request_revision), provider na allowlist e expires_at futuro.
---   5. Separação executor/PWA: hub_claim_command recusa p_channel = 'pwa' (celular nunca executa comandos do desktop).
---   6. hub_request_approval_revision: transação atômica (trava aprovação + comando, cria revisão cifrada, rejeita original e audita).
---   7. Zero alterações nas tabelas da muse-sync.
---   8. Rollback completo documentado em docs/mobile-pwa-central.md.
+--   1. public.devices.device_type ('desktop'|'mobile'|'pwa') e public.commands.claimed_by_device_id.
+--   2. Alvo falha fechado: pwa.instruction e pwa.request_revision exigem desktop online e fresco (<=15 min);
+--      sem desktop elegível, retorna erro claro sem criar comando pending órfão.
+--   3. Validação estrutural e2ee:v2 no servidor (regex base64 de IV 12B + ciphertext+tag >=16B) em params_enc e summary_enc.
+--   4. Claim seguro: hub_claim_command exige p_device_id desktop online dono + target_device_id igual ao reclamante;
+--      hub_finish_command valida claimed_by_device_id = p_device_id e recusa canal 'pwa'.
+--   5. push_subscriptions com ZERO grants e ZERO policies para PUBLIC/anon/authenticated.
+--   6. Grants explícitos (REVOKE ALL + GRANT EXECUTE) em TODAS as RPCs criadas/atualizadas.
+--   7. Zero alterações nas tabelas da muse-sync. Rollback executável em 20261221_mobile_pwa_central.rollback.sql.
 
 BEGIN;
 
--- ==================== 1. SNAPSHOTS DE STATUS DO PROJETO ====================
+-- ==================== 1. COLUNAS ADITIVAS DE IDENTIDADE DE DISPOSITIVO ====================
+ALTER TABLE public.devices
+  ADD COLUMN IF NOT EXISTS device_type text NOT NULL DEFAULT 'desktop'
+    CHECK (device_type IN ('desktop', 'mobile', 'pwa'));
+
+ALTER TABLE public.commands
+  ADD COLUMN IF NOT EXISTS claimed_by_device_id uuid REFERENCES public.devices(id) ON DELETE SET NULL;
+
+-- ==================== 2. SNAPSHOTS DE STATUS DO PROJETO ====================
 CREATE TABLE IF NOT EXISTS public.project_status_snapshots (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -46,7 +53,7 @@ CREATE POLICY project_status_snapshots_select_own ON public.project_status_snaps
   FOR SELECT TO authenticated
   USING ((SELECT auth.uid()) = user_id);
 
--- ==================== 2. ASSINATURAS PUSH (100% FECHADA AO CLIENTE) ====================
+-- ==================== 3. ASSINATURAS PUSH (100% FECHADA AO CLIENTE) ====================
 CREATE TABLE IF NOT EXISTS public.push_subscriptions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -93,7 +100,7 @@ BEGIN
 END;
 $$;
 
--- ==================== 3. hub_submit_command ENDURECIDO ====================
+-- ==================== 4. hub_submit_command (ALVO FALHA FECHADO + REGEX e2ee:v2) ====================
 CREATE OR REPLACE FUNCTION public.hub_submit_command(
   p_tool text,
   p_params_enc text,
@@ -113,6 +120,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
+  v_e2ee_re constant text := '^e2ee:v2:[A-Za-z0-9+/]{16}={0,2}:[A-Za-z0-9+/]{22,}={0,2}$';
   v_requires_approval boolean;
   v_risk_level text;
   v_initial_status text;
@@ -147,30 +155,51 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'Expiração deve ser futura.');
   END IF;
 
-  -- Contrato *_enc imposto no servidor para canal PWA e tools pwa.* (recusa texto puro)
+  -- Separação de canais: tools pwa.* só podem vir do canal 'pwa'; canal 'pwa' só pode submeter tools pwa.*
+  IF p_tool IN ('pwa.instruction', 'pwa.request_revision') AND p_source_channel <> 'pwa' THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Ferramentas pwa.* exigem canal de origem pwa.');
+  END IF;
+  IF p_source_channel = 'pwa' AND p_tool NOT IN ('pwa.instruction', 'pwa.request_revision') THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Canal PWA só pode submeter instruções seguras (pwa.instruction / pwa.request_revision).');
+  END IF;
+
+  -- Contrato estrutural e2ee:v2 imposto no servidor (rejeita texto puro e envelopes malformados)
   IF p_source_channel = 'pwa' OR p_tool IN ('pwa.instruction', 'pwa.request_revision') THEN
-    IF p_params_enc IS NULL OR p_params_enc NOT LIKE 'e2ee:v2:%' THEN
-      RETURN jsonb_build_object('ok', false, 'error', 'params_enc deve estar cifrado (e2ee:v2:) para comandos do PWA.');
+    IF p_params_enc IS NULL OR p_params_enc !~ v_e2ee_re THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'params_enc deve ser um envelope e2ee:v2 válido.');
     END IF;
-    IF p_summary_enc IS NULL OR p_summary_enc NOT LIKE 'e2ee:v2:%' THEN
-      RETURN jsonb_build_object('ok', false, 'error', 'summary_enc deve estar cifrado (e2ee:v2:) para comandos do PWA.');
+    IF p_summary_enc IS NULL OR p_summary_enc !~ v_e2ee_re THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'summary_enc deve ser um envelope e2ee:v2 válido.');
     END IF;
   END IF;
 
-  -- Valida dono de target_device_id quando informado; para pwa.*, resolve automaticamente o desktop mais recente do usuário
+  -- Alvo falha fechado: exige desktop online e fresco (<=15 min) pertencente ao usuário
   IF v_target_device_id IS NOT NULL THEN
     SELECT EXISTS(
-      SELECT 1 FROM public.devices d WHERE d.id = v_target_device_id AND d.user_id = v_uid
+      SELECT 1 FROM public.devices d
+      WHERE d.id = v_target_device_id
+        AND d.user_id = v_uid
+        AND d.device_type = 'desktop'
+        AND d.status = 'online'
+        AND d.last_seen_at IS NOT NULL
+        AND d.last_seen_at >= now() - interval '15 minutes'
     ) INTO v_device_ok;
     IF NOT v_device_ok THEN
-      RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo de destino inválido ou não pertence ao usuário.');
+      RETURN jsonb_build_object('ok', false, 'deviceOffline', true, 'error', 'Dispositivo desktop de destino inválido, offline ou inativo.');
     END IF;
   ELSIF p_tool IN ('pwa.instruction', 'pwa.request_revision') THEN
     SELECT d.id INTO v_target_device_id
     FROM public.devices d
     WHERE d.user_id = v_uid
-    ORDER BY d.last_seen_at DESC NULLS LAST, d.created_at DESC
+      AND d.device_type = 'desktop'
+      AND d.status = 'online'
+      AND d.last_seen_at IS NOT NULL
+      AND d.last_seen_at >= now() - interval '15 minutes'
+    ORDER BY d.last_seen_at DESC
     LIMIT 1;
+    IF v_target_device_id IS NULL THEN
+      RETURN jsonb_build_object('ok', false, 'deviceOffline', true, 'error', 'Nenhum dispositivo desktop online e ativo encontrado para receber o comando.');
+    END IF;
   END IF;
 
   IF p_tool IN (
@@ -248,11 +277,13 @@ BEGIN
 END;
 $$;
 
--- ==================== 4. hub_claim_command (SEPARA EXECUTOR DESKTOP DE SESSÃO PWA) ====================
+-- ==================== 5. hub_claim_command & hub_finish_command (VALIDA p_device_id DESKTOP) ====================
+DROP FUNCTION IF EXISTS public.hub_claim_command(uuid, text, text);
 CREATE OR REPLACE FUNCTION public.hub_claim_command(
   p_command_id uuid,
   p_channel text DEFAULT 'desktop',
-  p_expected_params_hash text DEFAULT NULL
+  p_expected_params_hash text DEFAULT NULL,
+  p_device_id uuid DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -262,6 +293,7 @@ AS $$
 DECLARE
   v_uid uuid := auth.uid();
   v_lease uuid := gen_random_uuid();
+  v_device_ok boolean := false;
   v_cmd public.commands%ROWTYPE;
   v_exp_id uuid;
 BEGIN
@@ -269,9 +301,23 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
   END IF;
 
-  -- Separação de papéis: sessão PWA (celular) NUNCA pode reivindicar execução de comandos
   IF p_channel IS NULL OR p_channel NOT IN ('desktop', 'system') THEN
     RETURN jsonb_build_object('ok', false, 'error', 'Somente o executor desktop/system pode reivindicar comandos.');
+  END IF;
+
+  IF p_device_id IS NOT NULL THEN
+    SELECT EXISTS(
+      SELECT 1 FROM public.devices d
+      WHERE d.id = p_device_id
+        AND d.user_id = v_uid
+        AND d.device_type = 'desktop'
+        AND d.status = 'online'
+        AND d.last_seen_at IS NOT NULL
+        AND d.last_seen_at >= now() - interval '15 minutes'
+    ) INTO v_device_ok;
+    IF NOT v_device_ok THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo reclamante inválido, não-desktop ou offline.');
+    END IF;
   END IF;
 
   UPDATE public.commands
@@ -293,11 +339,17 @@ BEGIN
   SET status = 'running',
       execution_lease = v_lease,
       lease_expires_at = now() + interval '5 minutes',
+      claimed_by_device_id = p_device_id,
       approval_consumed_at = CASE WHEN status = 'approved' THEN now() ELSE approval_consumed_at END
   WHERE id = p_command_id
     AND user_id = v_uid
     AND (expires_at IS NULL OR expires_at > now())
     AND (p_expected_params_hash IS NULL OR params_hash = p_expected_params_hash)
+    -- Se comando tem target_device_id (obrigatório para pwa.*), exige p_device_id idêntico e validado acima
+    AND (
+      (target_device_id IS NULL AND tool NOT IN ('pwa.instruction', 'pwa.request_revision'))
+      OR (target_device_id IS NOT NULL AND p_device_id IS NOT NULL AND target_device_id = p_device_id)
+    )
     AND (
       (
         status = 'approved'
@@ -329,7 +381,7 @@ BEGIN
   RETURNING * INTO v_cmd;
 
   IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Comando indisponível para execução, sem aprovação válida ou ferramenta não autorizada.');
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Comando indisponível, alvo divergente, sem aprovação válida ou ferramenta não autorizada.');
   END IF;
 
   UPDATE public.approvals
@@ -340,13 +392,78 @@ BEGIN
     AND consumed_at IS NULL;
 
   INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
-  VALUES (v_uid, v_cmd.id, 'command.claimed', p_channel, jsonb_build_object('tool', v_cmd.tool));
+  VALUES (v_uid, v_cmd.id, 'command.claimed', p_channel, jsonb_build_object('tool', v_cmd.tool, 'deviceId', p_device_id));
 
   RETURN jsonb_build_object('ok', true, 'lease', v_lease, 'command', to_jsonb(v_cmd));
 END;
 $$;
 
--- ==================== 5. RPC ATÔMICA PARA PEDIR CORREÇÃO (COM target_device_id + e2ee:v2) ====================
+DROP FUNCTION IF EXISTS public.hub_finish_command(uuid, uuid, text, text, text, text);
+CREATE OR REPLACE FUNCTION public.hub_finish_command(
+  p_command_id uuid,
+  p_lease uuid,
+  p_status text,
+  p_result_enc text DEFAULT NULL,
+  p_error_message text DEFAULT NULL,
+  p_channel text DEFAULT 'desktop',
+  p_device_id uuid DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_cmd public.commands%ROWTYPE;
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
+  END IF;
+
+  IF p_channel IS NULL OR p_channel NOT IN ('desktop', 'system') THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Somente o executor desktop/system pode finalizar comandos.');
+  END IF;
+
+  IF p_status NOT IN ('completed', 'failed', 'unknown') OR p_lease IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Parâmetros de finalização inválidos.');
+  END IF;
+
+  UPDATE public.commands
+  SET status = p_status,
+      result_enc = p_result_enc,
+      error_message = CASE WHEN p_error_message IS NULL THEN NULL ELSE left(p_error_message, 240) END,
+      executed_at = CASE WHEN p_status = 'completed' THEN now() ELSE executed_at END,
+      execution_lease = NULL,
+      lease_expires_at = NULL
+  WHERE id = p_command_id
+    AND user_id = v_uid
+    AND status = 'running'
+    AND execution_lease = p_lease
+    AND (claimed_by_device_id IS NULL OR claimed_by_device_id = p_device_id)
+  RETURNING * INTO v_cmd;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Lease inválido, dispositivo divergente ou comando já finalizado.');
+  END IF;
+
+  INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
+  VALUES (
+    v_uid, v_cmd.id,
+    CASE
+      WHEN p_status = 'completed' THEN 'command.completed'
+      WHEN p_status = 'unknown' THEN 'command.unknown'
+      ELSE 'command.failed'
+    END,
+    p_channel,
+    jsonb_build_object('tool', v_cmd.tool, 'outcome', p_status, 'deviceId', p_device_id)
+  );
+
+  RETURN jsonb_build_object('ok', true, 'command', to_jsonb(v_cmd));
+END;
+$$;
+
+-- ==================== 6. RPC ATÔMICA PARA PEDIR CORREÇÃO (ALVO FALHA FECHADO + REGEX e2ee:v2) ====================
 CREATE OR REPLACE FUNCTION public.hub_request_approval_revision(
   p_approval_id uuid,
   p_params_enc text,
@@ -362,53 +479,54 @@ SET search_path = ''
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
+  v_e2ee_re constant text := '^e2ee:v2:[A-Za-z0-9+/]{16}={0,2}:[A-Za-z0-9+/]{22,}={0,2}$';
   v_app public.approvals%ROWTYPE;
   v_cmd public.commands%ROWTYPE;
   v_rev_cmd public.commands%ROWTYPE;
   v_target_device_id uuid;
   v_cmd_rows integer;
 BEGIN
-  IF v_uid IS NULL THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.');
-  END IF;
-  IF p_channel IS NULL OR p_channel NOT IN ('desktop', 'whatsapp', 'telegram', 'pwa', 'system') THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Canal inválido.');
-  END IF;
-  IF p_idempotency_key IS NULL OR length(trim(p_idempotency_key)) < 4 THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Chave de idempotência obrigatória.');
-  END IF;
-  IF p_params_hash IS NULL OR length(trim(p_params_hash)) < 32 THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Hash de parâmetros obrigatório.');
-  END IF;
-  IF p_params_enc IS NULL OR p_params_enc NOT LIKE 'e2ee:v2:%' THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'params_enc da revisão deve estar cifrado (e2ee:v2:).');
-  END IF;
-  IF p_summary_enc IS NULL OR p_summary_enc NOT LIKE 'e2ee:v2:%' THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'summary_enc da revisão deve estar cifrado (e2ee:v2:).');
-  END IF;
+  IF v_uid IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.'); END IF;
+  IF p_channel IS NULL OR p_channel <> 'pwa' THEN RETURN jsonb_build_object('ok', false, 'error', 'Revisão via PWA exige canal pwa.'); END IF;
+  IF p_idempotency_key IS NULL OR length(trim(p_idempotency_key)) < 4 THEN RETURN jsonb_build_object('ok', false, 'error', 'Chave de idempotência obrigatória.'); END IF;
+  IF p_params_hash IS NULL OR length(trim(p_params_hash)) < 32 THEN RETURN jsonb_build_object('ok', false, 'error', 'Hash de parâmetros obrigatório.'); END IF;
+  IF p_params_enc IS NULL OR p_params_enc !~ v_e2ee_re THEN RETURN jsonb_build_object('ok', false, 'error', 'params_enc da revisão deve ser um envelope e2ee:v2 válido.'); END IF;
+  IF p_summary_enc IS NULL OR p_summary_enc !~ v_e2ee_re THEN RETURN jsonb_build_object('ok', false, 'error', 'summary_enc da revisão deve ser um envelope e2ee:v2 válido.'); END IF;
 
   SELECT * INTO v_app FROM public.approvals WHERE id = p_approval_id AND user_id = v_uid FOR UPDATE;
-  IF NOT FOUND OR v_app.status <> 'pending' THEN
-    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Aprovação não encontrada ou já decidida.');
-  END IF;
+  IF NOT FOUND OR v_app.status <> 'pending' THEN RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Aprovação não encontrada ou já decidida.'); END IF;
 
   SELECT * INTO v_cmd FROM public.commands WHERE id = v_app.command_id AND user_id = v_uid FOR UPDATE;
-  IF NOT FOUND OR v_cmd.status <> 'awaiting_approval' THEN
-    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Comando vinculado não está aguardando aprovação.');
-  END IF;
+  IF NOT FOUND OR v_cmd.status <> 'awaiting_approval' THEN RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Comando vinculado não está aguardando aprovação.'); END IF;
 
   IF v_app.expires_at <= now() OR (v_cmd.expires_at IS NOT NULL AND v_cmd.expires_at <= now()) THEN
     RETURN jsonb_build_object('ok', false, 'expired', true, 'error', 'Esta solicitação expirou.');
   END IF;
 
-  -- Herda target_device_id do comando original ou resolve o dispositivo desktop mais recente do usuário
-  v_target_device_id := v_cmd.target_device_id;
+  -- Alvo desktop online e fresco obrigatório (falha fechado se nenhum desktop estiver elegível)
+  IF v_cmd.target_device_id IS NOT NULL THEN
+    SELECT d.id INTO v_target_device_id
+    FROM public.devices d
+    WHERE d.id = v_cmd.target_device_id
+      AND d.user_id = v_uid
+      AND d.device_type = 'desktop'
+      AND d.status = 'online'
+      AND d.last_seen_at IS NOT NULL
+      AND d.last_seen_at >= now() - interval '15 minutes';
+  END IF;
   IF v_target_device_id IS NULL THEN
     SELECT d.id INTO v_target_device_id
     FROM public.devices d
     WHERE d.user_id = v_uid
-    ORDER BY d.last_seen_at DESC NULLS LAST, d.created_at DESC
+      AND d.device_type = 'desktop'
+      AND d.status = 'online'
+      AND d.last_seen_at IS NOT NULL
+      AND d.last_seen_at >= now() - interval '15 minutes'
+    ORDER BY d.last_seen_at DESC
     LIMIT 1;
+  END IF;
+  IF v_target_device_id IS NULL THEN
+    RETURN jsonb_build_object('ok', false, 'deviceOffline', true, 'error', 'Nenhum dispositivo desktop online para receber o pedido de correção; aprovação preservada.');
   END IF;
 
   INSERT INTO public.commands (
@@ -441,147 +559,72 @@ BEGIN
   INSERT INTO public.audit_log (user_id, command_id, event_type, channel, metadata)
   VALUES (
     v_uid, v_cmd.id, 'approval.revision_requested', p_channel,
-    jsonb_build_object('approvalId', v_app.id, 'revisionCommandId', v_rev_cmd.id, 'tool', v_cmd.tool)
+    jsonb_build_object('approvalId', v_app.id, 'revisionCommandId', v_rev_cmd.id, 'tool', v_cmd.tool, 'targetDeviceId', v_target_device_id)
   );
 
   RETURN jsonb_build_object('ok', true, 'approvalId', v_app.id, 'revisionCommandId', v_rev_cmd.id, 'targetDeviceId', v_target_device_id);
 END;
 $$;
 
--- ==================== 6. RPCs DE STATUS E PUSH ====================
+-- ==================== 7. RPCs DE STATUS E PUSH ====================
 CREATE OR REPLACE FUNCTION public.hub_publish_project_status(
-  p_user_id uuid,
-  p_project_key text DEFAULT 'muse-assistente',
-  p_branch text DEFAULT 'main',
-  p_head text DEFAULT '',
-  p_ci_status text DEFAULT 'unknown',
-  p_staging_status text DEFAULT '',
-  p_prod_status text DEFAULT '',
-  p_blockers jsonb DEFAULT '[]'::jsonb,
-  p_next_step text DEFAULT ''
-)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
+  p_user_id uuid, p_project_key text DEFAULT 'muse-assistente', p_branch text DEFAULT 'main', p_head text DEFAULT '',
+  p_ci_status text DEFAULT 'unknown', p_staging_status text DEFAULT '', p_prod_status text DEFAULT '',
+  p_blockers jsonb DEFAULT '[]'::jsonb, p_next_step text DEFAULT ''
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE v_row public.project_status_snapshots%ROWTYPE;
 BEGIN
-  IF p_user_id IS NULL THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Usuário obrigatório.');
-  END IF;
-
-  INSERT INTO public.project_status_snapshots (
-    user_id, project_key, branch, head, ci_status,
-    staging_status, prod_status, blockers, next_step, updated_at
-  )
-  VALUES (
-    p_user_id, left(COALESCE(p_project_key, 'muse-assistente'), 60),
-    left(COALESCE(p_branch, 'main'), 80), left(COALESCE(p_head, ''), 40),
-    left(COALESCE(p_ci_status, 'unknown'), 40),
-    left(COALESCE(p_staging_status, ''), 80), left(COALESCE(p_prod_status, ''), 80),
-    COALESCE(p_blockers, '[]'::jsonb), left(COALESCE(p_next_step, ''), 200), now()
-  )
+  IF p_user_id IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'Usuário obrigatório.'); END IF;
+  INSERT INTO public.project_status_snapshots (user_id, project_key, branch, head, ci_status, staging_status, prod_status, blockers, next_step, updated_at)
+  VALUES (p_user_id, left(COALESCE(p_project_key, 'muse-assistente'), 60), left(COALESCE(p_branch, 'main'), 80), left(COALESCE(p_head, ''), 40),
+    left(COALESCE(p_ci_status, 'unknown'), 40), left(COALESCE(p_staging_status, ''), 80), left(COALESCE(p_prod_status, ''), 80),
+    COALESCE(p_blockers, '[]'::jsonb), left(COALESCE(p_next_step, ''), 200), now())
   ON CONFLICT (user_id, project_key) DO UPDATE SET
-    branch = EXCLUDED.branch,
-    head = EXCLUDED.head,
-    ci_status = EXCLUDED.ci_status,
-    staging_status = EXCLUDED.staging_status,
-    prod_status = EXCLUDED.prod_status,
-    blockers = EXCLUDED.blockers,
-    next_step = EXCLUDED.next_step,
-    updated_at = now()
+    branch = EXCLUDED.branch, head = EXCLUDED.head, ci_status = EXCLUDED.ci_status, staging_status = EXCLUDED.staging_status,
+    prod_status = EXCLUDED.prod_status, blockers = EXCLUDED.blockers, next_step = EXCLUDED.next_step, updated_at = now()
   RETURNING * INTO v_row;
-
   RETURN jsonb_build_object('ok', true, 'id', v_row.id, 'updatedAt', v_row.updated_at);
 END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.hub_register_push_subscription(
-  p_device_label text,
-  p_endpoint text,
-  p_p256dh text DEFAULT '',
-  p_auth_secret_enc text DEFAULT '',
-  p_min_priority text DEFAULT 'important',
-  p_quiet_hours_enabled boolean DEFAULT true,
-  p_quiet_start text DEFAULT '22:00',
-  p_quiet_end text DEFAULT '07:00'
-)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
+  p_device_label text, p_endpoint text, p_p256dh text DEFAULT '', p_auth_secret_enc text DEFAULT '',
+  p_min_priority text DEFAULT 'important', p_quiet_hours_enabled boolean DEFAULT true,
+  p_quiet_start text DEFAULT '22:00', p_quiet_end text DEFAULT '07:00'
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
-  v_uid uuid := auth.uid();
-  v_sub public.push_subscriptions%ROWTYPE;
+  v_uid uuid := auth.uid(); v_sub public.push_subscriptions%ROWTYPE;
   v_prio text := CASE WHEN p_min_priority IN ('urgent', 'important', 'info') THEN p_min_priority ELSE 'important' END;
 BEGIN
   IF v_uid IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.'); END IF;
-  IF p_endpoint IS NULL OR p_endpoint NOT LIKE 'https://%' THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Endpoint push inválido (exige HTTPS).');
-  END IF;
-
-  INSERT INTO public.push_subscriptions (
-    user_id, device_label, endpoint, p256dh, auth_secret_enc,
-    min_priority, quiet_hours_enabled, quiet_start, quiet_end, revoked_at, updated_at
-  )
-  VALUES (
-    v_uid, left(COALESCE(p_device_label, 'Celular PWA'), 60), left(p_endpoint, 500),
-    left(COALESCE(p_p256dh, ''), 200), left(COALESCE(p_auth_secret_enc, ''), 300),
-    v_prio, COALESCE(p_quiet_hours_enabled, true),
-    left(COALESCE(p_quiet_start, '22:00'), 5), left(COALESCE(p_quiet_end, '07:00'), 5),
-    NULL, now()
-  )
+  IF p_endpoint IS NULL OR p_endpoint NOT LIKE 'https://%' THEN RETURN jsonb_build_object('ok', false, 'error', 'Endpoint push inválido (exige HTTPS).'); END IF;
+  INSERT INTO public.push_subscriptions (user_id, device_label, endpoint, p256dh, auth_secret_enc, min_priority, quiet_hours_enabled, quiet_start, quiet_end, revoked_at, updated_at)
+  VALUES (v_uid, left(COALESCE(p_device_label, 'Celular PWA'), 60), left(p_endpoint, 500), left(COALESCE(p_p256dh, ''), 200), left(COALESCE(p_auth_secret_enc, ''), 300),
+    v_prio, COALESCE(p_quiet_hours_enabled, true), left(COALESCE(p_quiet_start, '22:00'), 5), left(COALESCE(p_quiet_end, '07:00'), 5), NULL, now())
   ON CONFLICT (user_id, endpoint) DO UPDATE SET
-    device_label = EXCLUDED.device_label,
-    p256dh = EXCLUDED.p256dh,
-    auth_secret_enc = EXCLUDED.auth_secret_enc,
-    min_priority = EXCLUDED.min_priority,
-    quiet_hours_enabled = EXCLUDED.quiet_hours_enabled,
-    quiet_start = EXCLUDED.quiet_start,
-    quiet_end = EXCLUDED.quiet_end,
-    revoked_at = NULL,
-    updated_at = now()
+    device_label = EXCLUDED.device_label, p256dh = EXCLUDED.p256dh, auth_secret_enc = EXCLUDED.auth_secret_enc,
+    min_priority = EXCLUDED.min_priority, quiet_hours_enabled = EXCLUDED.quiet_hours_enabled,
+    quiet_start = EXCLUDED.quiet_start, quiet_end = EXCLUDED.quiet_end, revoked_at = NULL, updated_at = now()
   RETURNING * INTO v_sub;
-
-  INSERT INTO public.audit_log (user_id, event_type, channel, metadata)
-  VALUES (v_uid, 'pwa.device_registered', 'pwa', jsonb_build_object('subscriptionId', v_sub.id, 'minPriority', v_prio));
-
+  INSERT INTO public.audit_log (user_id, event_type, channel, metadata) VALUES (v_uid, 'pwa.device_registered', 'pwa', jsonb_build_object('subscriptionId', v_sub.id, 'minPriority', v_prio));
   RETURN jsonb_build_object('ok', true, 'subscriptionId', v_sub.id);
 END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.hub_revoke_push_subscription(p_subscription_id uuid)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE v_uid uuid := auth.uid(); v_sub public.push_subscriptions%ROWTYPE;
 BEGIN
-  IF v_uid IS NULL OR p_subscription_id IS NULL THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado ou ID inválido.');
-  END IF;
-  UPDATE public.push_subscriptions
-  SET revoked_at = now(), updated_at = now()
-  WHERE id = p_subscription_id AND user_id = v_uid AND revoked_at IS NULL
-  RETURNING * INTO v_sub;
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo não encontrado ou já revogado.');
-  END IF;
-  INSERT INTO public.audit_log (user_id, event_type, channel, metadata)
-  VALUES (v_uid, 'pwa.device_revoked', 'pwa', jsonb_build_object('subscriptionId', v_sub.id));
+  IF v_uid IS NULL OR p_subscription_id IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado ou ID inválido.'); END IF;
+  UPDATE public.push_subscriptions SET revoked_at = now(), updated_at = now() WHERE id = p_subscription_id AND user_id = v_uid AND revoked_at IS NULL RETURNING * INTO v_sub;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo não encontrado ou já revogado.'); END IF;
+  INSERT INTO public.audit_log (user_id, event_type, channel, metadata) VALUES (v_uid, 'pwa.device_revoked', 'pwa', jsonb_build_object('subscriptionId', v_sub.id));
   RETURN jsonb_build_object('ok', true, 'subscriptionId', v_sub.id);
 END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.hub_list_my_mobile_devices()
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE v_uid uuid := auth.uid(); v_items jsonb;
 BEGIN
   IF v_uid IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado.'); END IF;
@@ -590,14 +633,21 @@ BEGIN
     'quietHoursEnabled', quiet_hours_enabled, 'quietStart', quiet_start,
     'quietEnd', quiet_end, 'revokedAt', revoked_at, 'updatedAt', updated_at
   ) ORDER BY updated_at DESC), '[]'::jsonb)
-  INTO v_items
-  FROM public.push_subscriptions
-  WHERE user_id = v_uid;
+  INTO v_items FROM public.push_subscriptions WHERE user_id = v_uid;
   RETURN jsonb_build_object('ok', true, 'devices', v_items);
 END;
 $$;
 
--- ==================== 7. PERMISSÕES ====================
+-- ==================== 8. GRANTS EXPLÍCITOS EM TODAS AS RPCs ====================
+REVOKE ALL ON FUNCTION public.hub_submit_command(text, text, text, text, text, uuid, text, timestamptz, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.hub_submit_command(text, text, text, text, text, uuid, text, timestamptz, text, boolean) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.hub_claim_command(uuid, text, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.hub_claim_command(uuid, text, text, uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.hub_finish_command(uuid, uuid, text, text, text, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.hub_finish_command(uuid, uuid, text, text, text, text, uuid) TO authenticated;
+
 REVOKE ALL ON FUNCTION public.hub_request_approval_revision(uuid, text, text, text, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.hub_request_approval_revision(uuid, text, text, text, text, text) TO authenticated;
 

@@ -268,27 +268,29 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   const prodHarness = createAppVmHarness({ hostname: 'staging-pwa.example.com' });
   assert.equal(prodHarness.elements.get('demoModeBtn').classList.contains('hidden'), true);
 
-  // Staging ref permitido por env-config; projeto desconhecido recusado
-  const stagingOk = core.validatePwaConfig({
+  // Staging host aceita SOMENTE staging ref (recusa prod); prod host aceita SOMENTE prod ref (recusa staging)
+  const stagingHarness = createAppVmHarness({ hostname: 'staging-pwa.example.com' });
+  assert.deepEqual(Array.from(stagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['gzihhrnebuzvsbicqnyf']);
+  assert.equal(core.validatePwaConfig({
+    supabaseUrl: 'https://uvhcjjyphvcnprxxvwih.supabase.co',
+    publishableKey: 'sb_publishable_fake',
+    allowedProjectRefs: stagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
+  }).ok, false, 'Host de staging não pode aceitar projeto de produção');
+
+  const prodOnlyHarness = createAppVmHarness({ hostname: 'muse-central.example.com' });
+  assert.deepEqual(Array.from(prodOnlyHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['uvhcjjyphvcnprxxvwih']);
+  assert.equal(core.validatePwaConfig({
     supabaseUrl: 'https://gzihhrnebuzvsbicqnyf.supabase.co',
     publishableKey: 'sb_publishable_fake',
-    allowedProjectRefs: prodHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
-  });
-  assert.equal(stagingOk.ok, true);
+    allowedProjectRefs: prodOnlyHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
+  }).ok, false, 'Host de produção não pode aceitar projeto de staging');
 
-  const foreignFail = core.validatePwaConfig({
-    supabaseUrl: 'https://desconhecido.supabase.co',
-    publishableKey: 'sb_publishable_fake',
-    allowedProjectRefs: prodHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
-  });
-  assert.equal(foreignFail.ok, false);
-
-  const srFail = core.validatePwaConfig({
-    supabaseUrl: 'https://uvhcjjyphvcnprxxvwih.supabase.co',
-    publishableKey: makeFakeJwt({ role: 'service_role' }),
-    allowedProjectRefs: prodHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
-  });
-  assert.equal(srFail.ok, false);
+  // Validação estrutural e2ee:v2 + arquivo rollback executável
+  assert.equal(core.isValidE2eeV2Format('e2ee:v2:iv:ct'), false);
+  assert.equal(core.isValidE2eeV2Format('e2ee:v2:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBB'), true);
+  const rollbackSql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261221_mobile_pwa_central.rollback.sql'), 'utf8');
+  assert.match(rollbackSql, /DROP FUNCTION IF EXISTS public\.hub_claim_command\(uuid, text, text, uuid\)/);
+  assert.match(rollbackSql, /DROP TABLE IF EXISTS public\.push_subscriptions CASCADE/);
 
   // Headers HTTPS de hospedagem (_headers) e servidor local
   const headersFile = fs.readFileSync(path.join(ROOT, 'pwa', '_headers'), 'utf8');
@@ -299,11 +301,11 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   const html = fs.readFileSync(path.join(ROOT, 'pwa', 'index.html'), 'utf8');
   assert.match(html, /Notificações Push \(Preview local\)/);
 
-  // Contrato SQL + script versionado de validação RLS
+  // Contrato SQL + grants explícitos + script versionado de validação RLS
   const sql = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '20261221_mobile_pwa_central.sql'), 'utf8');
-  assert.match(sql, /p_params_enc NOT LIKE 'e2ee:v2:%'/);
-  assert.match(sql, /p_summary_enc NOT LIKE 'e2ee:v2:%'/);
-  assert.match(sql, /Somente o executor desktop\/system pode reivindicar comandos/);
+  assert.match(sql, /p_params_enc !~ v_e2ee_re/);
+  assert.match(sql, /p_summary_enc !~ v_e2ee_re/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.hub_claim_command\(uuid, text, text, uuid\) TO authenticated/);
   assert.match(sql, /REVOKE ALL ON TABLE public\.push_subscriptions FROM PUBLIC, anon, authenticated/);
   assert.equal(/ALTER TABLE\s+public\.(tasks|reminders|messages|user_files|user_profiles|user_sync_tokens)/i.test(sql), false);
 

@@ -1,14 +1,13 @@
-/* Configuração pública por ambiente do Muse Central PWA (NUNCA colocar segredos aqui).
- * Em hospedagem de staging HTTPS, ajuste allowedProjectRefs para o ref de staging;
- * em produção, mantenha apenas o ref de produção.
+/* Pin estrito de ambiente por host (NUNCA colocar segredos aqui).
+ * - Host de staging ou localhost aceita SOMENTE o projeto staging (gzihhrnebuzvsbicqnyf).
+ * - Host de produção aceita SOMENTE o projeto produção (uvhcjjyphvcnprxxvwih).
  */
 (function initMusePwaEnv(root) {
   'use strict';
+  const host = (typeof location !== 'undefined' && location.hostname ? String(location.hostname).toLowerCase() : '');
+  const isStagingHost = host === '127.0.0.1' || host === 'localhost' || host.includes('staging') || host.includes('preview');
   root.MUSE_PWA_ENV = {
-    environment: 'staging-or-prod',
-    allowedProjectRefs: [
-      'uvhcjjyphvcnprxxvwih', // produção muse-sync
-      'gzihhrnebuzvsbicqnyf'  // staging descartável muse-staging-test
-    ]
+    environment: isStagingHost ? 'staging' : 'production',
+    allowedProjectRefs: isStagingHost ? ['gzihhrnebuzvsbicqnyf'] : ['uvhcjjyphvcnprxxvwih']
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
