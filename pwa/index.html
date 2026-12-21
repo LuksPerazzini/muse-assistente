@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1120">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; form-action 'self';">
+  <title>Muse Central · Mobile PWA</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="connDot"></span>
+        <span>Muse Central</span>
+      </div>
+      <div class="row">
+        <span class="pill" id="modeBadge">Offline</span>
+        <button type="button" class="btn hidden" id="refreshBtn">Atualizar</button>
+      </div>
+    </header>
+
+    <div class="banner hidden" id="feedbackBanner"></div>
+
+    <!-- LOGIN / CONEXÃO AO HUB -->
+    <section class="card" id="authCard">
+      <h2>Entrar no Hub do Muse</h2>
+      <p class="muted">Acesso seguro por usuário (RLS). Nunca cole chave <code>service_role</code>, token GitHub ou token OAuth no celular.</p>
+      <form id="loginForm" class="list">
+        <input id="cfgUrl" type="url" placeholder="https://SEU-PROJETO.supabase.co" autocomplete="url" required>
+        <input id="cfgKey" type="text" placeholder="Chave pública (sb_publishable_... ou anon)" autocomplete="off" required>
+        <input id="loginEmail" type="email" placeholder="Seu e-mail de login" autocomplete="username" required>
+        <input id="loginPassword" type="password" placeholder="Sua senha" autocomplete="current-password" required>
+        <div class="row">
+          <button type="submit" class="btn primary" style="flex:1;">Conectar ao Hub</button>
+          <button type="button" class="btn" id="demoModeBtn">Demo local</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ÁREA AUTENTICADA / DEMO -->
+    <main id="mainArea" class="hidden">
+      <!-- ABA 1: STATUS RESUMIDO -->
+      <section class="view active" id="view-status">
+        <div class="card">
+          <h2>Status do Projeto</h2>
+          <div class="grid-2">
+            <div class="stat-box"><div class="stat-label">Branch</div><div class="stat-val" id="stBranch">—</div></div>
+            <div class="stat-box"><div class="stat-label">HEAD</div><div class="stat-val" id="stHead">—</div></div>
+            <div class="stat-box"><div class="stat-label">CI</div><div class="stat-val" id="stCi">—</div></div>
+            <div class="stat-box"><div class="stat-label">Staging / Prod</div><div class="stat-val" id="stEnv">—</div></div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Próximo passo</div>
+            <div class="stat-val" id="stNext">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Bloqueios ativos</div>
+            <div class="list" id="stBlockers"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 2: APROVAÇÕES PENDENTES -->
+      <section class="view" id="view-approvals">
+        <div class="card">
+          <h2>Aprovações Pendentes</h2>
+          <p class="muted">Toda decisão é validada no servidor via RPC com auditoria. Ações sensíveis nunca executam direto do celular sem regra server-side.</p>
+          <div class="list" id="approvalsList"></div>
+        </div>
+      </section>
+
+      <!-- ABA 3: LINHA DO TEMPO -->
+      <section class="view" id="view-timeline">
+        <div class="card">
+          <h2>Linha do Tempo do Projeto</h2>
+          <div class="chip-bar" id="timelineFilters">
+            <button type="button" class="chip active" data-source="all">Todos</button>
+            <button type="button" class="chip" data-source="github">GitHub/CI</button>
+            <button type="button" class="chip" data-source="antigravity">Antigravity</button>
+            <button type="button" class="chip" data-source="muse">Muse</button>
+            <button type="button" class="chip" data-source="codex">Codex/Astra</button>
+            <button type="button" class="chip" data-source="hub">Hub</button>
+          </div>
+          <div class="list" id="timelineList"></div>
+        </div>
+      </section>
+
+      <!-- ABA 4: COMANDO & NOTIFICAÇÕES -->
+      <section class="view" id="view-command">
+        <div class="card">
+          <h2>Enviar Comando ao Hub</h2>
+          <p class="muted">Instruções remotas entram na fila segura do hub (<code>pwa.instruction</code>) com auditoria.</p>
+          <textarea id="cmdInput" placeholder="Ex.: Gerar resumo do último CI ou preparar próxima etapa..."></textarea>
+          <div class="row">
+            <button type="button" class="btn" id="voiceDictateBtn">🎙️ Ditar</button>
+            <button type="button" class="btn primary" id="cmdSendBtn" style="flex:1;">Enviar comando</button>
+          </div>
+          <div class="muted" id="voiceHint"></div>
+        </div>
+
+        <div class="card">
+          <h2>Notificações &amp; Sessão</h2>
+          <p class="muted">Tela bloqueada nunca mostra conteúdo sensível, códigos ou tokens.</p>
+          <div class="row">
+            <label class="muted" for="notifMinPriority">Prioridade mínima:</label>
+            <select id="notifMinPriority" style="flex:1;">
+              <option value="urgent">Somente urgentes</option>
+              <option value="important" selected>Importantes e urgentes</option>
+              <option value="info">Todas</option>
+            </select>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="muted" for="quietStart">Silêncio início</label>
+              <input id="quietStart" type="time" value="22:00">
+            </div>
+            <div>
+              <label class="muted" for="quietEnd">Silêncio fim</label>
+              <input id="quietEnd" type="time" value="07:00">
+            </div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn primary" id="saveNotifBtn" style="flex:1;">Ativar / Salvar Push</button>
+            <button type="button" class="btn danger" id="signOutBtn">Revogar e Sair</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav hidden" id="bottomNav" aria-label="Navegação principal">
+      <button type="button" class="nav-btn active" data-view="status">Status</button>
+      <button type="button" class="nav-btn" data-view="approvals">Aprovações</button>
+      <button type="button" class="nav-btn" data-view="timeline">Eventos</button>
+      <button type="button" class="nav-btn" data-view="command">Comando</button>
+    </nav>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

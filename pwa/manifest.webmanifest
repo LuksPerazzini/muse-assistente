@@ -1,0 +1,20 @@
+{
+  "name": "Muse Assistente · Central Remota",
+  "short_name": "Muse Central",
+  "description": "Central remota de aprovações, status do projeto, linha do tempo e comandos seguros do Muse Assistente.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
