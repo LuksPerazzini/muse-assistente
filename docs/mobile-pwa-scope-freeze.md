@@ -22,10 +22,10 @@ Não entram nesta entrega e não devem ser prometidos como ativos na UI ou docum
 
 ---
 
-## 3. Modelo de Confiança Decidido para Esta Fase
-- **Fronteira aceita no MVP:** o **JWT do usuário autenticado** (Supabase Auth + RLS por `auth.uid()`) é a fronteira de confiança adotada nesta fase. Pareamento criptográfico / assinatura por chave de dispositivo protegida no PC **não** entra no MVP (fica planejado para etapa pós-MVP).
-- **Sem alegação de prova forte por seed/desktop:**
-  - `public.devices.e2ee_check_enc` (write-once) é **estritamente um auxílio de UX** para validar se a frase E2EE digitada no celular corresponde à chave usada pelo desktop.
+## 3. Modelo de Confiança Decidido para Esta Fase (Ratificado por Lucas em 21/12/2026)
+- **Fronteira ratificada no MVP:** o **JWT do usuário autenticado** (Supabase Auth + RLS por `auth.uid()`) é a fronteira de confiança **ratificada por Lucas** para o MVP. Pareamento criptográfico / assinatura por chave de dispositivo protegida no PC fica explicitamente **pós-MVP**.
+- **Sem alegação de prova forte por seed/desktop contra JWT roubado:**
+  - `public.devices.e2ee_check_enc` (write-once) é **estritamente um auxílio de UX** para validar se a frase E2EE digitada no celular corresponde à chave usada pelo desktop — **nunca** deve ser apresentado como prova forte de autenticidade de desktop ou E2EE contra JWT roubado.
   - Revogar escrita direta em `public.devices` e manter `platform`/`e2ee_check_enc` imutáveis protege contra adulteração trivial de registros existentes, mas **não** substitui atestação criptográfica de hardware/dispositivo.
 - **Risco residual aceito e documentado:**
   - Um **JWT roubado** do usuário autenticado consegue submeter comandos, aprovar solicitações no hub e registrar um novo `device_key` sob o mesmo usuário.
