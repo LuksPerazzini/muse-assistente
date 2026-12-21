@@ -277,8 +277,9 @@
       const dec = await core.decryptE2eeV2(app.summary_enc || '', state.e2eeSecret);
       // Em modo cloud:
       // 1) resumo plaintext (não cifrado em e2ee:v2) NUNCA é aprovável;
-      // 2) paramsHashOk é FAIL-CLOSED: erro de busca do comando, params_enc vazio, hash ausente ou divergente BLOQUEIA Aprovar;
-      // 3) exibe explicitamente os parâmetros decifrados verificados por SHA-256.
+      // 2) paramsHashOk é FAIL-CLOSED: erro de busca do comando, params_enc vazio, hash ausente/divergente
+      //    ou divergência entre summary e params BLOQUEIAM Aprovar;
+      // 3) exibe integralmente resumo decifrado + parâmetros decifrados verificados por SHA-256 (sem truncamento silencioso).
       const isEncryptedOrDemo = state.mode === 'demo' || dec.encrypted === true;
       let paramsHashOk = state.mode === 'demo';
       let paramsWarning = '';
@@ -288,6 +289,12 @@
         if (!app.command_id || !linkedCmd) {
           paramsHashOk = false;
           paramsWarning = '⚠️ Comando vinculado indisponível (erro de busca ou ausente) — aprovação bloqueada.';
+        } else if (linkedCmd.tool && app.tool && linkedCmd.tool !== app.tool) {
+          paramsHashOk = false;
+          paramsWarning = '⚠️ Ferramenta da aprovação diverge do comando vinculado — aprovação bloqueada.';
+        } else if (app.params_hash && linkedCmd.params_hash && app.params_hash !== linkedCmd.params_hash) {
+          paramsHashOk = false;
+          paramsWarning = '⚠️ params_hash da aprovação diverge do comando vinculado — aprovação bloqueada.';
         } else if (!linkedCmd.params_enc || !core.isValidE2eeV2Format(linkedCmd.params_enc)) {
           paramsHashOk = false;
           paramsWarning = '⚠️ params_enc ausente ou não cifrado em e2ee:v2 — aprovação bloqueada.';
@@ -308,9 +315,15 @@
                 paramsHashOk = false;
                 paramsWarning = '⚠️ Divergência entre parâmetros decifrados e params_hash aprovado — bloqueado.';
               } else {
-                paramsHashOk = true;
-                const safeParams = core.sanitizeApprovalText(JSON.stringify(parsed));
-                verifiedParamsDisplay = `Parâmetros verificados (SHA-256 OK): ${safeParams.text}`;
+                const matchCheck = core.verifyApprovalSummaryMatchesParams(app.tool, dec.text, parsed);
+                if (!matchCheck.ok) {
+                  paramsHashOk = false;
+                  paramsWarning = `⚠️ ${matchCheck.error} — aprovação bloqueada.`;
+                } else {
+                  paramsHashOk = true;
+                  const safeParams = core.sanitizeApprovalText(JSON.stringify(parsed));
+                  verifiedParamsDisplay = `Parâmetros verificados (SHA-256 OK): ${safeParams.text}`;
+                }
               }
             } catch {
               paramsHashOk = false;
@@ -333,7 +346,10 @@
         const baseTxt = safeApp.redacted
           ? `${safeApp.text} [atenção: token técnico ocultado]`
           : safeApp.text;
-        summary.textContent = verifiedParamsDisplay ? `${baseTxt} | ${verifiedParamsDisplay}` : baseTxt;
+        const fullDisplay = verifiedParamsDisplay ? `${baseTxt} | ${verifiedParamsDisplay}` : baseTxt;
+        summary.textContent = fullDisplay.length > 4000
+          ? `[Conteúdo extenso: ${fullDisplay.length} caracteres — revise integralmente antes de aprovar] ${fullDisplay}`
+          : fullDisplay;
       } else {
         summary.textContent = dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.';
       }

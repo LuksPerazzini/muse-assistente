@@ -233,7 +233,7 @@ test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto 
   const paramsObj = { toEmail: 'cliente@example.com', subject: 'Proposta' };
   const paramsEnc = await core.encryptE2eeV2(core.stableStringify(paramsObj), secret);
   const paramsHash = await core.sha256Hex(core.stableStringify(paramsObj));
-  const summaryEnc = await core.encryptE2eeV2('Enviar e-mail para cliente@example.com', secret);
+  const summaryEnc = await core.encryptE2eeV2('Enviar e-mail para cliente@example.com — Assunto: Proposta', secret);
   let approveRpcCalls = 0;
 
   const harness = createAppVmHarness({
@@ -468,7 +468,7 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
   // 5) Resumo longo de aprovação (>2500 chars) NÃO sofre truncamento decisório na UI do PWA e exibe parâmetros verificados
   const longSecret = 'segredo-longo-aprovacao';
   const tailMarker = 'DESTINATARIO_FINAL_CRITICO_999';
-  const longSummary = `${'Detalhe importante '.repeat(140)}${tailMarker}`;
+  const longSummary = `Enviar Gmail | Para: final@empresa.com | ${'Detalhe importante '.repeat(140)}${tailMarker}`;
   const longSummaryEnc = await core.encryptE2eeV2(longSummary, longSecret);
   const longParams = { toEmail: 'final@empresa.com', ref: tailMarker };
   const longParamsEnc = await core.encryptE2eeV2(core.stableStringify(longParams), longSecret);
