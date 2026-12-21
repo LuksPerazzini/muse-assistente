@@ -33,7 +33,7 @@
       <h2>Entrar no Hub do Muse</h2>
       <p class="muted">Acesso seguro por usuário (RLS). Nunca cole chave <code>service_role</code>, token GitHub ou token OAuth no celular.</p>
       <form id="loginForm" class="list">
-        <input id="cfgUrl" type="url" placeholder="https://uvhcjjyphvcnprxxvwih.supabase.co" autocomplete="url" required>
+        <input id="cfgUrl" type="url" placeholder="https://SEU-PROJETO.supabase.co" autocomplete="url" required>
         <input id="cfgKey" type="text" placeholder="Chave pública (sb_publishable_... ou anon)" autocomplete="off" required>
         <input id="loginEmail" type="email" placeholder="Seu e-mail de login" autocomplete="username" required>
         <input id="loginPassword" type="password" placeholder="Sua senha" autocomplete="current-password" required>
@@ -47,6 +47,16 @@
 
     <!-- ÁREA AUTENTICADA / DEMO -->
     <main id="mainArea" class="hidden">
+      <!-- BARRA DE PAREAMENTO / DESBLOQUEIO E2EE EM MEMÓRIA -->
+      <section class="card" id="e2eeBar">
+        <div class="row">
+          <span class="pill" id="e2eeStatusPill">🔒 E2EE trancado</span>
+          <input id="e2eeUnlockInput" type="password" placeholder="Desbloquear chave E2EE em memória..." autocomplete="off" style="flex:1;">
+          <button type="button" class="btn primary" id="e2eeUnlockBtn">Desbloquear</button>
+          <button type="button" class="btn hidden" id="e2eeLockBtn">Trancar</button>
+        </div>
+      </section>
+
       <!-- ABA 1: STATUS RESUMIDO -->
       <section class="view active" id="view-status">
         <div class="card">
@@ -72,7 +82,7 @@
       <section class="view" id="view-approvals">
         <div class="card">
           <h2>Aprovações Pendentes</h2>
-          <p class="muted">Toda decisão é validada atomicamente no servidor via RPC com auditoria. Pedir correção usa transação atômica e nunca destrói a aprovação se o envio falhar.</p>
+          <p class="muted">Aprovação informada: desbloqueie a chave E2EE para ler o resumo antes de decidir. Ações de alto risco exigem confirmação reforçada.</p>
           <div class="list" id="approvalsList"></div>
         </div>
       </section>
@@ -111,9 +121,8 @@
         </div>
 
         <div class="card">
-          <h2>Notificações Push &amp; Sessão</h2>
-          <p class="muted">Tela bloqueada nunca mostra conteúdo sensível, códigos ou tokens.</p>
-          <input id="vapidPublicKey" type="text" placeholder="Chave pública VAPID (opcional para ativar Push)">
+          <h2>Notificações Push (Preview local) &amp; Sessão</h2>
+          <p class="muted">Preview: preferências de silêncio e prioridade ficam salvas localmente; envio real Web Push depende de chaves VAPID e hospedagem HTTPS em staging. Tela bloqueada nunca mostra conteúdo sensível.</p>
           <div class="row">
             <label class="muted" for="notifMinPriority">Prioridade mínima:</label>
             <select id="notifMinPriority" style="flex:1;">
@@ -133,7 +142,7 @@
             </div>
           </div>
           <div class="row">
-            <button type="button" class="btn primary" id="saveNotifBtn" style="flex:1;">Ativar / Salvar Push</button>
+            <button type="button" class="btn primary" id="saveNotifBtn" style="flex:1;">Salvar preferências (Preview)</button>
             <button type="button" class="btn danger" id="signOutBtn">Revogar e Sair</button>
           </div>
         </div>
@@ -148,6 +157,7 @@
     </nav>
   </div>
 
+  <script src="./env-config.js" defer></script>
   <script src="./pwa-core.js" defer></script>
   <script src="./app.js" defer></script>
 </body>

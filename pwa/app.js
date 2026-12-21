@@ -4,10 +4,14 @@
   const core = (typeof window !== 'undefined' && window.MusePwaCore) || null;
   if (!core) return;
 
+  const envCfg = (typeof window !== 'undefined' && window.MUSE_PWA_ENV) || {};
+  const ALLOWED_PROJECT_REFS = Array.isArray(envCfg.allowedProjectRefs) && envCfg.allowedProjectRefs.length > 0
+    ? envCfg.allowedProjectRefs
+    : ['uvhcjjyphvcnprxxvwih', 'gzihhrnebuzvsbicqnyf'];
+
   const STORAGE_CFG_KEY = 'muse_pwa_cfg_v2';
   const STORAGE_PREFS_KEY = 'muse_pwa_notif_prefs_v2';
   const SESSION_AUTH_KEY = 'muse_pwa_session_v2';
-  const EXPECTED_PROJECT_REF = 'uvhcjjyphvcnprxxvwih';
 
   const isLocalhost = typeof location !== 'undefined' &&
     (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
@@ -18,13 +22,14 @@
     publishableKey: '',
     accessToken: '',
     refreshToken: '',
-    e2eeSecret: '', // Mantido SOMENTE em memória (nunca salvo em localStorage/sessionStorage)
+    e2eeSecret: '', // Mantido SOMENTE em memória (nunca exposto em window nem salvo em disco)
     subscriptionId: '',
     activeView: 'status',
     timelineFilter: 'all',
     statusSnapshot: null,
     approvals: [],
     events: [],
+    inFlightApprovals: new Set(),
     commandOrigin: 'text', // 'text' | 'voice'
     voiceConfidence: null,
     voiceConfirmedVisually: false
@@ -38,6 +43,10 @@
     authCard: document.getElementById('authCard'),
     mainArea: document.getElementById('mainArea'),
     bottomNav: document.getElementById('bottomNav'),
+    e2eeStatusPill: document.getElementById('e2eeStatusPill'),
+    e2eeUnlockInput: document.getElementById('e2eeUnlockInput'),
+    e2eeUnlockBtn: document.getElementById('e2eeUnlockBtn'),
+    e2eeLockBtn: document.getElementById('e2eeLockBtn'),
     loginForm: document.getElementById('loginForm'),
     cfgUrl: document.getElementById('cfgUrl'),
     cfgKey: document.getElementById('cfgKey'),
@@ -60,7 +69,6 @@
     voiceDictateBtn: document.getElementById('voiceDictateBtn'),
     cmdSendBtn: document.getElementById('cmdSendBtn'),
     voiceHint: document.getElementById('voiceHint'),
-    vapidPublicKey: document.getElementById('vapidPublicKey'),
     notifMinPriority: document.getElementById('notifMinPriority'),
     quietStart: document.getElementById('quietStart'),
     quietEnd: document.getElementById('quietEnd'),
@@ -68,7 +76,6 @@
     signOutBtn: document.getElementById('signOutBtn')
   };
 
-  // Demo local permitido SOMENTE em localhost/127.0.0.1
   if (isLocalhost && els.demoModeBtn) {
     els.demoModeBtn.classList.remove('hidden');
   }
@@ -80,6 +87,15 @@
       els.feedbackBanner.style.borderColor = isError ? 'rgba(248,113,113,0.5)' : 'rgba(52,211,153,0.45)';
     }
     els.feedbackBanner.classList.remove('hidden');
+  }
+
+  function updateE2eeBar() {
+    const unlocked = Boolean(state.e2eeSecret);
+    if (els.e2eeStatusPill) {
+      els.e2eeStatusPill.textContent = unlocked ? '🔓 E2EE desbloqueado' : '🔒 E2EE trancado';
+      els.e2eeStatusPill.className = unlocked ? 'pill ok' : 'pill warn';
+    }
+    if (els.e2eeLockBtn) els.e2eeLockBtn.classList.toggle('hidden', !unlocked);
   }
 
   function persistSession() {
@@ -192,23 +208,43 @@
       head.className = 'row';
       const title = document.createElement('strong');
       title.textContent = core.scrubSensitiveText(app.tool || 'Solicitação', 60);
+      const isHighRisk = String(app.risk_level || '').toLowerCase() === 'high';
       const pill = document.createElement('span');
-      pill.className = `pill ${app.risk_level === 'high' ? 'urgent' : 'important'}`;
+      pill.className = `pill ${isHighRisk ? 'urgent' : 'important'}`;
       pill.textContent = `Risco: ${core.scrubSensitiveText(app.risk_level || 'medium', 16)}`;
       head.append(title, pill);
 
+      const dec = await core.decryptE2eeV2(app.summary_enc || '', state.e2eeSecret);
+      const isReadable = Boolean(dec.ok && String(dec.text || '').trim().length > 0);
+      const isBusy = state.inFlightApprovals.has(app.id);
+
       const summary = document.createElement('div');
       summary.className = 'muted';
-      // Contrato *_enc: nunca exibe ciphertext cru; decifra se chave E2EE estiver em memória ou mostra aviso seguro
-      summary.textContent = await core.formatDisplayField(
-        app.summary_enc || 'Revise os parâmetros no servidor antes de aprovar.',
-        state.e2eeSecret,
-        180
-      );
+      summary.textContent = isReadable
+        ? core.scrubSensitiveText(dec.text, 180)
+        : (dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.');
 
       const noteInput = document.createElement('input');
       noteInput.type = 'text';
       noteInput.placeholder = 'Nota obrigatória para pedir correção...';
+      noteInput.disabled = !isReadable || isBusy;
+
+      let highRiskChk = null;
+      if (isHighRisk) {
+        const highWrap = document.createElement('label');
+        highWrap.className = 'row';
+        highRiskChk = document.createElement('input');
+        highRiskChk.type = 'checkbox';
+        highRiskChk.dataset.role = 'high-risk-confirm';
+        highRiskChk.disabled = !isReadable || isBusy;
+        const highTxt = document.createElement('span');
+        highTxt.className = 'muted';
+        highTxt.textContent = 'Confirmo que li os parâmetros desta ação de alto risco';
+        highWrap.append(highRiskChk, highTxt);
+        card.append(head, summary, highWrap, noteInput);
+      } else {
+        card.append(head, summary, noteInput);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'row';
@@ -216,23 +252,60 @@
       const btnApprove = document.createElement('button');
       btnApprove.type = 'button';
       btnApprove.className = 'btn primary';
+      btnApprove.dataset.action = 'approve';
       btnApprove.textContent = 'Aprovar';
-      btnApprove.addEventListener('click', () => handleApprovalDecision(app.id, 'approve', ''));
+      btnApprove.disabled = !isReadable || isBusy || isHighRisk;
 
       const btnReject = document.createElement('button');
       btnReject.type = 'button';
       btnReject.className = 'btn danger';
+      btnReject.dataset.action = 'reject';
       btnReject.textContent = 'Recusar';
-      btnReject.addEventListener('click', () => handleApprovalDecision(app.id, 'reject', ''));
+      btnReject.disabled = !isReadable || isBusy;
 
       const btnFix = document.createElement('button');
       btnFix.type = 'button';
       btnFix.className = 'btn warn';
+      btnFix.dataset.action = 'request_correction';
       btnFix.textContent = 'Pedir correção';
-      btnFix.addEventListener('click', () => handleApprovalDecision(app.id, 'request_correction', noteInput.value));
+      btnFix.disabled = !isReadable || isBusy;
+
+      if (highRiskChk) {
+        highRiskChk.addEventListener('change', () => {
+          btnApprove.disabled = !isReadable || state.inFlightApprovals.has(app.id) || !highRiskChk.checked;
+        });
+      }
+
+      const lockButtons = (locked) => {
+        btnApprove.disabled = locked || !isReadable || (isHighRisk && (!highRiskChk || !highRiskChk.checked));
+        btnReject.disabled = locked || !isReadable;
+        btnFix.disabled = locked || !isReadable;
+      };
+
+      btnApprove.addEventListener('click', async () => {
+        if (isHighRisk && (!highRiskChk || !highRiskChk.checked)) {
+          showBanner('Marque a confirmação reforçada de alto risco antes de aprovar.', true);
+          return;
+        }
+        lockButtons(true);
+        await handleApprovalDecision(app.id, 'approve', '');
+        lockButtons(false);
+      });
+
+      btnReject.addEventListener('click', async () => {
+        lockButtons(true);
+        await handleApprovalDecision(app.id, 'reject', '');
+        lockButtons(false);
+      });
+
+      btnFix.addEventListener('click', async () => {
+        lockButtons(true);
+        await handleApprovalDecision(app.id, 'request_correction', noteInput.value);
+        lockButtons(false);
+      });
 
       actions.append(btnApprove, btnReject, btnFix);
-      card.append(head, summary, noteInput, actions);
+      card.append(actions);
       els.approvalsList.appendChild(card);
     }
   }
@@ -274,39 +347,40 @@
   }
 
   async function handleApprovalDecision(approvalId, action, correctionNote) {
-    if (state.mode === 'demo') {
-      if (action === 'request_correction' && core.scrubSensitiveText(correctionNote, 400).length < 3) {
-        showBanner('Escreva brevemente qual correção deseja solicitar.', true);
-        return { ok: false };
-      }
-      state.approvals = state.approvals.filter((a) => a.id !== approvalId);
-      state.events.unshift({
-        id: `demo-${Date.now()}`,
-        source: 'hub',
-        priority: 'important',
-        sensitivity: 'personal',
-        title: action === 'approve' ? 'Aprovação confirmada (Demo)' : action === 'reject' ? 'Aprovação recusada (Demo)' : 'Correção solicitada (Demo)',
-        summary: action === 'request_correction' ? core.scrubSensitiveText(correctionNote, 120) : 'Decisão registrada em modo demo.'
-      });
-      await renderApprovals();
-      await renderTimeline();
-      showBanner('Decisão aplicada em modo demo local.');
-      return { ok: true };
-    }
-
-    const req = await core.buildApprovalDecisionRequest({
-      approvalId,
-      action,
-      correctionNote,
-      e2eeSecret: state.e2eeSecret
-    });
-    if (!req.ok) {
-      showBanner(req.error, true);
-      return { ok: false, error: req.error };
-    }
-
+    if (state.inFlightApprovals.has(approvalId)) return { ok: false, duplicate: true };
+    state.inFlightApprovals.add(approvalId);
     try {
-      // Para request_correction usa RPC ATÔMICA hub_request_approval_revision (nunca rejeita antes de garantir revisão)
+      if (state.mode === 'demo') {
+        if (action === 'request_correction' && core.scrubSensitiveText(correctionNote, 400).length < 3) {
+          showBanner('Escreva brevemente qual correção deseja solicitar.', true);
+          return { ok: false };
+        }
+        state.approvals = state.approvals.filter((a) => a.id !== approvalId);
+        state.events.unshift({
+          id: `demo-${Date.now()}`,
+          source: 'hub',
+          priority: 'important',
+          sensitivity: 'personal',
+          title: action === 'approve' ? 'Aprovação confirmada (Demo)' : action === 'reject' ? 'Aprovação recusada (Demo)' : 'Correção solicitada (Demo)',
+          summary: action === 'request_correction' ? core.scrubSensitiveText(correctionNote, 120) : 'Decisão registrada em modo demo.'
+        });
+        await renderApprovals();
+        await renderTimeline();
+        showBanner('Decisão aplicada em modo demo local.');
+        return { ok: true };
+      }
+
+      const req = await core.buildApprovalDecisionRequest({
+        approvalId,
+        action,
+        correctionNote,
+        e2eeSecret: state.e2eeSecret
+      });
+      if (!req.ok) {
+        showBanner(req.error, true);
+        return { ok: false, error: req.error };
+      }
+
       const res = await supaFetch(`/rest/v1/rpc/${req.rpc}`, {
         method: 'POST',
         body: req.args
@@ -325,6 +399,8 @@
       const msg = `Erro ao processar decisão: ${core.scrubSensitiveText(err.message, 120)}`;
       showBanner(msg, true);
       return { ok: false, error: msg };
+    } finally {
+      state.inFlightApprovals.delete(approvalId);
     }
   }
 
@@ -338,10 +414,9 @@
 
   async function handleSendCommand() {
     const rawText = els.cmdInput ? els.cmdInput.value : '';
-    const visuallyConfirmed = Boolean(state.voiceConfirmedVisually || (els.voiceConfirmChk && els.voiceConfirmChk.checked));
+    const visuallyConfirmed = Boolean(state.voiceConfirmedVisually && els.voiceConfirmChk && els.voiceConfirmChk.checked);
 
     if (state.mode === 'demo') {
-      // Aplica a mesma trava de voz no modo demo
       if (state.commandOrigin === 'voice' && (state.voiceConfidence === null || state.voiceConfidence < 0.8) && !visuallyConfirmed) {
         if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.remove('hidden');
         showBanner('Confiança de voz ausente ou baixa. Marque a confirmação visual antes de enviar.', true);
@@ -439,6 +514,7 @@
     els.connDot.classList.add('online');
     els.modeBadge.textContent = mode === 'cloud' ? 'Hub Online' : 'Demo Local';
     els.modeBadge.className = 'pill ok';
+    updateE2eeBar();
   }
 
   async function performSignOut({ skipRemote = false, reason = 'Sessão e dispositivo revogados com segurança.' } = {}) {
@@ -476,16 +552,8 @@
     els.connDot.classList.remove('online');
     els.modeBadge.textContent = 'Offline';
     els.modeBadge.className = 'pill';
+    updateE2eeBar();
     showBanner(reason);
-  }
-
-  function urlBase64ToUint8Array(base64String) {
-    const pad = '='.repeat((4 - (base64String.length % 4)) % 4);
-    const b64 = (base64String + pad).replace(/-/g, '+').replace(/_/g, '/');
-    const raw = atob(b64);
-    const out = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
-    return out;
   }
 
   async function handleSavePushPrefs() {
@@ -498,47 +566,10 @@
       allowUrgentInQuietHours: false
     };
     try { localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs)); } catch {}
-
     if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage({ type: 'SET_NOTIF_PREFS', prefs });
     }
-
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      await Notification.requestPermission().catch(() => {});
-    }
-
-    const vapidKey = els.vapidPublicKey ? els.vapidPublicKey.value.trim() : '';
-    if (state.mode === 'cloud' && vapidKey && typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.ready) {
-      try {
-        const reg = await navigator.serviceWorker.ready;
-        const sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidKey)
-        });
-        const json = sub.toJSON ? sub.toJSON() : {};
-        const regRes = await supaFetch('/rest/v1/rpc/hub_register_push_subscription', {
-          method: 'POST',
-          body: {
-            p_device_label: 'Celular PWA',
-            p_endpoint: sub.endpoint,
-            p_p256dh: (json.keys && json.keys.p256dh) || '',
-            p_auth_secret_enc: (json.keys && json.keys.auth) || '',
-            p_min_priority: prefs.minPriority,
-            p_quiet_hours_enabled: prefs.quietHoursEnabled,
-            p_quiet_start: prefs.quietStart,
-            p_quiet_end: prefs.quietEnd
-          }
-        });
-        if (regRes && regRes.ok && regRes.subscriptionId) {
-          state.subscriptionId = regRes.subscriptionId;
-          persistSession();
-        }
-      } catch (err) {
-        showBanner(`Preferências salvas, mas Push falhou: ${core.scrubSensitiveText(err.message, 100)}`, true);
-        return;
-      }
-    }
-    showBanner('Preferências de Push e horário de silêncio salvas (tela bloqueada sem dados sensíveis).');
+    showBanner('Preferências locais salvas (Preview: envio Web Push real pendente de VAPID e hospedagem HTTPS em staging).');
   }
 
   function loadDemoData() {
@@ -562,7 +593,7 @@
     ];
     state.events = [
       { id: 'e1', source: 'github', priority: 'info', sensitivity: 'personal', title: 'CI verde na main (d1f84ff)', summary: 'Suite completa passando.' },
-      { id: 'e2', source: 'antigravity', priority: 'important', sensitivity: 'personal', title: 'PWA Central endurecido (P0)', summary: 'E2EE v2, voz segura e revisão atômica.' },
+      { id: 'e2', source: 'antigravity', priority: 'important', sensitivity: 'personal', title: 'PWA Central endurecido', summary: 'E2EE v2, aprovação informada e revisão atômica.' },
       { id: 'e3', source: 'muse', priority: 'info', sensitivity: 'personal', title: 'oauth-broker v6 ativo', summary: 'Polling Google somente leitura sem 5xx.' }
     ];
     enterApp('demo');
@@ -570,12 +601,38 @@
     showBanner('Modo Demo Local ativo (somente localhost, nenhuma conta real conectada).');
   }
 
+  if (els.e2eeUnlockBtn) {
+    els.e2eeUnlockBtn.addEventListener('click', async () => {
+      const secret = els.e2eeUnlockInput ? els.e2eeUnlockInput.value.trim() : '';
+      if (secret.length < 4) {
+        showBanner('Informe sua chave E2EE para desbloquear em memória.', true);
+        return;
+      }
+      state.e2eeSecret = secret;
+      if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
+      updateE2eeBar();
+      await renderApprovals();
+      await renderTimeline();
+      showBanner('Chave E2EE desbloqueada em memória.');
+    });
+  }
+
+  if (els.e2eeLockBtn) {
+    els.e2eeLockBtn.addEventListener('click', async () => {
+      state.e2eeSecret = '';
+      updateE2eeBar();
+      await renderApprovals();
+      await renderTimeline();
+      showBanner('Chave E2EE removida da memória.');
+    });
+  }
+
   els.loginForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const check = core.validatePwaConfig({
       supabaseUrl: els.cfgUrl.value,
       publishableKey: els.cfgKey.value,
-      expectedProjectRef: isLocalhost ? '' : EXPECTED_PROJECT_REF
+      allowedProjectRefs: isLocalhost ? [] : ALLOWED_PROJECT_REFS
     });
     if (!check.ok) {
       showBanner(check.error, true);
@@ -612,14 +669,22 @@
     }
   });
 
-  // Editar texto após ditado MANTÉM origem 'voice' até o campo ser completamente esvaziado
+  // Editar texto após ditado/confirmação MANTÉM origem 'voice' e INVALIDA confiança + confirmação prévia
   if (els.cmdInput) {
     els.cmdInput.addEventListener('input', () => {
       if (!String(els.cmdInput.value || '').trim()) {
         resetVoiceState();
+        return;
+      }
+      if (state.commandOrigin === 'voice') {
+        state.voiceConfidence = null;
+        state.voiceConfirmedVisually = false;
+        if (els.voiceConfirmChk) els.voiceConfirmChk.checked = false;
+        if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.remove('hidden');
       }
     });
   }
+
   if (els.voiceConfirmChk) {
     els.voiceConfirmChk.addEventListener('change', () => {
       state.voiceConfirmedVisually = Boolean(els.voiceConfirmChk.checked);
@@ -681,7 +746,6 @@
     });
   }
 
-  // Restaura URL/chave pública (nunca senha) e tenta restaurar sessão via refresh_token em sessionStorage
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_CFG_KEY) || 'null');
     if (saved && saved.url) els.cfgUrl.value = saved.url;
@@ -709,16 +773,4 @@
   if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-
-  // Hook somente para testes automatizados em VM (sem expor segredos no DOM)
-  window.__musePwaTestApi = {
-    state,
-    handleSendCommand,
-    handleApprovalDecision,
-    handleSavePushPrefs,
-    performSignOut,
-    supaFetch,
-    renderApprovals,
-    renderTimeline
-  };
 })();

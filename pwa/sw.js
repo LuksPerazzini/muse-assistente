@@ -10,6 +10,7 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './env-config.js',
   './pwa-core.js',
   './app.js',
   './manifest.webmanifest',
