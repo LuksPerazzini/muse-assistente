@@ -90,8 +90,15 @@ BEGIN
   v_res := public.hub_register_device('dev-a-mob', 'Fake Upgrade', 'win32', 'desktop', '[]'::jsonb);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu promover mobile para desktop!'; END IF;
 
-  v_res := public.hub_register_device('fake-ios-desk', 'Fake iOS', 'ios', 'desktop', '[]'::jsonb);
+  v_res := public.hub_register_device('fake-ios-desk', 'Fake iOS', 'ios', 'desktop', '[]'::jsonb, NULL);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device aceitou desktop com platform=ios!'; END IF;
+
+  v_res := public.hub_register_device('fake-bad-seed', 'PC Bad Seed', 'win32', 'desktop', '[]'::jsonb, 'plaintext-seed');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device aceitou e2ee_check_enc em texto puro!'; END IF;
+
+  -- Bypass pwa.request_revision direto via hub_submit_command DEVE ser recusado
+  v_res := public.hub_submit_command('pwa.request_revision', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', NULL, 'fn-bypass-rev-direct');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_submit_command aceitou pwa.request_revision diretamente!'; END IF;
 
   -- Sem desktop online/fresco: alvo automático, alvo stale, alvo mobile e alvo cross-user DEVEM falhar fechado
   v_res := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', NULL, 'fn-orphan-auto');
@@ -174,7 +181,13 @@ BEGIN
   v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
   IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA finish v_dev_a1: %', v_res; END IF;
 
-  -- Comando sensível (approved) SEM target_device_id ainda exige p_device_id no claim, e falha com lease expirado no finish
+  -- Finish idempotente (retry de rede com mesmo status/dispositivo) DEVE retornar ok:true + idempotent:true
+  v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_claim->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'idempotent')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: finish idempotente não retornou ok/idempotent: %', v_res;
+  END IF;
+
+  -- Renovação de lease (hub_renew_command_lease) e transição unknown em lease expirado de comando sensível
   v_sub := public.hub_submit_command('gcal.create_event', v_e2ee_ok, repeat('d', 64), v_e2ee_ok, 'desktop', NULL, 'fn-sens-1');
   PERFORM public.hub_decide_approval(((v_sub->'approval')->>'id')::uuid, 'approved', 'pwa');
 
@@ -184,7 +197,13 @@ BEGIN
   v_claim_sens := public.hub_claim_command(((v_sub->'command')->>'id')::uuid, 'desktop', repeat('d', 64), v_dev_a1);
   IF NOT COALESCE((v_claim_sens->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA claim comando sensível com v_dev_a1: %', v_claim_sens; END IF;
 
-  -- Simula lease expirado e claimed_by_device_id nulo em comando sensível -> finish DEVE recusar ambos
+  v_res := public.hub_renew_command_lease(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, v_dev_a2, 'desktop');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: dispositivo errado v_dev_a2 renovou lease de v_dev_a1!'; END IF;
+
+  v_res := public.hub_renew_command_lease(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, v_dev_a1, 'desktop');
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA renew lease v_dev_a1: %', v_res; END IF;
+
+  -- Simula lease expirado em comando sensível: finish('completed') falha, finish('unknown') é tratável!
   RESET ROLE;
   UPDATE public.commands SET lease_expires_at = now() - interval '1 minute' WHERE id = ((v_sub->'command')->>'id')::uuid;
   PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
@@ -192,16 +211,28 @@ BEGIN
   SET LOCAL ROLE authenticated;
 
   v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
-  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_finish_command aceitou lease expirado!'; END IF;
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_finish_command aceitou completed com lease expirado!'; END IF;
 
+  v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, 'unknown', NULL, 'timeout longo', 'desktop', v_dev_a1);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'leaseExpired')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: hub_finish_command(unknown) deveria tratar lease expirado: %', v_res;
+  END IF;
+
+  -- Reclaim seguro de pwa.instruction idempotente quando lease expira
+  v_inst := public.hub_submit_command('pwa.instruction', v_e2ee_ok, repeat('9', 64), v_e2ee_ok, 'pwa', v_dev_a1, 'fn-reclaim-1');
+  v_claim := public.hub_claim_command(((v_inst->'command')->>'id')::uuid, 'desktop', repeat('9', 64), v_dev_a1);
   RESET ROLE;
-  UPDATE public.commands SET lease_expires_at = now() + interval '5 minutes', claimed_by_device_id = NULL WHERE id = ((v_sub->'command')->>'id')::uuid;
+  UPDATE public.commands SET lease_expires_at = now() - interval '1 minute' WHERE id = ((v_inst->'command')->>'id')::uuid;
   PERFORM set_config('request.jwt.claim.sub', v_ua::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
   SET LOCAL ROLE authenticated;
 
-  v_res := public.hub_finish_command(((v_sub->'command')->>'id')::uuid, (v_claim_sens->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', NULL);
-  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_finish_command aceitou claimed_by_device_id NULL em comando sensível!'; END IF;
+  v_res := public.hub_claim_command(((v_inst->'command')->>'id')::uuid, 'desktop', repeat('9', 64), v_dev_a1);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'reclaimed')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: reclaim seguro de pwa.instruction com lease expirado falhou: %', v_res;
+  END IF;
+  v_res := public.hub_finish_command(((v_inst->'command')->>'id')::uuid, (v_res->>'lease')::uuid, 'completed', v_e2ee_ok, NULL, 'desktop', v_dev_a1);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA finish após reclaim: %', v_res; END IF;
 
   -- 7) Revisão atômica: NÃO faz fallback silencioso quando desktop original fica offline (mesmo com v_dev_a2 online!)
   v_sub_off := public.hub_submit_command('gcal.create_event', v_e2ee_ok, repeat('e', 64), v_e2ee_ok, 'desktop', v_dev_a1, 'fn-rev-nofb');

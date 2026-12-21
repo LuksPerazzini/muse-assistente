@@ -1,10 +1,11 @@
 -- Rollback autossuficiente da migration 20261221_mobile_pwa_central.sql
 -- Localizado fora de supabase/migrations/ para nunca ser auto-executado pelo Supabase CLI.
+-- SEM BEGIN/COMMIT internos: o operador controla a transação externamente!
+--   * Ensaio seguro (dry-run):  BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; ROLLBACK;
+--   * Aplicação real:           BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; COMMIT;
 -- Reverte tabelas, colunas, policies de devices e RESTAURA integralmente as funções
 -- hub_submit_command(10), hub_claim_command(3) e hub_finish_command(6) da migration 20261214,
 -- sem reabrir escrita direta em commands/approvals/audit_log.
-
-BEGIN;
 
 -- 1. Remove RPCs exclusivamente adicionadas pela 20261221 e assinaturas estendidas
 DROP FUNCTION IF EXISTS public.hub_request_approval_revision(uuid, text, text, text, text, text, uuid);
@@ -13,9 +14,11 @@ DROP FUNCTION IF EXISTS public.hub_publish_project_status(uuid, text, text, text
 DROP FUNCTION IF EXISTS public.hub_register_push_subscription(text, text, text, text, text, boolean, text, text);
 DROP FUNCTION IF EXISTS public.hub_revoke_push_subscription(uuid);
 DROP FUNCTION IF EXISTS public.hub_list_my_mobile_devices();
+DROP FUNCTION IF EXISTS public.hub_register_device(text, text, text, text, jsonb, text);
 DROP FUNCTION IF EXISTS public.hub_register_device(text, text, text, text, jsonb);
 DROP FUNCTION IF EXISTS public.hub_device_heartbeat(text);
 DROP FUNCTION IF EXISTS public.hub_mark_device_offline(text);
+DROP FUNCTION IF EXISTS public.hub_renew_command_lease(uuid, uuid, uuid, text);
 DROP FUNCTION IF EXISTS public.hub_claim_command(uuid, text, text, uuid);
 DROP FUNCTION IF EXISTS public.hub_finish_command(uuid, uuid, text, text, text, text, uuid);
 
@@ -24,6 +27,7 @@ DROP TABLE IF EXISTS public.push_subscriptions CASCADE;
 DROP TABLE IF EXISTS public.project_status_snapshots CASCADE;
 
 ALTER TABLE public.commands DROP COLUMN IF EXISTS claimed_by_device_id;
+ALTER TABLE public.devices DROP COLUMN IF EXISTS e2ee_check_enc;
 ALTER TABLE public.devices DROP COLUMN IF EXISTS device_type;
 
 -- 3. Restaura grants/policy pré-20261221 de public.devices
@@ -212,5 +216,3 @@ GRANT EXECUTE ON FUNCTION public.hub_claim_command(uuid, text, text) TO authenti
 
 REVOKE ALL ON FUNCTION public.hub_finish_command(uuid, uuid, text, text, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.hub_finish_command(uuid, uuid, text, text, text, text) TO authenticated;
-
-COMMIT;

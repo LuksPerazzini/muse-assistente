@@ -4,10 +4,14 @@
   const core = (typeof window !== 'undefined' && window.MusePwaCore) || null;
   if (!core) return;
 
-  const envCfg = (typeof window !== 'undefined' && window.MUSE_PWA_ENV) || {};
-  const ALLOWED_PROJECT_REFS = Array.isArray(envCfg.allowedProjectRefs) && envCfg.allowedProjectRefs.length > 0
-    ? envCfg.allowedProjectRefs
-    : ['uvhcjjyphvcnprxxvwih'];
+  const envCfg = (typeof window !== 'undefined' && window.MUSE_PWA_ENV && typeof window.MUSE_PWA_ENV === 'object')
+    ? window.MUSE_PWA_ENV
+    : null;
+  // FAIL-CLOSED: nunca faz fallback para produção se env-config.js estiver ausente ou host não autorizado
+  const ALLOWED_PROJECT_REFS = (envCfg && Array.isArray(envCfg.allowedProjectRefs))
+    ? envCfg.allowedProjectRefs.filter((r) => typeof r === 'string' && r.trim().length > 0)
+    : [];
+  const ENV_CONFIG_VALID = ALLOWED_PROJECT_REFS.length > 0 && !(envCfg && envCfg.configError);
 
   const STORAGE_CFG_KEY = 'muse_pwa_cfg_v2';
   const STORAGE_PREFS_KEY = 'muse_pwa_notif_prefs_v2';
@@ -29,8 +33,12 @@
     timelineFilter: 'all',
     statusSnapshot: null,
     approvals: [],
+    commandsById: new Map(),
+    onlineDesktops: [],
+    selectedTargetDeviceId: '',
     events: [],
     inFlightApprovals: new Set(),
+    waitingSw: null,
     commandOrigin: 'text', // 'text' | 'voice'
     voiceConfidence: null,
     voiceConfirmedVisually: false
@@ -41,6 +49,8 @@
     modeBadge: document.getElementById('modeBadge'),
     refreshBtn: document.getElementById('refreshBtn'),
     feedbackBanner: document.getElementById('feedbackBanner'),
+    swUpdateBanner: document.getElementById('swUpdateBanner'),
+    swUpdateBtn: document.getElementById('swUpdateBtn'),
     authCard: document.getElementById('authCard'),
     mainArea: document.getElementById('mainArea'),
     bottomNav: document.getElementById('bottomNav'),
@@ -64,6 +74,8 @@
     approvalsList: document.getElementById('approvalsList'),
     timelineFilters: document.getElementById('timelineFilters'),
     timelineList: document.getElementById('timelineList'),
+    desktopSelectorWrap: document.getElementById('desktopSelectorWrap'),
+    targetDeviceSelect: document.getElementById('targetDeviceSelect'),
     cmdInput: document.getElementById('cmdInput'),
     voiceConfirmWrap: document.getElementById('voiceConfirmWrap'),
     voiceConfirmChk: document.getElementById('voiceConfirmChk'),
@@ -77,7 +89,7 @@
     signOutBtn: document.getElementById('signOutBtn')
   };
 
-  if (isLocalhost && els.demoModeBtn) {
+  if (isLocalhost && ENV_CONFIG_VALID && els.demoModeBtn) {
     els.demoModeBtn.classList.remove('hidden');
   }
 
@@ -88,6 +100,42 @@
       els.feedbackBanner.style.borderColor = isError ? 'rgba(248,113,113,0.5)' : 'rgba(52,211,153,0.45)';
     }
     els.feedbackBanner.classList.remove('hidden');
+  }
+
+  if (!ENV_CONFIG_VALID) {
+    showBanner((envCfg && envCfg.configError) || 'Configuração de ambiente ausente (env-config.js). Login bloqueado por segurança.', true);
+    if (els.cfgUrl) els.cfgUrl.disabled = true;
+    if (els.cfgKey) els.cfgKey.disabled = true;
+    if (els.loginEmail) els.loginEmail.disabled = true;
+    if (els.loginPassword) els.loginPassword.disabled = true;
+  }
+
+  function renderDesktopSelector() {
+    if (!els.desktopSelectorWrap || !els.targetDeviceSelect) return;
+    const list = Array.isArray(state.onlineDesktops) ? state.onlineDesktops : [];
+    els.targetDeviceSelect.textContent = '';
+    if (list.length <= 1) {
+      state.selectedTargetDeviceId = list.length === 1 ? list[0].id : '';
+      els.desktopSelectorWrap.classList.add('hidden');
+      return;
+    }
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Selecione o desktop alvo...';
+    els.targetDeviceSelect.appendChild(placeholder);
+    for (const d of list) {
+      const opt = document.createElement('option');
+      opt.value = d.id;
+      opt.textContent = core.scrubSensitiveText(d.name || 'PC Desktop', 60);
+      els.targetDeviceSelect.appendChild(opt);
+    }
+    if (list.some((d) => d.id === state.selectedTargetDeviceId)) {
+      els.targetDeviceSelect.value = state.selectedTargetDeviceId;
+    } else {
+      state.selectedTargetDeviceId = '';
+      els.targetDeviceSelect.value = '';
+    }
+    els.desktopSelectorWrap.classList.remove('hidden');
   }
 
   function updateE2eeBar() {
@@ -216,14 +264,48 @@
       head.append(title, pill);
 
       const dec = await core.decryptE2eeV2(app.summary_enc || '', state.e2eeSecret);
-      const isReadable = Boolean(dec.ok && String(dec.text || '').trim().length > 0);
+      // Em modo cloud, resumo plaintext (não cifrado em e2ee:v2) NUNCA é aprovável como se fosse decifrado
+      const isEncryptedOrDemo = state.mode === 'demo' || dec.encrypted === true;
+      let paramsHashOk = true;
+      let paramsWarning = '';
+      if (state.mode === 'cloud' && app.command_id && state.commandsById.has(app.command_id)) {
+        const linkedCmd = state.commandsById.get(app.command_id);
+        if (linkedCmd && linkedCmd.params_enc) {
+          const decParams = await core.decryptE2eeV2(linkedCmd.params_enc, state.e2eeSecret);
+          if (!decParams.ok || !decParams.encrypted) {
+            paramsHashOk = false;
+            paramsWarning = '⚠️ Parâmetros cifrados do comando indisponíveis — aprovação bloqueada.';
+          } else {
+            try {
+              const parsed = JSON.parse(decParams.text);
+              const recomputed = await core.sha256Hex(core.stableStringify(parsed));
+              const expectedHash = linkedCmd.params_hash || app.params_hash || '';
+              if (expectedHash && recomputed !== expectedHash) {
+                paramsHashOk = false;
+                paramsWarning = '⚠️ Divergência entre parâmetros decifrados e params_hash aprovado — bloqueado.';
+              }
+            } catch {
+              paramsHashOk = false;
+              paramsWarning = '⚠️ Parâmetros decifrados inválidos — aprovação bloqueada.';
+            }
+          }
+        }
+      }
+      const isReadable = Boolean(dec.ok && isEncryptedOrDemo && paramsHashOk && String(dec.text || '').trim().length > 0);
       const isBusy = state.inFlightApprovals.has(app.id);
 
       const summary = document.createElement('div');
       summary.className = 'muted';
-      if (isReadable) {
-        // Sem truncamento decisório: exibe integralmente o resumo decifrado sanitizado
-        summary.textContent = core.scrubSensitiveText(dec.text, Infinity);
+      if (!isEncryptedOrDemo) {
+        summary.textContent = '⚠️ Resumo não cifrado (e2ee:v2 ausente) — aprovação bloqueada no PWA.';
+      } else if (!paramsHashOk) {
+        summary.textContent = paramsWarning;
+      } else if (isReadable) {
+        // Sem truncamento decisório e preservando destinatários/valores reais
+        const safeApp = core.sanitizeApprovalText(dec.text);
+        summary.textContent = safeApp.redacted
+          ? `${safeApp.text} [atenção: token técnico ocultado]`
+          : safeApp.text;
       } else {
         summary.textContent = dec.text || '🔒 Desbloqueie sua chave E2EE para ler o resumo antes de aprovar ou recusar.';
       }
@@ -451,12 +533,19 @@
       return { ok: false, needsE2eeUnlock: true };
     }
 
+    const selectedDesktop = (els.targetDeviceSelect && els.targetDeviceSelect.value) || state.selectedTargetDeviceId || '';
+    if (state.onlineDesktops.length > 1 && !selectedDesktop) {
+      showBanner('Há múltiplos desktops online. Selecione explicitamente o desktop alvo antes de enviar.', true);
+      return { ok: false, multipleDesktops: true };
+    }
+
     const req = await core.buildPwaInstructionCommand({
       text: rawText,
       inputMode: state.commandOrigin,
       sttConfidence: state.voiceConfidence,
       visuallyConfirmed,
-      e2eeSecret: state.e2eeSecret
+      e2eeSecret: state.e2eeSecret,
+      targetDeviceId: selectedDesktop || null
     });
     if (!req.ok) {
       if (req.needsVisualConfirmation && els.voiceConfirmWrap) {
@@ -496,16 +585,32 @@
       return;
     }
     try {
-      const [approvals, events, snapshots] = await Promise.all([
+      const [approvals, events, snapshots, devices] = await Promise.all([
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
         supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
-        supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => [])
+        supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
+        supaFetch('/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=10').catch(() => [])
       ]);
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
+      const devList = Array.isArray(devices) ? devices : [];
+      const cutoff = Date.now() - 15 * 60 * 1000;
+      state.onlineDesktops = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff);
+      state.allDevices = devList;
+      state.commandsById = new Map();
+      const cmdIds = state.approvals.map((a) => a && a.command_id).filter(Boolean);
+      if (cmdIds.length > 0) {
+        const cmds = await supaFetch(`/rest/v1/commands?id=in.(${cmdIds.join(',')})&select=id,tool,params_enc,params_hash`).catch(() => []);
+        if (Array.isArray(cmds)) {
+          for (const c of cmds) {
+            if (c && c.id) state.commandsById.set(c.id, c);
+          }
+        }
+      }
       if (Array.isArray(snapshots) && snapshots[0]) {
         state.statusSnapshot = snapshots[0];
       }
+      renderDesktopSelector();
       renderStatus();
       await renderApprovals();
       await renderTimeline();
@@ -613,6 +718,9 @@
 
   function collectEncryptedSamples() {
     const out = [];
+    for (const d of state.allDevices || []) {
+      if (d && core.isValidE2eeV2Format(d.e2ee_check_enc)) out.push(d.e2ee_check_enc);
+    }
     for (const a of state.approvals || []) {
       if (a && core.isValidE2eeV2Format(a.summary_enc)) out.push(a.summary_enc);
     }
@@ -657,10 +765,15 @@
 
   els.loginForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (!ENV_CONFIG_VALID) {
+      showBanner((envCfg && envCfg.configError) || 'Configuração de ambiente ausente (env-config.js). Login bloqueado.', true);
+      return;
+    }
     const check = core.validatePwaConfig({
       supabaseUrl: els.cfgUrl.value,
       publishableKey: els.cfgKey.value,
-      allowedProjectRefs: ALLOWED_PROJECT_REFS
+      allowedProjectRefs: ALLOWED_PROJECT_REFS,
+      requireExplicitPin: true
     });
     if (!check.ok) {
       showBanner(check.error, true);
@@ -790,6 +903,36 @@
     });
   }
 
+  if (els.targetDeviceSelect) {
+    els.targetDeviceSelect.addEventListener('change', () => {
+      state.selectedTargetDeviceId = els.targetDeviceSelect.value || '';
+    });
+  }
+  if (els.swUpdateBtn) {
+    els.swUpdateBtn.addEventListener('click', () => {
+      if (state.waitingSw && typeof state.waitingSw.postMessage === 'function') {
+        state.waitingSw.postMessage({ type: 'SKIP_WAITING' });
+      }
+      if (els.swUpdateBanner) els.swUpdateBanner.classList.add('hidden');
+    });
+  }
+
+  function loadAndSyncSavedPrefs() {
+    try {
+      const savedPrefs = JSON.parse(localStorage.getItem(STORAGE_PREFS_KEY) || 'null');
+      if (savedPrefs && typeof savedPrefs === 'object') {
+        if (els.notifMinPriority && savedPrefs.minPriority) els.notifMinPriority.value = savedPrefs.minPriority;
+        if (els.quietStart && savedPrefs.quietStart) els.quietStart.value = savedPrefs.quietStart;
+        if (els.quietEnd && savedPrefs.quietEnd) els.quietEnd.value = savedPrefs.quietEnd;
+        if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'SET_NOTIF_PREFS', prefs: savedPrefs });
+        }
+      }
+    } catch {}
+  }
+
+  loadAndSyncSavedPrefs();
+
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_CFG_KEY) || 'null');
     if (saved && saved.url) els.cfgUrl.value = saved.url;
@@ -798,12 +941,13 @@
 
   try {
     const sess = JSON.parse(sessionStorage.getItem(SESSION_AUTH_KEY) || 'null');
-    if (sess && sess.url && sess.key && sess.refreshToken) {
+    if (ENV_CONFIG_VALID && sess && sess.url && sess.key && sess.refreshToken) {
       // Revalida config salva contra pin do ambiente antes de restaurar sessão
       const recheck = core.validatePwaConfig({
         supabaseUrl: sess.url,
         publishableKey: sess.key,
-        allowedProjectRefs: ALLOWED_PROJECT_REFS
+        allowedProjectRefs: ALLOWED_PROJECT_REFS,
+        requireExplicitPin: true
       });
       if (!recheck.ok) {
         clearSessionStorage();
@@ -825,14 +969,25 @@
   } catch {}
 
   if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
+    if (typeof navigator.serviceWorker.addEventListener === 'function') {
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        loadAndSyncSavedPrefs();
+      });
+    }
     navigator.serviceWorker.register('./sw.js').then((reg) => {
-      if (!reg || typeof reg.addEventListener !== 'function') return;
+      if (!reg) return;
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        state.waitingSw = reg.waiting;
+        if (els.swUpdateBanner) els.swUpdateBanner.classList.remove('hidden');
+      }
+      if (typeof reg.addEventListener !== 'function') return;
       reg.addEventListener('updatefound', () => {
         const worker = reg.installing;
         if (!worker || typeof worker.addEventListener !== 'function') return;
         worker.addEventListener('statechange', () => {
           if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-            showBanner('Nova versão do Muse Central pronta. Feche e reabra ou atualize quando desejar.');
+            state.waitingSw = worker;
+            if (els.swUpdateBanner) els.swUpdateBanner.classList.remove('hidden');
           }
         });
       });

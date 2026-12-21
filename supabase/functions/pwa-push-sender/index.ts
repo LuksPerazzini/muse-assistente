@@ -100,11 +100,13 @@ Deno.serve(async (req) => {
   }
 
   return jsonRes({
-    ok: true,
+    ok: false,
+    notImplemented: true,
+    error: 'Envio real Web Push (VAPID/RFC 8291) ainda não implementado nesta branch; nenhum push foi enviado.',
     vapidConfigured: Boolean(VAPID_PUBLIC_KEY),
     vapidSubject: VAPID_SUBJECT,
     eligibleCount: eligible.length,
     skippedCount: skipped.length,
     payloadPreview: safePayload
-  });
+  }, 501);
 });

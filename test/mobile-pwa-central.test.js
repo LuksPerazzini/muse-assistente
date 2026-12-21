@@ -13,6 +13,9 @@ const { InMemoryHubProvider } = require('../lib/hub-provider.js');
 const { SupabaseHubProvider } = require('../lib/supabase-hub-provider.js');
 const { LocalDeviceAgent } = require('../lib/local-agent.js');
 const { SECURITY_HEADERS } = require('../scripts/serve-pwa.js');
+const { installElectronMock, makeTempDir, cleanupTempDir } = require('./helpers.js');
+installElectronMock();
+const { MuseStorage } = require('../storage.js');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -26,10 +29,10 @@ function flushMicrotasks(ms = 25) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function createAppVmHarness({ hostname = '127.0.0.1', fetchImpl = null, speechResult = null } = {}) {
+function createAppVmHarness({ hostname = '127.0.0.1', fetchImpl = null, speechResult = null, skipEnvConfig = false } = {}) {
   const elements = new Map();
   function makeEl(id, tag = 'div') {
-    const classes = new Set(id === 'demoModeBtn' || id === 'voiceConfirmWrap' || id === 'feedbackBanner' || id === 'e2eeLockBtn' ? ['hidden'] : []);
+    const classes = new Set(['demoModeBtn', 'voiceConfirmWrap', 'feedbackBanner', 'e2eeLockBtn', 'desktopSelectorWrap', 'swUpdateBanner'].includes(id) ? ['hidden'] : []);
     const listeners = new Map();
     const children = [];
     let textContent = '';
@@ -71,11 +74,11 @@ function createAppVmHarness({ hostname = '127.0.0.1', fetchImpl = null, speechRe
   }
 
   const ids = [
-    'connDot', 'modeBadge', 'refreshBtn', 'feedbackBanner', 'authCard', 'mainArea', 'bottomNav',
+    'connDot', 'modeBadge', 'refreshBtn', 'feedbackBanner', 'swUpdateBanner', 'swUpdateBtn', 'authCard', 'mainArea', 'bottomNav',
     'e2eeStatusPill', 'e2eeUnlockInput', 'e2eeUnlockBtn', 'e2eeLockBtn',
     'loginForm', 'cfgUrl', 'cfgKey', 'loginEmail', 'loginPassword', 'e2eePass', 'demoModeBtn',
     'stBranch', 'stHead', 'stCi', 'stEnv', 'stNext', 'stBlockers', 'approvalsList',
-    'timelineFilters', 'timelineList', 'cmdInput', 'voiceConfirmWrap', 'voiceConfirmChk',
+    'timelineFilters', 'timelineList', 'desktopSelectorWrap', 'targetDeviceSelect', 'cmdInput', 'voiceConfirmWrap', 'voiceConfirmChk',
     'voiceDictateBtn', 'cmdSendBtn', 'voiceHint', 'notifMinPriority',
     'quietStart', 'quietEnd', 'saveNotifBtn', 'signOutBtn'
   ];
@@ -135,7 +138,7 @@ function createAppVmHarness({ hostname = '127.0.0.1', fetchImpl = null, speechRe
   const coreSrc = fs.readFileSync(path.join(ROOT, 'pwa', 'pwa-core.js'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'pwa', 'app.js'), 'utf8');
   vm.createContext(sandbox);
-  vm.runInContext(envSrc, sandbox, { filename: 'env-config.js' });
+  if (!skipEnvConfig) vm.runInContext(envSrc, sandbox, { filename: 'env-config.js' });
   vm.runInContext(coreSrc, sandbox, { filename: 'pwa-core.js' });
   vm.runInContext(appSrc, sandbox, { filename: 'app.js' });
 
@@ -332,6 +335,15 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   assert.match(sql, /REVOKE ALL ON TABLE public\.push_subscriptions FROM PUBLIC, anon, authenticated/);
   assert.equal(/ALTER TABLE\s+public\.(tasks|reminders|messages|user_files|user_profiles|user_sync_tokens)/i.test(sql), false);
 
+  // Rollback SEM BEGIN/COMMIT internos + evidência versionada + push-sender honesto (501)
+  assert.equal(/^\s*COMMIT\s*;/im.test(rollbackSql), false, 'Rollback não pode conter COMMIT interno perigoso');
+  const evidenceDoc = fs.readFileSync(path.join(ROOT, 'docs', 'staging-validation-evidence.md'), 'utf8');
+  assert.match(evidenceDoc, /PWA_STAGING_RLS_ALL_PASSED/);
+  assert.match(evidenceDoc, /ROLLBACK_DRY_RUN_PASSED/);
+  const pushSenderSrc = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', 'pwa-push-sender', 'index.ts'), 'utf8');
+  assert.match(pushSenderSrc, /notImplemented:\s*true/);
+  assert.match(pushSenderSrc, /501\)/);
+
   const rlsScript = fs.readFileSync(path.join(ROOT, 'supabase', 'tests', 'pwa_rls_validation.sql'), 'utf8');
   assert.match(rlsScript, /PWA_STAGING_RLS_ALL_PASSED/);
 });
@@ -466,7 +478,7 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
   assert.equal(renderedText.includes('resumo truncado'), false);
 });
 
-test('PWA Rev-1 (Executor Desktop): LocalDeviceAgent processa pwa.instruction e pwa.request_revision na allowlist segura', async () => {
+test('PWA Rev-1 (Executor Desktop): LocalDeviceAgent processa pwa.instruction e pwa.request_revision via RPC atômica (bloqueando submit direto)', async () => {
   const received = [];
   const provider = new InMemoryHubProvider();
   const engine = new CommandEngine(provider);
@@ -480,24 +492,189 @@ test('PWA Rev-1 (Executor Desktop): LocalDeviceAgent processa pwa.instruction e 
       return { ok: true, recorded: true };
     }
   });
-  await agent.heartbeat();
+  await agent.register();
+
+  // pwa.request_revision direto via submitCommand DEVE ser recusado (alinhado ao SQL)
+  const directRev = await engine.submitCommand({
+    tool: 'pwa.request_revision',
+    params: { approvalId: '11111111-1111-4111-8111-111111111111', note: 'Bypass direto' },
+    sourceChannel: 'pwa',
+    idempotencyKey: 'pwa-rev-bypass'
+  });
+  assert.equal(directRev.ok, false);
 
   const sub1 = await engine.submitCommand({
     tool: 'pwa.instruction',
     params: { instruction: 'Gerar resumo do CI', inputMode: 'text' },
     sourceChannel: 'pwa',
+    targetDeviceId: agent.deviceId,
     idempotencyKey: 'pwa-inst-1'
   });
   assert.equal(sub1.ok, true);
-  assert.equal((await engine.executeCommand(sub1.command.id, { channel: 'desktop' })).ok, true);
+  assert.equal((await engine.executeCommand(sub1.command.id, { channel: 'desktop', deviceId: agent.deviceId })).ok, true);
 
-  const sub2 = await engine.submitCommand({
-    tool: 'pwa.request_revision',
-    params: { approvalId: '11111111-1111-4111-8111-111111111111', note: 'Ajustar destinatário' },
-    sourceChannel: 'pwa',
-    idempotencyKey: 'pwa-rev-1'
+  // Revisão criada atomicamente via requestApprovalRevision -> executada pelo agente
+  const sens = await engine.submitCommand({
+    tool: 'gcal.create_event',
+    params: { subject: 'Reunião', startIso: '2026-12-22T10:00:00Z' },
+    sourceChannel: 'desktop',
+    targetDeviceId: agent.deviceId,
+    idempotencyKey: 'pwa-sens-for-rev'
   });
-  assert.equal(sub2.ok, true);
-  assert.equal((await engine.executeCommand(sub2.command.id, { channel: 'desktop' })).ok, true);
+  const revParams = { approvalId: sens.approval.id, note: 'Ajustar destinatário' };
+  const rev = await provider.requestApprovalRevision(sens.approval.id, {
+    params: revParams,
+    paramsHash: computeParamsHash(revParams),
+    summary: 'Pedido de correção',
+    idempotencyKey: 'pwa-rev-atomic-1',
+    channel: 'pwa',
+    targetDeviceId: agent.deviceId
+  });
+  assert.equal(rev.ok, true);
+  assert.equal((await engine.executeCommand(rev.revisionCommandId, { channel: 'desktop', deviceId: agent.deviceId })).ok, true);
   assert.equal(received.length, 2);
+});
+
+test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plaintext rejeitado, scrub decisório, dedup por commandId e compatibilidade bidirecional', async (t) => {
+  // P0-4: sem env-config OU host desconhecido -> bloqueia login e NUNCA cai para produção
+  const noEnvHarness = createAppVmHarness({ hostname: '127.0.0.1', skipEnvConfig: true });
+  assert.equal(noEnvHarness.elements.get('cfgUrl').disabled, true);
+  const unknownHostHarness = createAppVmHarness({ hostname: 'evil-or-unknown.example.org' });
+  assert.deepEqual(Array.from(unknownHostHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), []);
+  assert.equal(unknownHostHarness.elements.get('cfgUrl').disabled, true);
+
+  // P1-6 & P1-7: bootstrap E2EE via devices.e2ee_check_enc (0 aprovações/eventos) + seletor de desktop quando há 2 online
+  const secret = 'chave-seed-bootstrap-123';
+  const seedEnc = await core.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const dev1 = '11111111-1111-4111-8111-111111111111';
+  const dev2 = '22222222-2222-4222-8222-222222222222';
+  const nowIso = new Date().toISOString();
+  const sentRpcs = [];
+  const multiHarness = createAppVmHarness({
+    fetchImpl: async (url, opts) => {
+      if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt_1', refresh_token: 'rt_1' }) };
+      if (url.includes('/rest/v1/devices')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: dev1, name: 'PC Escritorio', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc },
+            { id: dev2, name: 'Notebook Casa', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc }
+          ]
+        };
+      }
+      if (url.includes('/rest/v1/rpc/hub_submit_command')) {
+        sentRpcs.push(JSON.parse(opts.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }
+  });
+  await multiHarness.loginViaDom({ e2ee: secret });
+  assert.equal(multiHarness.elements.get('desktopSelectorWrap').classList.contains('hidden'), false, 'Seletor de desktop deve aparecer com 2 online');
+
+  // Sem escolher desktop -> bloqueia envio
+  multiHarness.elements.get('cmdInput').value = 'Rodar checklist de staging';
+  multiHarness.elements.get('cmdSendBtn').dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  assert.equal(sentRpcs.length, 0);
+
+  // Escolhe dev2 -> envia p_target_device_id = dev2
+  multiHarness.elements.get('targetDeviceSelect').value = dev2;
+  multiHarness.elements.get('targetDeviceSelect').dispatchEvent({ type: 'change' });
+  multiHarness.elements.get('cmdSendBtn').dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  assert.equal(sentRpcs.length, 1);
+  assert.equal(sentRpcs[0].p_target_device_id, dev2);
+
+  // P1-8 & P1-9: plaintext em cloud NÃO é aprovável; destinatário de e-mail preservado sem scrub silencioso
+  const appPlainId = 'aaaa1111-1111-4111-8111-111111111111';
+  const appEncId = 'bbbb2222-2222-4222-8222-222222222222';
+  const sumRealEnc = await core.encryptE2eeV2('Enviar Gmail para diretor@empresa.com — Assunto: Relatório Q4', secret);
+  const plainAppHarness = createAppVmHarness({
+    fetchImpl: async (url) => {
+      if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt_1', refresh_token: 'rt_1' }) };
+      if (url.includes('/rest/v1/approvals')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: appPlainId, tool: 'gmail.send_mail', risk_level: 'high', summary_enc: 'Resumo em texto puro malicioso' },
+            { id: appEncId, tool: 'gmail.send_mail', risk_level: 'medium', summary_enc: sumRealEnc }
+          ]
+        };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }
+  });
+  await plainAppHarness.loginViaDom({ e2ee: secret });
+  const cards = plainAppHarness.elements.get('approvalsList').children;
+  const plainApproveBtn = plainAppHarness.findAll(cards[0], (n) => n.dataset && n.dataset.action === 'approve')[0];
+  assert.equal(plainApproveBtn.disabled, true, 'Resumo plaintext em cloud nunca pode habilitar Aprovar');
+  const encCardText = plainAppHarness.collectAllText(cards[1]);
+  assert.equal(encCardText.includes('diretor@empresa.com'), true, 'Destinatário decisório deve ser preservado sem scrub silencioso');
+
+  // P1-9: input muito longo ou com segredo é recusado com erro explícito (sem truncar/alterar silenciosamente)
+  assert.equal((await core.buildPwaInstructionCommand({ text: 'x'.repeat(650), e2eeSecret: secret })).ok, false);
+  assert.equal((await core.buildPwaInstructionCommand({ text: 'usar ghp_1234567890abcdef', e2eeSecret: secret })).ok, false);
+
+  // P1-9: storage.addTask deduplica por commandId mesmo após tarefa concluída
+  const tmpDir = makeTempDir();
+  t.after(() => cleanupTempDir(tmpDir));
+  const st = new MuseStorage(tmpDir);
+  st.addTask({ title: '[PWA] Instrução única', priority: 'high', due: 'pwa', commandId: 'cmd-dedup-1' });
+  assert.equal(st.getTasks().length, 1);
+  st.toggleTask(st.getTasks()[0].id); // marca como concluída
+  st.addTask({ title: '[PWA] Instrução única', priority: 'high', due: 'pwa', commandId: 'cmd-dedup-1' });
+  assert.equal(st.getTasks().length, 1, 'Retry do mesmo commandId não pode duplicar tarefa mesmo após concluída');
+
+  // P0-1: compatibilidade bidirecional do SupabaseHubProvider contra banco pré-20261221 (42883)
+  let legacyUpsertCalled = false;
+  let legacy3ArgClaimCalled = false;
+  const legacySync = {
+    user: { id: 'u1' },
+    e2eeKey: Buffer.alloc(32, 2),
+    _encrypt: (s) => `e2ee:v2:AAAAAAAAAAAAAAAA:${Buffer.from(String(s).padEnd(24, 'x')).toString('base64')}`,
+    _decrypt: (s) => String(s),
+    supabase: {
+      rpc: async (name, args) => {
+        if (name === 'hub_register_device') return { data: null, error: { code: '42883', message: 'function hub_register_device does not exist' } };
+        if (name === 'hub_claim_command' && Object.prototype.hasOwnProperty.call(args, 'p_device_id')) {
+          return { data: null, error: { code: 'PGRST202', message: 'Could not find the function hub_claim_command(4)' } };
+        }
+        if (name === 'hub_claim_command') {
+          legacy3ArgClaimCalled = true;
+          return { data: { ok: true, lease: 'lease-1', command: { id: 'c1', tool: 'device.get_status', status: 'running' } }, error: null };
+        }
+        return { data: { ok: true }, error: null };
+      },
+      from: (table) => ({
+        upsert: () => {
+          if (table === 'devices') legacyUpsertCalled = true;
+          return { select: () => ({ single: async () => ({ data: { id: 'dev-leg-1', status: 'online' }, error: null }) }) };
+        }
+      })
+    }
+  };
+  const legProv = new SupabaseHubProvider(legacySync);
+  const legReg = await legProv.registerDevice({ deviceKey: 'pc-leg', name: 'PC Legado' });
+  assert.equal(legReg.ok, true);
+  assert.equal(legReg.legacyCompat, true);
+  assert.equal(legacyUpsertCalled, true);
+  const legClaim = await legProv.claimCommand('c1', { channel: 'desktop', expectedParamsHash: 'h1', deviceId: 'dev-leg-1' });
+  assert.equal(legClaim.ok, true);
+  assert.equal(legacy3ArgClaimCalled, true);
+
+  // P0-3: finish idempotente e renovação de lease no InMemoryHubProvider
+  const leaseProv = new InMemoryHubProvider();
+  const leaseEng = new CommandEngine(leaseProv);
+  const ldev = await leaseProv.registerDevice({ deviceKey: 'pc-l', name: 'PC L' });
+  const lsub = await leaseEng.submitCommand({ tool: 'device.get_status', params: {}, sourceChannel: 'desktop', targetDeviceId: ldev.device.id, idempotencyKey: 'lease-test-1' });
+  const lcl = await leaseProv.claimCommand(lsub.command.id, { channel: 'desktop', deviceId: ldev.device.id });
+  assert.equal((await leaseProv.renewCommandLease(lsub.command.id, lcl.lease, { deviceId: ldev.device.id })).ok, true);
+  const lf1 = await leaseProv.finishCommand(lsub.command.id, lcl.lease, { status: 'completed', channel: 'desktop', deviceId: ldev.device.id });
+  const lf2 = await leaseProv.finishCommand(lsub.command.id, lcl.lease, { status: 'completed', channel: 'desktop', deviceId: ldev.device.id });
+  assert.equal(lf1.ok, true);
+  assert.equal(lf2.ok, true);
+  assert.equal(lf2.idempotent, true);
 });

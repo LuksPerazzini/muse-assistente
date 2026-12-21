@@ -455,11 +455,21 @@ class MuseStorage {
     return this.tasks;
   }
 
-  addTask({ title, priority = 'medium', due = '' }) {
-    const cleanTitle = String(title || '').trim().slice(0, 140);
+  addTask({ title, priority = 'medium', due = '', commandId = '' }) {
+    const cleanCommandId = String(commandId || '').trim().slice(0, 80);
+    const maxLen = cleanCommandId ? 650 : 140;
+    const cleanTitle = String(title || '').trim().slice(0, maxLen);
     if (!cleanTitle) return this.tasks;
     const cleanPriority = this._normalizePriority(priority);
     const cleanDue = String(due || '').trim().slice(0, 32);
+
+    // Deduplicação idempotente por commandId (mesmo se a tarefa já foi concluída)
+    if (cleanCommandId) {
+      const existingByCmd = this.tasks.find((t) => t.commandId && t.commandId === cleanCommandId);
+      if (existingByCmd) {
+        return this.tasks;
+      }
+    }
 
     const existing = this.tasks.find(
       (t) => !t.done && t.title.toLowerCase() === cleanTitle.toLowerCase()
@@ -467,9 +477,10 @@ class MuseStorage {
     if (existing) {
       existing.priority = cleanPriority;
       if (cleanDue) existing.due = cleanDue;
+      if (cleanCommandId && !existing.commandId) existing.commandId = cleanCommandId;
       existing.updatedAt = Date.now();
     } else {
-      this.tasks.unshift({
+      const rec = {
         id: crypto.randomUUID(),
         title: cleanTitle,
         priority: cleanPriority,
@@ -477,7 +488,9 @@ class MuseStorage {
         done: false,
         createdAt: Date.now(),
         updatedAt: Date.now()
-      });
+      };
+      if (cleanCommandId) rec.commandId = cleanCommandId;
+      this.tasks.unshift(rec);
     }
 
     this._sortTasks();

@@ -19,9 +19,23 @@
 - **Modelo de confiança JWT vs dispositivo:** revogar escrita direta em `public.devices` e exigir `hub_register_device` impede fabricação direta via REST e impede promoção de dispositivo `mobile`/`pwa` para `desktop`. Como ambos os clientes usam o JWT do mesmo usuário, a proteção completa contra **JWT roubado** continua dependendo de atestação criptográfica por chave de dispositivo protegida no PC (etapa futura).
 - **Prova E2EE:** sem registros `e2ee:v2` existentes no hub, o PWA não libera a chave como validada (`unverifiedNoSamples: true`).
 
-## 3. Como Executar Validação em Staging Descartável
+## 3. Janela Coordenada de Rollout e Rollback (Migration × Desktop)
+
+### Compatibilidade Bidirecional
+- **Desktop novo + Banco pré-`20261221` (20261214):** `SupabaseHubProvider` detecta `42883`/`PGRST202` nas novas RPCs (`hub_register_device`, `hub_device_heartbeat`, `hub_mark_device_offline`, `hub_claim_command(4)`, `hub_finish_command(7)`) e degrada de forma segura apenas para o caminho legado compatível (`devices` upsert/update + assinaturas 3/6 args com `p_expected_params_hash`), **nunca** reabrindo escrita direta em `commands`/`approvals`/`audit_log`.
+- **Ordem obrigatória de rollout:**
+  1. Atualizar o app Electron desktop (compatível com ambos os schemas).
+  2. Aplicar `supabase/migrations/20261221_mobile_pwa_central.sql`.
+  3. Publicar/habilitar o PWA com `pwa/env-config.js` configurado para o host exato.
+- **Ordem obrigatória de rollback:**
+  1. Ensaiar rollback sem alterar o banco: `BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; ROLLBACK;`.
+  2. Aplicar rollback real: `BEGIN; \i supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql; COMMIT;`.
+  3. O desktop novo continua operando automaticamente contra as RPCs `20261214` restauradas; caso necessário, fazer rollback do binário desktop para a versão da tag anterior (`main` pré-merge).
+
+## 4. Como Executar Validação em Staging Descartável
 
 1. Aplicar `supabase/migrations/20261221_mobile_pwa_central.sql` **somente** em `muse-staging-test` (`gzihhrnebuzvsbicqnyf`).
-2. Executar `supabase/tests/pwa_rls_validation.sql` com role administrativa — resultado esperado: `PWA_STAGING_RLS_ALL_PASSED` (transação revertida, zero resíduo).
-3. Testar `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql` dentro de `BEGIN; ... ROLLBACK;` em staging para provar que `hub_claim_command(3)` e `hub_finish_command(6)` voltam funcionais sem quebrar comandos.
-4. Nunca aplicar em produção (`uvhcjjyphvcnprxxvwih`) sem aprovação explícita do Lucas.
+2. Executar `supabase/tests/pwa_rls_validation.sql` com role administrativa — resultado esperado: `PWA_STAGING_RLS_ALL_PASSED` (zero resíduo).
+3. Ensaiar `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql` dentro de `BEGIN; ... ROLLBACK;` em staging (o arquivo não contém `BEGIN`/`COMMIT` internos).
+4. Consultar evidência registrada em `docs/staging-validation-evidence.md`.
+5. Nunca aplicar em produção (`uvhcjjyphvcnprxxvwih`) sem aprovação explícita do Lucas.

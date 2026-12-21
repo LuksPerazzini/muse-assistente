@@ -27,6 +27,10 @@
     </header>
 
     <div class="banner hidden" id="feedbackBanner"></div>
+    <div class="banner hidden" id="swUpdateBanner">
+      <span>Nova versão do Muse Central disponível.</span>
+      <button type="button" class="btn primary" id="swUpdateBtn">Aplicar atualização</button>
+    </div>
 
     <!-- LOGIN / CONEXÃO AO HUB -->
     <section class="card" id="authCard">
@@ -108,6 +112,10 @@
         <div class="card">
           <h2>Enviar Comando ao Hub</h2>
           <p class="muted">Instruções remotas são cifradas em <code>e2ee:v2:</code> antes de entrar na fila segura do hub (<code>pwa.instruction</code>).</p>
+          <div id="desktopSelectorWrap" class="row hidden">
+            <label class="muted" for="targetDeviceSelect">Desktop alvo:</label>
+            <select id="targetDeviceSelect" style="flex:1;"></select>
+          </div>
           <textarea id="cmdInput" placeholder="Ex.: Gerar resumo do último CI ou preparar próxima etapa..."></textarea>
           <label id="voiceConfirmWrap" class="row hidden" style="font-size:12px;">
             <input id="voiceConfirmChk" type="checkbox" style="width:auto;">
