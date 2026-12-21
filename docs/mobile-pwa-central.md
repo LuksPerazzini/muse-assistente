@@ -1,6 +1,6 @@
 # Muse Central Mobile/PWA — Arquitetura, Segurança e Runbook de Staging
 
-> **Status:** Em validação na branch `feat/mobile-pwa-central`. **Não** mergeado na `main`, **não** aplicado em produção (`uvhcjjyphvcnprxxvwih`) e **não** conectado a contas reais.
+> **Status:** Em validação na branch `feat/mobile-pwa-central`. **Não** mergeado na `main`, **não** aplicado em produção (`uvhcjjyphvcnprxxvwih`) e **não** conectado a contas reais. Escopo e modelo de confiança congelados em `docs/mobile-pwa-scope-freeze.md`.
 
 ## 1. Arquitetura & Fluxo Real
 
