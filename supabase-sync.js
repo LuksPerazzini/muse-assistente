@@ -90,9 +90,23 @@ class MuseSupabaseSync {
     this.sessionPath = path.join(this.dir, 'supabase-session.enc');
     this.configPath = path.join(this.dir, 'supabase-config.json');
     this.tokenPath = path.join(this.dir, 'sync-token.enc');
-    this.defaultUrl = (defaultUrl && isSafeSupabaseUrl(defaultUrl)) ? String(defaultUrl).trim().replace(/\/+$/, '') : DEFAULT_SUPABASE_URL;
-    this.defaultPublishableKey = defaultPublishableKey ? String(defaultPublishableKey).trim() : DEFAULT_SUPABASE_PUBLISHABLE_KEY;
     this.allowedProjectRef = allowedProjectRef ? String(allowedProjectRef).trim().toLowerCase() : '';
+
+    if (this.allowedProjectRef) {
+      // Fail-closed: quando o perfil exige um projeto específico (ex.: staging), NUNCA faz fallback para produção
+      const cleanDefaultUrl = String(defaultUrl || '').trim();
+      if (!this._isAllowedProfileUrl(cleanDefaultUrl)) {
+        throw new Error(`Configuração inválida para perfil restrito (${this.allowedProjectRef}): defaultUrl ausente ou fora da origem exata permitida.`);
+      }
+      if (!this._isAllowedProfileKey(defaultPublishableKey)) {
+        throw new Error(`Configuração inválida para perfil restrito (${this.allowedProjectRef}): chave privilegiada/inválida recusada.`);
+      }
+      this.defaultUrl = cleanDefaultUrl;
+      this.defaultPublishableKey = String(defaultPublishableKey).trim();
+    } else {
+      this.defaultUrl = (defaultUrl && isSafeSupabaseUrl(defaultUrl)) ? String(defaultUrl).trim().replace(/\/+$/, '') : DEFAULT_SUPABASE_URL;
+      this.defaultPublishableKey = defaultPublishableKey ? String(defaultPublishableKey).trim() : DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+    }
     this.onTasksSynced = onTasksSynced || (() => {});
     this.onContactsSynced = onContactsSynced || (() => {});
     this.onDraftsSynced = onDraftsSynced || (() => {});
@@ -117,14 +131,37 @@ class MuseSupabaseSync {
   }
 
   _isAllowedProfileUrl(rawUrl) {
-    if (!isSafeSupabaseUrl(rawUrl)) return false;
+    const raw = String(rawUrl || '');
+    if (!raw || raw !== raw.trim()) return false;
+    if (!isSafeSupabaseUrl(raw)) return false;
     if (!this.allowedProjectRef) return true;
     try {
-      const host = new URL(String(rawUrl).trim()).hostname.toLowerCase();
-      return host === `${this.allowedProjectRef}.supabase.co`;
+      const parsed = new URL(raw);
+      if (parsed.username || parsed.password || parsed.port || /:\d+/.test(raw.slice('https://'.length))) return false;
+      if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) return false;
+      return parsed.hostname.toLowerCase() === `${this.allowedProjectRef}.supabase.co`;
     } catch {
       return false;
     }
+  }
+
+  _isAllowedProfileKey(rawKey) {
+    const key = String(rawKey || '').trim();
+    if (!key || key.length < 16) return false;
+    if (!this.allowedProjectRef) return true;
+    if (/^sb_secret_/i.test(key) || /service_role/i.test(key) || /^(ghp_|github_pat_)/i.test(key)) return false;
+    const parts = key.split('.');
+    if (parts.length === 3) {
+      try {
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+        const payload = JSON.parse(Buffer.from(b64 + pad, 'base64').toString('utf8'));
+        if (payload && typeof payload.role === 'string' && payload.role.toLowerCase() !== 'anon') return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   _loadConfig() {
@@ -133,7 +170,7 @@ class MuseSupabaseSync {
       const parsed = JSON.parse(raw);
       const url = String(parsed.url || '').trim().replace(/\/+$/, '');
       const publishableKey = String(parsed.publishableKey || '').trim();
-      if (url && publishableKey && this._isAllowedProfileUrl(url)) {
+      if (url && publishableKey && this._isAllowedProfileUrl(url) && this._isAllowedProfileKey(publishableKey)) {
         return { url, publishableKey, whatsappPaired: Boolean(parsed.whatsappPaired) };
       }
       if (parsed.whatsappPaired && !this.allowedProjectRef) {
@@ -153,13 +190,17 @@ class MuseSupabaseSync {
 
   _saveConfig(url, publishableKey, whatsappPaired = this.whatsappPaired) {
     const cleanUrl = String(url || this.defaultUrl).trim().replace(/\/+$/, '');
+    const cleanKey = String(publishableKey || this.defaultPublishableKey).trim();
     if (!this._isAllowedProfileUrl(cleanUrl)) {
-      throw new Error(`URL bloqueada para este perfil (permitido apenas ${this.allowedProjectRef}.supabase.co).`);
+      throw new Error(`URL bloqueada para este perfil (permitido apenas origem exata https://${this.allowedProjectRef}.supabase.co).`);
+    }
+    if (!this._isAllowedProfileKey(cleanKey)) {
+      throw new Error('Chave privilegiada ou inválida bloqueada para este perfil.');
     }
     this.whatsappPaired = Boolean(whatsappPaired);
     this.config = {
       url: cleanUrl,
-      publishableKey: String(publishableKey || this.defaultPublishableKey).trim(),
+      publishableKey: cleanKey,
       whatsappPaired: this.whatsappPaired
     };
     try {

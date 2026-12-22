@@ -3,9 +3,9 @@
 /**
  * Runner local isolado de desktop para testes em staging descartável (muse-staging-test / gzihhrnebuzvsbicqnyf).
  * - NUNCA aponta para produção (uvhcjjyphvcnprxxvwih bloqueada por assertStagingSupabaseUrl).
- * - NUNCA armazena senha ou frase E2EE em disco, Git ou log; solicita localmente no terminal (entrada mascarada).
- * - Publica e2ee_check_enc write-once via hub_register_device, mantém heartbeat, cria 3 aprovações sintéticas
- *   seguras (sem efeito externo real) e executa pwa.instruction / pwa.request_revision recebidas do celular.
+ * - NUNCA instancia LocalDeviceAgent nem registra handlers reais de arquivo/busca/status/Outlook.
+ * - Allowlist fechada SOMENTE para tools sintéticas seguras + pwa.instruction / pwa.request_revision.
+ * - NUNCA grava senha ou frase E2EE em disco/log e NÃO aplica trim silencioso nem vaza comprimento na máscara.
  */
 
 const os = require('node:os');
@@ -17,11 +17,24 @@ const {
   STAGING_SUPABASE_PUBLISHABLE_KEY,
   resolveDeviceKey,
   assertStagingSupabaseUrl,
+  assertStagingPublishableKey,
+  validateStagingPassphrase,
   buildSyntheticStagingApprovals
 } = require('../lib/staging-profile.js');
 const { SupabaseHubProvider } = require('../lib/supabase-hub-provider.js');
 const { CommandEngine } = require('../lib/command-engine.js');
-const { LocalDeviceAgent } = require('../lib/local-agent.js');
+
+const STAGING_SYNTHETIC_TOOLS = new Set([
+  'device.open_outlook_draft',
+  'gcal.create_event',
+  'tasks.delegate'
+]);
+
+const STAGING_ALLOWED_TOOLS = new Set([
+  'pwa.instruction',
+  'pwa.request_revision',
+  ...STAGING_SYNTHETIC_TOOLS
+]);
 
 function deriveE2eeKeyV2(secret) {
   return Buffer.from(
@@ -57,6 +70,111 @@ function decryptV2(raw, key) {
   return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
 }
 
+/**
+ * Monta o runtime do runner de staging SEM LocalDeviceAgent:
+ * - Zero handlers reais de arquivo/busca/status/Outlook.
+ * - Allowlist fechada: apenas pwa.instruction, pwa.request_revision e as 3 tools sintéticas seguras.
+ */
+function createStagingRunnerRuntime({ provider, engine, deviceKey, deviceName, onLog = () => {}, now = () => Date.now() }) {
+  const logs = [];
+  const log = (msg) => {
+    logs.push(msg);
+    onLog(msg);
+  };
+
+  let deviceId = null;
+
+  for (const syntheticTool of STAGING_SYNTHETIC_TOOLS) {
+    engine.registerHandler(syntheticTool, async (params) => {
+      log(`[STAGING] ✅ Handler sintético executado (${syntheticTool}) — sem efeito externo real.`);
+      return { ok: true, simulated: true, tool: syntheticTool, receivedKeys: Object.keys(params || {}) };
+    });
+  }
+
+  engine.registerHandler('pwa.instruction', async (params) => {
+    const len = String((params && params.instruction) || '').length;
+    log(`[STAGING] 📩 Instrução remota recebida e executada pelo desktop staging (${len} chars).`);
+    return { ok: true, kind: 'instruction', simulated: true, executedAt: new Date(now()).toISOString() };
+  });
+
+  engine.registerHandler('pwa.request_revision', async (params) => {
+    const approvalId = String((params && params.approvalId) || '').slice(0, 8);
+    const noteLen = String((params && params.note) || '').length;
+    log(`[STAGING] 📝 Pedido de correção recebido do PWA (approvalId=${approvalId}..., nota=${noteLen} chars).`);
+    return { ok: true, kind: 'revision', simulated: true, acknowledgedAt: new Date(now()).toISOString() };
+  });
+
+  async function register() {
+    const res = await provider.registerDevice({
+      deviceKey,
+      name: deviceName,
+      platform: os.platform(),
+      deviceType: 'desktop',
+      capabilities: Array.from(STAGING_ALLOWED_TOOLS)
+    });
+    if (res && res.ok && res.device && res.device.id) {
+      deviceId = res.device.id;
+    }
+    return res;
+  }
+
+  async function seedApprovals({ runTag } = {}) {
+    const tag = runTag || new Date(now()).toISOString().slice(0, 10).replace(/-/g, '');
+    const synthetics = buildSyntheticStagingApprovals({ targetDeviceId: deviceId, runTag: tag });
+    const results = [];
+    for (const item of synthetics) {
+      const res = await engine.submitCommand(item);
+      results.push({ item, res });
+      if (res.ok) {
+        log(`[STAGING] 📋 ${item.label}: ${res.deduplicated ? 'já existente' : 'criada'} (commandId=${res.command.id}).`);
+      } else {
+        log(`[STAGING] ⚠️ ${item.label} falhou: ${res.error}`);
+      }
+    }
+    return results;
+  }
+
+  async function pollAndExecute() {
+    if (!deviceId) return { ok: false, processed: 0, skippedDisallowed: 0, error: 'Desktop staging não registrado.' };
+    const [pending, approved, running] = await Promise.all([
+      provider.listCommands({ status: 'pending', limit: 20 }),
+      provider.listCommands({ status: 'approved', limit: 20 }),
+      provider.listCommands({ status: 'running', limit: 20 })
+    ]);
+    const nowMs = now();
+    const expiredRunning = (running || []).filter((c) => c && c.leaseExpiresAt && Date.parse(c.leaseExpiresAt) <= nowMs);
+    const candidates = [...(approved || []), ...(pending || []), ...expiredRunning];
+    let processed = 0;
+    let skippedDisallowed = 0;
+
+    for (const cmd of candidates) {
+      if (!cmd || !cmd.id) continue;
+      if (cmd.targetDeviceId && cmd.targetDeviceId !== deviceId) continue;
+      if (!STAGING_ALLOWED_TOOLS.has(cmd.tool)) {
+        skippedDisallowed += 1;
+        log(`[STAGING] 🛡️ Ferramenta fora da allowlist de staging ignorada (${cmd.tool}).`);
+        continue;
+      }
+      await engine.executeCommand(cmd.id, { channel: 'desktop', deviceId });
+      processed += 1;
+    }
+    return { ok: true, processed, skippedDisallowed };
+  }
+
+  return {
+    get deviceId() { return deviceId; },
+    allowedTools: STAGING_ALLOWED_TOOLS,
+    logs,
+    register,
+    seedApprovals,
+    pollAndExecute
+  };
+}
+
+/**
+ * Prompt interativo local:
+ * - Para campos ocultos (senha/frase E2EE): NÃO aplica trim silencioso e NÃO ecoa '*' por caractere (não vaza comprimento).
+ */
 function askPrompt(question, { hidden = false } = {}) {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
@@ -67,18 +185,19 @@ function askPrompt(question, { hidden = false } = {}) {
       });
       return;
     }
+    let promptPrinted = false;
     rl._writeToOutput = function _writeToOutput(str) {
-      if (str.startsWith(question)) {
+      if (!promptPrinted && str.startsWith(question)) {
+        promptPrinted = true;
         process.stdout.write(question);
       } else if (str === '\r\n' || str === '\n' || str === '\r') {
         process.stdout.write('\n');
-      } else {
-        process.stdout.write('*');
       }
+      // Silencioso para cada caractere digitado (como sudo): não vaza comprimento nem conteúdo
     };
     rl.question(question, (ans) => {
       rl.close();
-      resolve(String(ans || '').trim());
+      resolve(String(ans || '').replace(/[\r\n]+$/, ''));
     });
   });
 }
@@ -89,21 +208,32 @@ async function main() {
     console.error(`[STAGING] Bloqueado: ${urlCheck.error}`);
     process.exit(1);
   }
-
-  console.log('=== Muse Desktop Staging Runner (Isolado da Produção) ===');
-  console.log(`Projeto staging: ${urlCheck.url} (produção intocada)`);
-  console.log('Suas credenciais e frase E2EE de teste ficam SOMENTE na memória deste processo.\n');
-
-  const email = await askPrompt('E-mail do usuário de teste (staging): ');
-  const password = await askPrompt('Senha do usuário de teste (staging): ', { hidden: true });
-  const e2eeSecret = await askPrompt('Frase E2EE de teste (a mesma que você usará no PWA): ', { hidden: true });
-
-  if (!email || !password || e2eeSecret.length < 4) {
-    console.error('[STAGING] E-mail, senha e frase E2EE (mínimo 4 caracteres) são obrigatórios.');
+  const keyCheck = assertStagingPublishableKey(STAGING_SUPABASE_PUBLISHABLE_KEY);
+  if (!keyCheck.ok) {
+    console.error(`[STAGING] Bloqueado: ${keyCheck.error}`);
     process.exit(1);
   }
 
-  const supabase = createClient(urlCheck.url, STAGING_SUPABASE_PUBLISHABLE_KEY, {
+  console.log('=== Muse Desktop Staging Runner (Isolado da Produção) ===');
+  console.log(`Projeto staging: ${urlCheck.url} (produção intocada)`);
+  console.log('AVISO: nunca use credenciais, frase E2EE ou contas reais de produção neste ambiente.');
+  console.log('Suas entradas ocultas ficam SOMENTE em memória e não exibem asteriscos (sem vazamento de tamanho).\n');
+
+  const email = await askPrompt('E-mail do usuário de teste (staging): ');
+  const password = await askPrompt('Senha do usuário de teste (staging — entrada oculta): ', { hidden: true });
+  const e2eeSecret = await askPrompt('Frase E2EE de teste (mín. 12 chars — entrada oculta): ', { hidden: true });
+
+  if (!email || !password) {
+    console.error('[STAGING] E-mail e senha de teste são obrigatórios.');
+    process.exit(1);
+  }
+  const passCheck = validateStagingPassphrase(e2eeSecret);
+  if (!passCheck.ok) {
+    console.error(`[STAGING] ${passCheck.error}`);
+    process.exit(1);
+  }
+
+  const supabase = createClient(urlCheck.url, keyCheck.key, {
     auth: { persistSession: false, autoRefreshToken: true }
   });
 
@@ -125,52 +255,26 @@ async function main() {
   const provider = new SupabaseHubProvider(fakeSync);
   const engine = new CommandEngine(provider);
 
-  // Handlers sintéticos seguros (zero efeito externo real em staging)
-  for (const syntheticTool of ['device.open_outlook_draft', 'gcal.create_event', 'tasks.delegate']) {
-    engine.registerHandler(syntheticTool, async (params) => {
-      console.log(`[STAGING] ✅ Handler sintético executado (${syntheticTool}) — sem efeito externo real.`);
-      return { ok: true, simulated: true, tool: syntheticTool, receivedKeys: Object.keys(params || {}) };
-    });
-  }
-
   const rawKey = `${os.hostname()}|${os.platform()}|${os.arch()}`;
   const baseKey = `pc_${crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex').slice(0, 16)}`;
   const stagingDeviceKey = resolveDeviceKey(baseKey, { isStaging: true });
 
-  const agent = new LocalDeviceAgent({
-    deviceKey: stagingDeviceKey,
-    deviceName: `PC Staging (${os.hostname()})`,
+  const runtime = createStagingRunnerRuntime({
     provider,
     engine,
-    onRemoteInstruction: async ({ kind, instruction, note, approvalId }) => {
-      if (kind === 'revision') {
-        console.log(`[STAGING] 📝 Pedido de correção recebido do PWA (approvalId=${String(approvalId || '').slice(0, 8)}..., nota=${String(note || '').length} chars).`);
-        return { ok: true, kind: 'revision', acknowledgedAt: new Date().toISOString() };
-      }
-      console.log(`[STAGING] 📩 Instrução remota recebida e executada pelo desktop staging (${String(instruction || '').length} chars).`);
-      return { ok: true, kind: 'instruction', executedAt: new Date().toISOString() };
-    }
+    deviceKey: stagingDeviceKey,
+    deviceName: `PC Staging (${os.hostname()})`,
+    onLog: (m) => console.log(m)
   });
 
-  const reg = await agent.register();
-  if (!reg.ok) {
-    console.error('[STAGING] Falha ao registrar desktop de staging:', reg.error);
+  const reg = await runtime.register();
+  if (!reg || !reg.ok) {
+    console.error('[STAGING] Falha ao registrar desktop de staging:', (reg && reg.error) || 'erro desconhecido');
     process.exit(1);
   }
-  console.log(`[STAGING] 🟢 Desktop registrado online (device_key=${stagingDeviceKey}, id=${agent.deviceId}, e2ee_check_enc publicado).`);
+  console.log(`[STAGING] 🟢 Desktop registrado online (device_key=${stagingDeviceKey}, id=${runtime.deviceId}, e2ee_check_enc publicado).`);
 
-  // Cria 3 aprovações sintéticas seguras (idempotentes por runTag de hoje)
-  const runTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const synthetics = buildSyntheticStagingApprovals({ targetDeviceId: agent.deviceId, runTag });
-  for (const item of synthetics) {
-    const res = await engine.submitCommand(item);
-    if (res.ok) {
-      console.log(`[STAGING] 📋 ${item.label}: ${res.deduplicated ? 'já existente' : 'criada'} (commandId=${res.command.id}).`);
-    } else {
-      console.warn(`[STAGING] ⚠️ ${item.label} falhou: ${res.error}`);
-    }
-  }
-
+  await runtime.seedApprovals();
   console.log('\n[STAGING] Aguardando comandos/aprovações do PWA em https://muse-assistente.pages.dev ... (Ctrl+C para encerrar)\n');
 
   const hbTimer = setInterval(async () => {
@@ -180,7 +284,7 @@ async function main() {
 
   const pollTimer = setInterval(async () => {
     try {
-      const r = await agent.pollAndExecute();
+      const r = await runtime.pollAndExecute();
       if (r && r.processed > 0) {
         console.log(`[STAGING] 🔄 Polling processou ${r.processed} comando(s).`);
       }
@@ -203,7 +307,18 @@ async function main() {
   process.on('SIGTERM', shutdown);
 }
 
-main().catch((err) => {
-  console.error('[STAGING] Erro inesperado:', err && err.message ? err.message : err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('[STAGING] Erro inesperado:', err && err.message ? err.message : err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  STAGING_SYNTHETIC_TOOLS,
+  STAGING_ALLOWED_TOOLS,
+  createStagingRunnerRuntime,
+  deriveE2eeKeyV2,
+  encryptV2,
+  decryptV2
+};

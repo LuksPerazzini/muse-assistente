@@ -2,6 +2,8 @@
 
 > **Sem segredos:** nenhum token, senha, frase E2EE ou dado pessoal consta neste documento.
 > **Produção (`uvhcjjyphvcnprxxvwih` / `muse-sync`) 100% intocada.**
+> **REGRA OBRIGATÓRIA DE ISOLAMENTO:** **NUNCA** conecte contas reais (Gmail pessoal, Outlook/Azure corporativo, WhatsApp de produção) nem reutilize senhas ou frase E2EE de produção dentro do perfil staging (`--staging` ou `npm run staging:desktop`).
+> **NOTA DE CSP POR AMBIENTE:** o arquivo `pwa/_headers` atual é **staging-only** (`connect-src 'self' https://gzihhrnebuzvsbicqnyf.supabase.co;`) e **NÃO** pode ser promovido para produção como está; a entrada do PWA em produção exigirá estratégia separada de `_headers` por ambiente.
 
 ---
 
@@ -9,19 +11,19 @@
 
 Você tem duas opções 100% isoladas da sua instalação de produção (não misturam `userData`, sessão, cofre nem `device_key`, e bloqueiam qualquer conexão ao projeto `uvhcjjyphvcnprxxvwih`):
 
-- **Opção mais rápida (Runner local de staging):** no terminal da pasta do projeto, execute:
+- **Opção recomendada (Runner local de staging):** no terminal da pasta do projeto, execute:
   ```powershell
   npm run staging:desktop
   ```
-  O terminal vai pedir **localmente** (com entrada oculta para senha/E2EE, nunca gravada em disco nem log):
+  O terminal vai pedir **localmente** (entrada oculta sem asteriscos para não vazar comprimento, **sem trim silencioso** e nunca gravada em disco/log):
   1. E-mail do seu usuário de teste do staging (`gzihhrnebuzvsbicqnyf`);
   2. Senha do seu usuário de teste do staging;
-  3. **Frase E2EE de teste** (defina a frase que você vai digitar no celular).
+  3. **Frase E2EE de teste** (mínimo **12 caracteres**, exclusiva de staging — a mesma que você vai digitar no celular).
 
-  Ao autenticar, o runner automaticamente:
+  Ao autenticar, o runner (com allowlist fechada **somente** para `pwa.instruction`, `pwa.request_revision` e as 3 tools sintéticas seguras, **sem** `LocalDeviceAgent` nem handlers reais de arquivo/busca/status/Outlook):
   - Registra o desktop isolado (`device_key = staging_pc_...`) com `e2ee_check_enc` write-once e heartbeat a cada 30s;
-  - Cria **3 aprovações sintéticas seguras** (domínios `*.example.invalid`, handlers simulados sem efeito externo real) para testar **Aprovar**, **Recusar** e **Pedir correção**;
-  - Faz polling a cada 4s e executa instruções (`pwa.instruction`) e revisões (`pwa.request_revision`) enviadas do celular.
+  - Cria **3 aprovações sintéticas seguras** (`device.open_outlook_draft`, `gcal.create_event`, `tasks.delegate` — todas com domínios `*.example.invalid` e handlers sintéticos executáveis sem efeito externo real) para testar **Aprovar**, **Recusar** e **Pedir correção**;
+  - Faz polling a cada 4s e executa apenas as 5 tools da allowlist de staging, ignorando qualquer ferramenta real fora dela.
 
 - **Opção alternativa (Electron completo em perfil isolado):**
   ```powershell
