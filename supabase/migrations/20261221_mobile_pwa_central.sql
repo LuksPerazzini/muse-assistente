@@ -87,13 +87,21 @@ BEGIN
   IF v_type = 'desktop' AND v_platform NOT IN ('win32', 'darwin', 'linux') THEN
     RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo desktop exige plataforma desktop válida (win32/darwin/linux).');
   END IF;
+  IF v_type <> 'desktop' AND v_seed IS NOT NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Somente dispositivos desktop podem registrar amostra inicial e2ee_check_enc.');
+  END IF;
   IF v_seed IS NOT NULL AND v_seed !~ v_e2ee_re THEN
     RETURN jsonb_build_object('ok', false, 'error', 'e2ee_check_enc deve ser um envelope e2ee:v2 canônico válido.');
   END IF;
 
   SELECT * INTO v_existing FROM public.devices WHERE user_id = v_uid AND device_key = v_key FOR UPDATE;
-  IF FOUND AND v_existing.device_type <> 'desktop' AND v_type = 'desktop' THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Não é permitido promover um dispositivo mobile/pwa para desktop.');
+  IF FOUND THEN
+    IF v_existing.device_type <> v_type THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'Não é permitido alterar device_type após o registro inicial (incluindo promoção mobile/pwa para desktop).');
+    END IF;
+    IF v_existing.platform <> v_platform THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'Não é permitido alterar platform após o registro inicial.');
+    END IF;
   END IF;
 
   INSERT INTO public.devices (
@@ -103,13 +111,13 @@ BEGIN
     v_uid, v_key, left(COALESCE(NULLIF(trim(p_name), ''), 'PC Windows'), 120),
     v_platform, v_type,
     CASE WHEN jsonb_typeof(p_capabilities) = 'array' THEN p_capabilities ELSE '[]'::jsonb END,
-    COALESCE(v_seed, ''), 'online', now()
+    CASE WHEN v_type = 'desktop' THEN COALESCE(v_seed, '') ELSE '' END, 'online', now()
   )
   ON CONFLICT (user_id, device_key) DO UPDATE SET
     name = EXCLUDED.name,
-    -- platform é imutável após registro inicial; e2ee_check_enc é write-once (nunca sobrescrito por sessão comum)
+    -- platform e device_type são imutáveis após registro inicial; e2ee_check_enc é write-once (nunca sobrescrito por sessão comum)
     capabilities = EXCLUDED.capabilities,
-    e2ee_check_enc = CASE WHEN public.devices.e2ee_check_enc = '' AND v_seed IS NOT NULL THEN v_seed ELSE public.devices.e2ee_check_enc END,
+    e2ee_check_enc = CASE WHEN public.devices.e2ee_check_enc = '' AND public.devices.device_type = 'desktop' AND v_seed IS NOT NULL THEN v_seed ELSE public.devices.e2ee_check_enc END,
     status = 'online',
     last_seen_at = now()
   RETURNING * INTO v_dev;
@@ -131,11 +139,12 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.hub_mark_device_offline(p_device_key text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
-DECLARE v_uid uuid := auth.uid(); v_key text := left(trim(COALESCE(p_device_key, '')), 120);
+DECLARE v_uid uuid := auth.uid(); v_key text := left(trim(COALESCE(p_device_key, '')), 120); v_dev public.devices%ROWTYPE;
 BEGIN
   IF v_uid IS NULL OR length(v_key) < 4 THEN RETURN jsonb_build_object('ok', false, 'error', 'Não autenticado ou device_key inválido.'); END IF;
-  UPDATE public.devices SET status = 'offline' WHERE user_id = v_uid AND device_key = v_key;
-  RETURN jsonb_build_object('ok', true);
+  UPDATE public.devices SET status = 'offline' WHERE user_id = v_uid AND device_key = v_key RETURNING * INTO v_dev;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'Dispositivo não registrado.'); END IF;
+  RETURN jsonb_build_object('ok', true, 'device', to_jsonb(v_dev));
 END;
 $$;
 

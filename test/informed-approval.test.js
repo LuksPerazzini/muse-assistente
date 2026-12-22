@@ -10,7 +10,7 @@ const core = require('../lib/pwa-central.js');
 
 const ROOT = path.join(__dirname, '..');
 
-function flush(ms = 35) {
+function flush(ms = 120) {
   return new Promise((r) => setTimeout(r, ms));
 }
 

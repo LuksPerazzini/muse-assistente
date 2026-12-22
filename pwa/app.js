@@ -586,11 +586,27 @@
       return { ok: false, needsE2eeUnlock: true };
     }
 
+    const freshCutoff = Date.now() - 15 * 60 * 1000;
+    const freshDesktops = (Array.isArray(state.onlineDesktops) ? state.onlineDesktops : [])
+      .filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= freshCutoff);
+    if (freshDesktops.length === 0) {
+      state.selectedTargetDeviceId = '';
+      showBanner('Nenhum desktop online e ativo (últimos 15 min). Envio bloqueado.', true);
+      return { ok: false, deviceOffline: true };
+    }
+
     const selectedDesktop = (els.targetDeviceSelect && els.targetDeviceSelect.value) || state.selectedTargetDeviceId || '';
-    if (state.onlineDesktops.length > 1 && !selectedDesktop) {
+    if (freshDesktops.length > 1 && !selectedDesktop) {
       showBanner('Há múltiplos desktops online. Selecione explicitamente o desktop alvo antes de enviar.', true);
       return { ok: false, multipleDesktops: true };
     }
+    if (selectedDesktop && !freshDesktops.some((d) => d.id === selectedDesktop)) {
+      state.selectedTargetDeviceId = '';
+      if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
+      showBanner('O desktop selecionado ficou offline ou inativo (stale). Escolha um desktop ativo sem fallback silencioso.', true);
+      return { ok: false, deviceOffline: true };
+    }
+    const effectiveTargetId = selectedDesktop || (freshDesktops.length === 1 ? freshDesktops[0].id : null);
 
     const req = await core.buildPwaInstructionCommand({
       text: rawText,
@@ -598,7 +614,7 @@
       sttConfidence: state.voiceConfidence,
       visuallyConfirmed,
       e2eeSecret: state.e2eeSecret,
-      targetDeviceId: selectedDesktop || null
+      targetDeviceId: effectiveTargetId
     });
     if (!req.ok) {
       if (req.needsVisualConfirmation && els.voiceConfirmWrap) {
@@ -687,7 +703,7 @@
     updateE2eeBar();
   }
 
-  async function performSignOut({ skipRemote = false, reason = 'Sessão e dispositivo revogados com segurança.' } = {}) {
+  async function performSignOut({ skipRemote = false, reason = 'Sessão local encerrada e chave E2EE removida da memória. Nota: sair ou marcar offline não revoga JWT já emitido antes da expiração.' } = {}) {
     if (!skipRemote && state.mode === 'cloud' && state.accessToken) {
       if (state.subscriptionId) {
         await supaFetch('/rest/v1/rpc/hub_revoke_push_subscription', {
@@ -795,6 +811,8 @@
         state.e2eeSecret = '';
         state.e2eeVerified = false;
         updateE2eeBar();
+        await renderApprovals();
+        await renderTimeline();
         showBanner(check.error || 'Chave E2EE não pôde ser comprovada contra registros cifrados.', true);
         return;
       }

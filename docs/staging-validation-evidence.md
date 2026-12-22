@@ -7,18 +7,18 @@
 | Campo | Valor |
 |---|---|
 | **Branch** | `feat/mobile-pwa-central` |
-| **Commit base revisado** | `833fd05` (atualizado na Tarefa 1.1 com paridade TTL/lease, target order e par device nulo) |
+| **Commit base revisado** | `77ef1c5` → Tarefa 3 (device/E2EE na fronteira JWT: `e2ee_check_enc` exclusivo desktop write-once, recusa explícita de troca de `platform`/`device_type`, `DELETE` negado em `devices`, heartbeat/offline validados) |
 | **Projeto Supabase (descartável)** | `muse-staging-test` (`ref: gzihhrnebuzvsbicqnyf`) — **produção (`uvhcjjyphvcnprxxvwih`) intocada** |
-| **Timestamp da execução** | `2026-12-21T19:40:00Z` (`2026-12-21 16:40 BRT`) |
-| **SHA-256 `supabase/migrations/20261221_mobile_pwa_central.sql`** | `43A7DBB8B90E829B0362EC81AFBEFD5656086E9C2CDA2E5796F17BE553BF1113` |
+| **Timestamp da execução** | `2026-12-22T12:07:00Z` (`2026-12-22 09:07 BRT`) |
+| **SHA-256 `supabase/migrations/20261221_mobile_pwa_central.sql`** | `E3F29587974E4B6194AF4AB9E8CA23D0E3C74BA46B9D61E006D3DF87A42A9ECC` |
 | **SHA-256 `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql`** | `0D14296A8C0F142D1697B6D8F658DECB38A1388D4C50D6907C5619A7867DFA80` |
-| **SHA-256 `supabase/tests/pwa_rls_validation.sql`** | `874C51B2A56B756CF49451DCAFDDE27B5C597649912B3C73C7C3F0476F23E985` |
+| **SHA-256 `supabase/tests/pwa_rls_validation.sql`** | `0ED59F2B28274C2D7D6546550A45401F110FCF25F60E06D4C81EA3990A5584B4` |
 
 ## 2. Resultados Executados no Staging Descartável (`gzihhrnebuzvsbicqnyf`)
 
-1. **Migration `20261221` + Validação RLS/RPC/Lease/Idempotência (`pwa_rls_validation.sql`):**
+1. **Migration `20261221` (Tarefa 3) + Validação RLS/RPC/Devices/Seed/Lease/Idempotência (`pwa_rls_validation.sql`):**
    - Saída: `ERROR: P0001: PWA_STAGING_RLS_ALL_PASSED` (zero resíduo).
-   - Comprovado em execução real: `last_finished_lease` exigido em retry idempotente (lease diferente recusado); idempotência divergente retorna `conflict: true`; plaintext recusado inclusive no canal `desktop`; `platform` e `e2ee_check_enc` imutáveis em `hub_register_device`; `email.confirm_sent` (não-reclaimável) com lease expirado vira `unknown`; reclaim seguro apenas para tools idempotentes; `pwa.request_revision` bloqueada em submit direto; revisão sem fallback silencioso; isolamento cross-user e `anon`.
+   - Comprovado em execução real na Tarefa 3: `INSERT`/`UPDATE`/`DELETE` diretos negados em `public.devices` para `authenticated`/`anon`; `hub_register_device` recusa `mobile`/`pwa` gravando `e2ee_check_enc`, recusa promoção `mobile->desktop`, recusa troca `desktop->mobile`, recusa troca de `platform` (`win32->linux`), e preserva `e2ee_check_enc` write-once sem sobrescrever amostra existente; `hub_device_heartbeat` e `hub_mark_device_offline` recusam `device_key` inexistente ou de outro usuário; demais cenários de `last_finished_lease`, idempotência divergente, plaintext recusado, reclaim seguro, revisão sem fallback silencioso e isolamento cross-user/`anon` permanecem verdes.
 2. **Rollback Real com `COMMIT` + Smoke Desktop Legado:**
    - Rollback `supabase/rollbacks/20261221_mobile_pwa_central.rollback.sql` executado com `BEGIN; ... COMMIT;` em `gzihhrnebuzvsbicqnyf`.
    - Smoke pós-rollback (escrita legada em `public.devices` + `hub_submit_command` + `hub_claim_command(3)` + `hub_finish_command(6)`): **`LEGACY_DESKTOP_POST_ROLLBACK_COMMIT_PASSED`**.

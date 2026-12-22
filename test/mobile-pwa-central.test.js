@@ -189,6 +189,9 @@ test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) inva
       if (url.includes('/rest/v1/hub_events')) {
         return { ok: true, status: 200, json: async () => [{ id: 'ev-1', source: 'hub', title_enc: sampleEnc, safe_summary_enc: sampleEnc }] };
       }
+      if (url.includes('/rest/v1/devices')) {
+        return { ok: true, status: 200, json: async () => [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC Teste', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: sampleEnc }] };
+      }
       if (url.includes('/rest/v1/rpc/')) {
         rpcCalls.push({ url, body: JSON.parse(opts.body) });
         return { ok: true, status: 200, json: async () => ({ ok: true }) };

@@ -75,6 +75,10 @@ BEGIN
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated alterou public.devices diretamente!'; END IF;
 
   v_denied := false;
+  BEGIN DELETE FROM public.devices WHERE id = v_dev_a_mobile; EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated apagou public.devices diretamente!'; END IF;
+
+  v_denied := false;
   BEGIN INSERT INTO public.project_status_snapshots (user_id, branch) VALUES (v_ua, 'hack'); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated inseriu direto em project_status_snapshots!'; END IF;
 
@@ -86,15 +90,55 @@ BEGIN
   BEGIN PERFORM public.hub_publish_project_status(v_ua, 'muse-assistente', 'hack', 'x', 'x', 'x', 'x', '[]'::jsonb, 'x'); EXCEPTION WHEN insufficient_privilege THEN v_denied := true; END;
   IF NOT v_denied THEN RAISE EXCEPTION 'FALHA: authenticated executou hub_publish_project_status!'; END IF;
 
-  -- RPC hub_register_device impede upgrade mobile->desktop e impede desktop com plataforma mobile
+  -- RPC hub_register_device impede upgrade mobile->desktop, impede desktop com plataforma mobile, impede seed em mobile/pwa, impede troca de platform/device_type e protege e2ee_check_enc write-once
   v_res := public.hub_register_device('dev-a-mob', 'Fake Upgrade', 'win32', 'desktop', '[]'::jsonb);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu promover mobile para desktop!'; END IF;
 
   v_res := public.hub_register_device('fake-ios-desk', 'Fake iOS', 'ios', 'desktop', '[]'::jsonb, NULL);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device aceitou desktop com platform=ios!'; END IF;
 
+  v_res := public.hub_register_device('fake-pwa-seed', 'PWA Seed Poison', 'web', 'pwa', '[]'::jsonb, v_e2ee_ok);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu mobile/pwa gravar e2ee_check_enc!'; END IF;
+
   v_res := public.hub_register_device('fake-bad-seed', 'PC Bad Seed', 'win32', 'desktop', '[]'::jsonb, 'plaintext-seed');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device aceitou e2ee_check_enc em texto puro!'; END IF;
+
+  -- Troca de platform e device_type em desktop existente deve ser recusada; seed existente deve ser preservado (write-once)
+  v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'win32', 'desktop', '[]'::jsonb, v_e2ee_ok);
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR (v_res->'device'->>'e2ee_check_enc') <> v_e2ee_ok THEN
+    RAISE EXCEPTION 'FALHA: registro inicial de desktop com seed legítimo falhou: %', v_res;
+  END IF;
+
+  v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'linux', 'desktop', '[]'::jsonb, v_e2ee_ok);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu trocar platform win32->linux!'; END IF;
+
+  v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'win32', 'mobile', '[]'::jsonb, NULL);
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu trocar device_type desktop->mobile!'; END IF;
+
+  v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'win32', 'desktop', '[]'::jsonb, 'e2ee:v2:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDDDDDDDDDD');
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR (v_res->'device'->>'e2ee_check_enc') <> v_e2ee_ok THEN
+    RAISE EXCEPTION 'FALHA: e2ee_check_enc foi sobrescrito (deveria ser write-once): %', v_res;
+  END IF;
+
+  -- Heartbeat falso (device inexistente ou de outro usuário) e mark_offline inexistente devem falhar; mark_offline real bloqueia novos envios
+  v_res := public.hub_device_heartbeat('dev-nao-existe');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_device_heartbeat aceitou dispositivo inexistente!'; END IF;
+
+  v_res := public.hub_device_heartbeat('dev-b-1');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_device_heartbeat aceitou dispositivo de outro usuário!'; END IF;
+
+  v_res := public.hub_mark_device_offline('dev-nao-existe');
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_mark_device_offline aceitou dispositivo inexistente!'; END IF;
+
+  v_res := public.hub_device_heartbeat('dev-a-seed-lock');
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR (v_res->'device'->>'e2ee_check_enc') <> v_e2ee_ok OR (v_res->'device'->>'platform') <> 'win32' THEN
+    RAISE EXCEPTION 'FALHA: heartbeat legítimo falhou ou alterou imutáveis: %', v_res;
+  END IF;
+
+  v_res := public.hub_mark_device_offline('dev-a-seed-lock');
+  IF NOT COALESCE((v_res->>'ok')::boolean, false) OR (v_res->'device'->>'status') <> 'offline' THEN
+    RAISE EXCEPTION 'FALHA: hub_mark_device_offline falhou para dispositivo próprio: %', v_res;
+  END IF;
 
   -- Bypass pwa.request_revision direto via hub_submit_command DEVE ser recusado
   v_res := public.hub_submit_command('pwa.request_revision', v_e2ee_ok, repeat('a', 64), v_e2ee_ok, 'pwa', NULL, 'fn-bypass-rev-direct');
@@ -200,9 +244,9 @@ BEGIN
   v_res := public.hub_submit_command('device.get_status', '{"plain":1}', repeat('8', 64), '', 'desktop', v_dev_a1, 'fn-desk-plain');
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: aceitou params_enc plaintext no canal desktop!'; END IF;
 
-  -- e2ee_check_enc e platform são imutáveis após registro inicial
+  -- platform é imutável após registro inicial (recusa explícita ok=false)
   v_res := public.hub_register_device('dev-a-1', 'PC Principal', 'linux', 'desktop', '[]'::jsonb, 'e2ee:v2:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDDDDDDDDDD');
-  IF (v_res->'device')->>'platform' <> 'win32' THEN RAISE EXCEPTION 'FALHA: hub_register_device sobrescreveu platform!'; END IF;
+  IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device aceitou troca de platform em dev-a-1!'; END IF;
 
   -- email.confirm_sent (não-reclaimável) com lease expirado -> target errado (v_dev_a2) NÃO pode forçar unknown;
   -- target correto (v_dev_a1) transita para unknown!

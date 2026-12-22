@@ -29,7 +29,10 @@ Não entram nesta entrega e não devem ser prometidos como ativos na UI ou docum
   - Revogar escrita direta em `public.devices` e manter `platform`/`e2ee_check_enc` imutáveis protege contra adulteração trivial de registros existentes, mas **não** substitui atestação criptográfica de hardware/dispositivo.
 - **Risco residual aceito e documentado:**
   - Um **JWT roubado** do usuário autenticado consegue submeter comandos, aprovar solicitações no hub e registrar um novo `device_key` sob o mesmo usuário.
-  - **Mitigações no MVP:** ausência total de `service_role`, tokens OAuth ou tokens GitHub no PWA; chave E2EE mantida apenas em memória (nunca em disco); expiração curta de comandos/aprovações; botão `Revogar e Sair` com logout local + limpeza de `sessionStorage`.
+  - **Revogação de dispositivo vs. sessão na fronteira JWT:**
+    - `hub_mark_device_offline` apenas altera o `status` do dispositivo para `offline` em `public.devices` (impedindo novos envios/claims direcionados àquele `device_id`), **sem revogar nenhum JWT** já emitido.
+    - `Sair deste aparelho` (`auth/v1/logout?scope=local`) encerra a sessão/refresh token local, limpa `sessionStorage` e remove a chave E2EE da memória, mas **não invalida imediatamente um JWT stateless já emitido e eventualmente roubado** antes do término do seu `exp` (risco residual explícito e aceito no MVP).
+  - **Mitigações no MVP:** ausência total de `service_role`, tokens OAuth ou tokens GitHub no PWA; chave E2EE mantida apenas em memória (nunca em disco); expiração curta de comandos/aprovações; `platform` e `device_type` imutáveis + `e2ee_check_enc` write-once somente para desktop.
 
 ---
 
