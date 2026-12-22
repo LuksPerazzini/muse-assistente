@@ -1,56 +1,66 @@
-# Tarefa 5 — Roteiro de Teste Mobile em Staging HTTPS Privado (`muse-assistente.pages.dev`)
+# Tarefa 5.1 — Roteiro de Teste Real (Desktop Staging Isolado + PWA Mobile HTTPS)
 
-> **Sem segredos:** nenhum token, senha, chave E2EE ou dado pessoal consta neste documento.
-> **Produção (`uvhcjjyphvcnprxxvwih`) intocada.**
-
----
-
-## 1. Pré-requisito Único no Painel Supabase Staging (`muse-staging-test` / `gzihhrnebuzvsbicqnyf`)
-
-Na conferência automatizada de `https://gzihhrnebuzvsbicqnyf.supabase.co/auth/v1/settings` e `auth.users`:
-- `disable_signup` estava **`false`** (cadastro público ligado).
-- `auth.users` tinha **`0` usuários**.
-
-Antes de testar no celular, faça no painel do projeto **`muse-staging-test`** (nunca no de produção):
-1. **Authentication → Sign In / Providers → User Signups:** desative **Allow new users to sign up** (`OFF`).
-2. **Authentication → Users → Add user:** crie **apenas 1 usuário de teste** seu (com e-mail/senha próprios de staging, nunca reutilizando senha de produção) com *Auto Confirm User* marcado.
+> **Sem segredos:** nenhum token, senha, frase E2EE ou dado pessoal consta neste documento.
+> **Produção (`uvhcjjyphvcnprxxvwih` / `muse-sync`) 100% intocada.**
 
 ---
 
-## 2. Roteiro Curto de Teste no Celular (10 minutos)
+## 1. Subir o Desktop de Staging Isolado no PC (30 segundos)
 
-1. **Cloudflare Access:** abra `https://muse-assistente.pages.dev` no navegador do celular → confirme que pede autenticação Cloudflare Access e libera apenas seu e-mail autorizado.
-2. **Instalar / Abrir PWA:** no menu do navegador, toque em **Adicionar à tela inicial / Instalar app** e abra o app instalado (confirme que o botão **Modo Demo** NÃO aparece).
-3. **Login no Staging:** preencha a URL do staging (`https://gzihhrnebuzvsbicqnyf.supabase.co`), a chave pública (`sb_publishable_...` do staging), seu e-mail/senha de teste do staging e entre.
-   - *Teste negativo rápido:* tentar apontar para a URL de produção (`uvhcjjyphvcnprxxvwih`) deve ser bloqueado pelo pin de `env-config.js`.
-4. **Unlock E2EE:**
-   - Com o app desktop conectado ao staging (já tendo publicado `e2ee_check_enc`), tente desbloquear primeiro com uma frase errada → deve continuar **trancado**.
-   - Digite a frase E2EE correta do staging → deve mudar para **🔓 E2EE verificado**.
-5. **Seletor de Desktop:**
-   - Com 1 desktop online no staging, o seletor fica oculto e envia direto.
-   - (Opcional) Com 2 desktops online, verifique que o seletor aparece e bloqueia envio até escolher explicitamente um alvo.
-6. **Enviar Instrução + Execução no Desktop:**
-   - Na aba **Comando**, envie uma instrução de teste (ex.: `"Confirmar recebimento no desktop staging"`).
-   - No desktop conectado ao staging, confirme que a instrução chega, executa e cria/registra resultado sem duplicar.
-7. **Aprovações (Aprovar / Recusar / Pedir Correção):**
-   - Na aba **Aprovações**, confira que o resumo decifrado e os parâmetros SHA-256 aparecem por completo (sem truncamento silencioso).
-   - Teste **Recusar** em um item, **Pedir correção** (com nota) em outro e **Aprovar** (com checkbox reforçado se alto risco) em um terceiro.
-8. **Offline e Reabrir:**
-   - Ative o Modo Avião no celular, feche e reabra o PWA → shell carrega normalmente e avisa erro ao atualizar sem deixar cards antigos clicáveis. Desative o Modo Avião e toque em **Atualizar**.
-9. **Atualização do Service Worker (SW):**
-   - Ao subir um novo commit em `feat/mobile-pwa-central` com bump de `sw.js`, reabra o PWA → confirme o banner de atualização e toque em **Atualizar agora** (`SKIP_WAITING`).
+Você tem duas opções 100% isoladas da sua instalação de produção (não misturam `userData`, sessão, cofre nem `device_key`, e bloqueiam qualquer conexão ao projeto `uvhcjjyphvcnprxxvwih`):
+
+- **Opção mais rápida (Runner local de staging):** no terminal da pasta do projeto, execute:
+  ```powershell
+  npm run staging:desktop
+  ```
+  O terminal vai pedir **localmente** (com entrada oculta para senha/E2EE, nunca gravada em disco nem log):
+  1. E-mail do seu usuário de teste do staging (`gzihhrnebuzvsbicqnyf`);
+  2. Senha do seu usuário de teste do staging;
+  3. **Frase E2EE de teste** (defina a frase que você vai digitar no celular).
+
+  Ao autenticar, o runner automaticamente:
+  - Registra o desktop isolado (`device_key = staging_pc_...`) com `e2ee_check_enc` write-once e heartbeat a cada 30s;
+  - Cria **3 aprovações sintéticas seguras** (domínios `*.example.invalid`, handlers simulados sem efeito externo real) para testar **Aprovar**, **Recusar** e **Pedir correção**;
+  - Faz polling a cada 4s e executa instruções (`pwa.instruction`) e revisões (`pwa.request_revision`) enviadas do celular.
+
+- **Opção alternativa (Electron completo em perfil isolado):**
+  ```powershell
+  npm run start:staging
+  ```
+  Usa pasta separada `muse-avatar-floating-staging` e bloqueia qualquer URL fora de `gzihhrnebuzvsbicqnyf.supabase.co`. Voltar ao app normal (`npm start`) mantém 100% dos seus dados de produção intactos.
 
 ---
 
-## 3. Evidência Automatizada (Pré-Teste Mobile)
+## 2. Roteiro Curto no Celular (`https://muse-assistente.pages.dev`)
 
-| Item | Status / Evidência |
+1. **Access + Abrir/Instalar:** abra `https://muse-assistente.pages.dev` (autentique no Cloudflare Access com seu e-mail autorizado). Confirme que o botão **Modo Demo** não aparece.
+2. **Update do Service Worker (`v3 -> v4`):** se já tinha o PWA aberto antes, reabra e confirme o banner de atualização → toque em **Atualizar agora** (`SKIP_WAITING`).
+3. **Login Staging:** se ainda não estiver logado, entre com a URL `https://gzihhrnebuzvsbicqnyf.supabase.co`, chave pública do staging e seu usuário de teste.
+4. **Unlock E2EE (Chave errada → Chave certa):**
+   - Toque em **Atualizar** (para carregar o `e2ee_check_enc` do desktop de staging).
+   - Teste primeiro uma **frase errada** → deve continuar **🔒 E2EE trancado** e manter envio/Aprovar bloqueados.
+   - Digite a **frase E2EE certa** que você definiu no terminal → deve mudar para **🔓 E2EE verificado**.
+5. **Seletor de Desktop + Enviar Instrução:**
+   - Na aba **Comando**, envie uma instrução (ex.: `"Validar execução remota no desktop staging"`).
+   - Confirme no terminal do PC a linha `📩 Instrução remota recebida e executada pelo desktop staging`.
+6. **Aprovações Sintéticas (Aprovar / Recusar / Pedir correção):**
+   - Na aba **Aprovações**, confira as 3 solicitações sintéticas com resumo decifrado + parâmetros SHA-256 completos:
+     - **Teste 1 (`device.open_outlook_draft`):** toque em **Aprovar** → confirme no terminal `✅ Handler sintético executado (sem efeito externo real)`.
+     - **Teste 2 (`gcal.create_event`, risco alto):** toque em **Recusar**.
+     - **Teste 3 (`tasks.delegate`):** escreva uma nota curta e toque em **Pedir correção** → confirme no terminal `📝 Pedido de correção recebido do PWA`.
+7. **Offline e Reabrir:**
+   - Ative o Modo Avião, feche e reabra o PWA → shell abre normalmente, refresh falha fechado (sem deixar cards clicáveis). Desative o Modo Avião e toque em **Atualizar**.
+
+---
+
+## 3. Evidência Automatizada (Pré-Teste Mobile Real)
+
+| Item | Evidência |
 |---|---|
-| **Domínio Staging HTTPS** | `https://muse-assistente.pages.dev` (Cloudflare Pages, projeto `muse-assistente`, branch `feat/mobile-pwa-central`, output `pwa`) |
-| **Pin `pwa/env-config.js`** | `muse-assistente.pages.dev` → `gzihhrnebuzvsbicqnyf` (`PROD_HOSTS = []`; previews `*.muse-assistente.pages.dev` e desconhecidos fail-closed) |
-| **Headers `pwa/_headers`** | CSP restrito (`frame-ancestors 'none'`, `worker-src 'self'`, `object-src 'none'`), `nosniff`, `no-referrer`, `Cache-Control: no-store` em `/sw.js`, `/env-config.js`, `/index.html` |
-| **Cloudflare Access (Principal)** | `GET https://muse-assistente.pages.dev/` → `HTTP 302` → `muse-assistente-pages.cloudflareaccess.com/cdn-cgi/access/login/...` |
-| **Cloudflare Access (Preview)** | `GET https://feat-mobile-pwa-central.muse-assistente.pages.dev/` → `HTTP 302` → `muse-assistente-pages.cloudflareaccess.com/cdn-cgi/access/login/...` |
-| **Segredos no PWA** | Zero `service_role`, `sb_secret_*`, tokens GitHub ou OAuth em `pwa/` (verificado por teste automatizado) |
-| **Supabase Staging Auth** | **Ação manual pendente no painel:** `disable_signup=false` e `auth.users=0` em `2026-12-22T15:25Z` (desligar signup público e criar 1 usuário de teste de Lucas antes do teste no celular) |
-| **Teste Mobile Real (Lucas)** | **Pendente de execução/confirmação manual pelo Lucas no celular** |
+| **Domínio Staging HTTPS** | `https://muse-assistente.pages.dev` (Cloudflare Pages + Access ativo em principal e previews `302`) |
+| **Pin `pwa/env-config.js`** | `muse-assistente.pages.dev` → `gzihhrnebuzvsbicqnyf` (`PROD_HOSTS = []`; previews e desconhecidos fail-closed) |
+| **CSP `pwa/_headers`** | `connect-src 'self' https://gzihhrnebuzvsbicqnyf.supabase.co;` (staging-only, sem host de produção) + cache explícito em `/icon-192.png`, `/icon-512.png`, `/icon.svg`, `/sw.js`, `/env-config.js`, `/index.html` |
+| **Service Worker** | Bump `muse-pwa-shell-v3` → `muse-pwa-shell-v4` com atualização segura via `SKIP_WAITING` |
+| **Perfil Staging Isolado** | `lib/staging-profile.js` + `main.js --staging` + `scripts/staging-desktop-runner.js` (`assertStagingSupabaseUrl` bloqueia `uvhcjjyphvcnprxxvwih`) |
+| **Supabase Staging Auth** | Confirmado por Lucas: signup público desligado e 1 usuário de teste ativo; login no PWA funcionando |
+| **Teste Mobile Real (Lucas)** | **Pronto para execução por Lucas** após iniciar `npm run staging:desktop` localmente |

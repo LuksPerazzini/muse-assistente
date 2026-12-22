@@ -84,12 +84,15 @@ const {
 } = require('./lib/e2ee-files.js');
 
 class MuseSupabaseSync {
-  constructor(userDataDir, { onTasksSynced, onContactsSynced, onDraftsSynced, onRemindersSynced, onDelegatedSynced, onRemoteMessage } = {}) {
+  constructor(userDataDir, { onTasksSynced, onContactsSynced, onDraftsSynced, onRemindersSynced, onDelegatedSynced, onRemoteMessage, defaultUrl, defaultPublishableKey, allowedProjectRef } = {}) {
     this.dir = path.join(userDataDir, 'assistant-data');
     fs.mkdirSync(this.dir, { recursive: true });
     this.sessionPath = path.join(this.dir, 'supabase-session.enc');
     this.configPath = path.join(this.dir, 'supabase-config.json');
     this.tokenPath = path.join(this.dir, 'sync-token.enc');
+    this.defaultUrl = (defaultUrl && isSafeSupabaseUrl(defaultUrl)) ? String(defaultUrl).trim().replace(/\/+$/, '') : DEFAULT_SUPABASE_URL;
+    this.defaultPublishableKey = defaultPublishableKey ? String(defaultPublishableKey).trim() : DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+    this.allowedProjectRef = allowedProjectRef ? String(allowedProjectRef).trim().toLowerCase() : '';
     this.onTasksSynced = onTasksSynced || (() => {});
     this.onContactsSynced = onContactsSynced || (() => {});
     this.onDraftsSynced = onDraftsSynced || (() => {});
@@ -113,35 +116,50 @@ class MuseSupabaseSync {
     this._initClient(this.config.url, this.config.publishableKey);
   }
 
+  _isAllowedProfileUrl(rawUrl) {
+    if (!isSafeSupabaseUrl(rawUrl)) return false;
+    if (!this.allowedProjectRef) return true;
+    try {
+      const host = new URL(String(rawUrl).trim()).hostname.toLowerCase();
+      return host === `${this.allowedProjectRef}.supabase.co`;
+    } catch {
+      return false;
+    }
+  }
+
   _loadConfig() {
     try {
       const raw = fs.readFileSync(this.configPath, 'utf8');
       const parsed = JSON.parse(raw);
       const url = String(parsed.url || '').trim().replace(/\/+$/, '');
       const publishableKey = String(parsed.publishableKey || '').trim();
-      if (url && publishableKey && isSafeSupabaseUrl(url)) {
+      if (url && publishableKey && this._isAllowedProfileUrl(url)) {
         return { url, publishableKey, whatsappPaired: Boolean(parsed.whatsappPaired) };
       }
-      if (parsed.whatsappPaired) {
+      if (parsed.whatsappPaired && !this.allowedProjectRef) {
         return {
-          url: DEFAULT_SUPABASE_URL,
-          publishableKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+          url: this.defaultUrl,
+          publishableKey: this.defaultPublishableKey,
           whatsappPaired: true
         };
       }
     } catch {}
     return {
-      url: DEFAULT_SUPABASE_URL,
-      publishableKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+      url: this.defaultUrl,
+      publishableKey: this.defaultPublishableKey,
       whatsappPaired: false
     };
   }
 
   _saveConfig(url, publishableKey, whatsappPaired = this.whatsappPaired) {
+    const cleanUrl = String(url || this.defaultUrl).trim().replace(/\/+$/, '');
+    if (!this._isAllowedProfileUrl(cleanUrl)) {
+      throw new Error(`URL bloqueada para este perfil (permitido apenas ${this.allowedProjectRef}.supabase.co).`);
+    }
     this.whatsappPaired = Boolean(whatsappPaired);
     this.config = {
-      url: String(url || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, ''),
-      publishableKey: String(publishableKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY).trim(),
+      url: cleanUrl,
+      publishableKey: String(publishableKey || this.defaultPublishableKey).trim(),
       whatsappPaired: this.whatsappPaired
     };
     try {

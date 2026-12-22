@@ -40,6 +40,20 @@ const {
   VALID_AVATAR_STATES
 } = require('./lib/constants.js');
 
+const {
+  isStagingProfileRequested,
+  resolveProfilePaths,
+  resolveDeviceKey,
+  STAGING_SUPABASE_URL,
+  STAGING_SUPABASE_PUBLISHABLE_KEY,
+  STAGING_PROJECT_REF
+} = require('./lib/staging-profile.js');
+
+const IS_STAGING_PROFILE = isStagingProfileRequested(process.argv, process.env);
+if (IS_STAGING_PROFILE && app && typeof app.getPath === 'function' && typeof app.setPath === 'function') {
+  app.setPath('userData', resolveProfilePaths(app.getPath('userData'), { isStaging: true }));
+}
+
 const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
 const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
 
@@ -2418,7 +2432,8 @@ function getVoiceContext() {
 
 function getLocalDeviceKey() {
   const raw = `${os.hostname()}|${os.platform()}|${os.arch()}`;
-  return `pc_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16)}`;
+  const baseKey = `pc_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16)}`;
+  return resolveDeviceKey(baseKey, { isStaging: IS_STAGING_PROFILE });
 }
 
 function getActiveHub() {
@@ -2764,6 +2779,9 @@ app.whenReady().then(() => {
   loadPrefs();
   storage = new MuseStorage(app.getPath('userData'));
   cloudSync = new MuseSupabaseSync(app.getPath('userData'), {
+    defaultUrl: IS_STAGING_PROFILE ? STAGING_SUPABASE_URL : undefined,
+    defaultPublishableKey: IS_STAGING_PROFILE ? STAGING_SUPABASE_PUBLISHABLE_KEY : undefined,
+    allowedProjectRef: IS_STAGING_PROFILE ? STAGING_PROJECT_REF : undefined,
     onTasksSynced: (remoteTasks) => {
       if (!storage) return;
       const merged = storage.replaceTasksFromRemote(remoteTasks);

@@ -5,7 +5,7 @@
  * - Push na tela bloqueada nunca exibe conteúdo sensível, OTP, token ou corpo de e-mail.
  */
 
-const SHELL_CACHE = 'muse-pwa-shell-v3';
+const SHELL_CACHE = 'muse-pwa-shell-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',
