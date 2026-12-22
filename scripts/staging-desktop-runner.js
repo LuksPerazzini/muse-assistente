@@ -83,6 +83,7 @@ function createStagingRunnerRuntime({ provider, engine, deviceKey, deviceName, o
   };
 
   let deviceId = null;
+  const loggedDisallowedIds = new Set();
 
   for (const syntheticTool of STAGING_SYNTHETIC_TOOLS) {
     engine.registerHandler(syntheticTool, async (params) => {
@@ -150,9 +151,21 @@ function createStagingRunnerRuntime({ provider, engine, deviceKey, deviceName, o
     for (const cmd of candidates) {
       if (!cmd || !cmd.id) continue;
       if (cmd.targetDeviceId && cmd.targetDeviceId !== deviceId) continue;
+      // Contrato de alvo: pwa.instruction e pwa.request_revision EXIGEM targetDeviceId explícito igual a este desktop
+      if (!cmd.targetDeviceId && (cmd.tool === 'pwa.instruction' || cmd.tool === 'pwa.request_revision')) {
+        skippedDisallowed += 1;
+        if (!loggedDisallowedIds.has(cmd.id)) {
+          loggedDisallowedIds.add(cmd.id);
+          log(`[STAGING] 🛡️ Comando PWA sem targetDeviceId recusado conforme contrato (${cmd.tool}).`);
+        }
+        continue;
+      }
       if (!STAGING_ALLOWED_TOOLS.has(cmd.tool)) {
         skippedDisallowed += 1;
-        log(`[STAGING] 🛡️ Ferramenta fora da allowlist de staging ignorada (${cmd.tool}).`);
+        if (!loggedDisallowedIds.has(cmd.id)) {
+          loggedDisallowedIds.add(cmd.id);
+          log(`[STAGING] 🛡️ Ferramenta fora da allowlist de staging ignorada (${cmd.tool}).`);
+        }
         continue;
       }
       await engine.executeCommand(cmd.id, { channel: 'desktop', deviceId });

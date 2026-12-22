@@ -20,6 +20,7 @@ const {
   buildSyntheticStagingApprovals
 } = require('../lib/staging-profile.js');
 const { createStagingRunnerRuntime, STAGING_ALLOWED_TOOLS } = require('../scripts/staging-desktop-runner.js');
+const { buildPwaHeaders } = require('../scripts/render-pwa-headers.js');
 const { InMemoryHubProvider } = require('../lib/hub-provider.js');
 const { CommandEngine, computeParamsHash } = require('../lib/command-engine.js');
 const { MuseSupabaseSync } = require('../supabase-sync.js');
@@ -65,10 +66,14 @@ test('Tarefa 5.1 & 5.2 (Perfil staging isolado): caminhos, device_key, origem ex
   assert.equal(assertStagingPublishableKey(makeFakeJwt('service_role')).ok, false);
   assert.equal(assertStagingPublishableKey(makeFakeJwt('anon')).ok, true);
 
-  // Frase E2EE de teste: mínimo 12 chars, sem trim silencioso
+  // Frase E2EE de teste: mínimo 12 chars, entropia mínima real (>=8 chars distintos, >=2 classes, sem sequências triviais) e sem trim silencioso
   assert.equal(validateStagingPassphrase('curta123').ok, false);
   assert.equal(validateStagingPassphrase('            ').ok, false);
-  assert.equal(validateStagingPassphrase('  frase-e2ee-12  ').ok, true);
+  assert.equal(validateStagingPassphrase('aaaaaaaaaaaa').ok, false, 'baixa entropia repetitiva deve falhar');
+  assert.equal(validateStagingPassphrase('123123123123').ok, false, 'poucos caracteres distintos deve falhar');
+  assert.equal(validateStagingPassphrase('abcdefghijkl').ok, false, 'classe única / sequência deve falhar');
+  assert.equal(validateStagingPassphrase('MyPassword123!').ok, false, 'sequência trivial password deve falhar');
+  assert.equal(validateStagingPassphrase('  L!berdade-7429  ').ok, true, 'frase forte com espaços preservados deve passar');
 
   // SupabaseSync fail-closed: defaultUrl inválida ou chave privilegiada com allowedProjectRef NUNCA cai para produção
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-stg-sync-'));
@@ -105,11 +110,12 @@ test('Tarefa 5.2 (Integração real do Staging Runner): Outlook sintético, gcal
     deviceName: 'PC Staging Integracao'
   });
 
-  // 1) Nenhum handler real de arquivo/busca/status está registrado no engine
+  // 1) Nenhum handler real de arquivo/busca/status está registrado no engine + registerHandler bloqueia sobrescrita silenciosa
   assert.equal(Object.prototype.hasOwnProperty.call(engine.handlers, 'device.request_file'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(engine.handlers, 'device.search_docs'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(engine.handlers, 'device.get_status'), false);
   assert.deepEqual(Object.keys(engine.handlers).sort(), Array.from(STAGING_ALLOWED_TOOLS).sort());
+  assert.throws(() => engine.registerHandler('device.open_outlook_draft', async () => ({ ok: true })), /sobrescrita silenciosa bloqueada/i);
 
   const reg = await runtime.register();
   assert.equal(reg.ok, true);
@@ -179,8 +185,29 @@ test('Tarefa 5.2 (Integração real do Staging Runner): Outlook sintético, gcal
   assert.equal(revAfter.status, 'completed');
   assert.equal(revAfter.result.simulated, true);
   assert.equal(realAfter.status, 'pending', 'ferramenta real fora da allowlist nunca é executada pelo runner');
+  const disallowedLogsBefore = runtime.logs.filter((l) => l.includes('Ferramenta fora da allowlist de staging ignorada (device.get_status)')).length;
+  assert.equal(disallowedLogsBefore, 1);
+
+  // 6) Segundo polling com o mesmo comando fora da allowlist NÃO gera loop de log;
+  //    e comando pwa.instruction sem targetDeviceId é recusado conforme contrato (sem executar)
+  provider.commands.set('cmd-pwa-no-target', {
+    id: 'cmd-pwa-no-target',
+    userId: provider.userId,
+    tool: 'pwa.instruction',
+    params: { instruction: 'Sem alvo' },
+    paramsHash: 'e'.repeat(64),
+    sourceChannel: 'pwa',
+    targetDeviceId: null,
+    status: 'pending',
+    idempotencyKey: 'no-target-1'
+  });
+  const poll2 = await runtime.pollAndExecute();
+  assert.equal(poll2.processed, 0);
+  assert.equal(poll2.skippedDisallowed, 2);
+  const disallowedLogsAfter = runtime.logs.filter((l) => l.includes('Ferramenta fora da allowlist de staging ignorada (device.get_status)')).length;
+  assert.equal(disallowedLogsAfter, 1, 'comando fora da allowlist não pode fazer loop de log a cada polling');
+  assert.equal((await provider.getCommandById('cmd-pwa-no-target')).status, 'pending', 'pwa.instruction sem targetDeviceId não executa');
   assert.ok(runtime.logs.some((l) => l.includes('Handler sintético executado (device.open_outlook_draft)')));
-  assert.ok(runtime.logs.some((l) => l.includes('Ferramenta fora da allowlist de staging ignorada (device.get_status)')));
 });
 
 test('Tarefa 5.1 & 5.2 (Aprovações sintéticas seguras + headers staging-only + SW v4 + docs)', () => {
@@ -194,17 +221,32 @@ test('Tarefa 5.1 & 5.2 (Aprovações sintéticas seguras + headers staging-only 
   }
 
   const headers = fs.readFileSync(path.join(ROOT, 'pwa', '_headers'), 'utf8');
-  assert.match(headers, new RegExp(`connect-src 'self' https://${STAGING_PROJECT_REF}\\.supabase\\.co;`));
+  assert.equal(headers.replace(/\r\n/g, '\n'), buildPwaHeaders('staging'), 'pwa/_headers deve corresponder byte-a-byte a buildPwaHeaders("staging")');
+  const prodHeaders = buildPwaHeaders('production');
+  assert.match(prodHeaders, new RegExp(`connect-src 'self' https://${PROD_PROJECT_REF}\\.supabase\\.co;`));
+  assert.equal(prodHeaders.includes(STAGING_PROJECT_REF), false, '_headers de produção não pode incluir staging');
+  assert.throws(() => buildPwaHeaders('invalid'), /Ambiente inválido/);
   assert.equal(headers.includes(PROD_PROJECT_REF), false, 'CSP deste deploy de staging não deve incluir host de produção');
-  assert.match(headers, /\/icon-192\.png[\s\S]*Cache-Control: public, max-age=86400, must-revalidate/);
-  assert.match(headers, /\/icon-512\.png[\s\S]*Cache-Control: public, max-age=86400, must-revalidate/);
-  assert.match(headers, /\/icon\.svg[\s\S]*Cache-Control: public, max-age=86400, must-revalidate/);
-  assert.equal(headers.includes('/icons/*'), false);
+  assert.equal(headers.includes('wss://'), false, 'CSP staging não abre wss:// sem necessidade');
 
   const sw = fs.readFileSync(path.join(ROOT, 'pwa', 'sw.js'), 'utf8');
-  assert.match(sw, /const SHELL_CACHE = 'muse-pwa-shell-v4';/);
+  assert.match(sw, /const SHELL_CACHE = 'muse-pwa-shell-v5';/);
+  assert.match(sw, /NETWORK_FIRST_PATHS/);
+  assert.match(sw, /silent: quietOrMuted/);
+  assert.doesNotMatch(sw, /if \(notifPrefs\.enabled === false\) return;/, 'SW não pode suprimir evento push silenciosamente');
+
+  const pushSender = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', 'pwa-push-sender', 'index.ts'), 'utf8');
+  assert.match(pushSender, /notImplemented:\s*true/);
+  assert.match(pushSender, /501/);
+  assert.doesNotMatch(pushSender, /ok:\s*true/);
+
+  const ciYml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ciYml, /npm run lint/);
+  assert.match(ciYml, /npm test/);
 
   const guide = fs.readFileSync(path.join(ROOT, 'docs', 'mobile-pwa-staging-test-guide.md'), 'utf8');
   assert.match(guide, /NUNCA.*conecte contas reais/i);
   assert.match(guide, /staging-only.*NÃO.*pode ser promovido para produção/i);
+  assert.match(guide, /Pendências ainda NÃO executadas/);
+  assert.match(guide, /celular físico/i);
 });

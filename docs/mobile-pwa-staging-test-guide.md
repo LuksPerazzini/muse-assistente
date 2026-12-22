@@ -55,14 +55,21 @@ Você tem duas opções 100% isoladas da sua instalação de produção (não mi
 
 ---
 
-## 3. Evidência Automatizada (Pré-Teste Mobile Real)
+## 3. Evidência Real em Staging vs. Pendências Declaradas
 
-| Item | Evidência |
-|---|---|
-| **Domínio Staging HTTPS** | `https://muse-assistente.pages.dev` (Cloudflare Pages + Access ativo em principal e previews `302`) |
-| **Pin `pwa/env-config.js`** | `muse-assistente.pages.dev` → `gzihhrnebuzvsbicqnyf` (`PROD_HOSTS = []`; previews e desconhecidos fail-closed) |
-| **CSP `pwa/_headers`** | `connect-src 'self' https://gzihhrnebuzvsbicqnyf.supabase.co;` (staging-only, sem host de produção) + cache explícito em `/icon-192.png`, `/icon-512.png`, `/icon.svg`, `/sw.js`, `/env-config.js`, `/index.html` |
-| **Service Worker** | Bump `muse-pwa-shell-v3` → `muse-pwa-shell-v4` com atualização segura via `SKIP_WAITING` |
-| **Perfil Staging Isolado** | `lib/staging-profile.js` + `main.js --staging` + `scripts/staging-desktop-runner.js` (`assertStagingSupabaseUrl` bloqueia `uvhcjjyphvcnprxxvwih`) |
-| **Supabase Staging Auth** | Confirmado por Lucas: signup público desligado e 1 usuário de teste ativo; login no PWA funcionando |
-| **Teste Mobile Real (Lucas)** | **Pronto para execução por Lucas** após iniciar `npm run staging:desktop` localmente |
+### Já provado em execução real no staging (`https://muse-assistente.pages.dev` + `gzihhrnebuzvsbicqnyf`)
+- **Cloudflare Access privado:** ativo em principal e previews (`302`), liberando apenas o e-mail autorizado de Lucas.
+- **Login no PWA (Hub Online / RLS):** autenticado com usuário de teste isolado de staging (signup público desligado).
+- **Desktop staging online + E2EE verificado:** `hub_register_device` publicou `e2ee_check_enc` write-once; PWA desbloqueou E2EE em memória.
+- **Aprovações informadas + correção atômica + handler sintético:** aprovações sintéticas resolvidas, pedido de correção atômico recebido pelo runner e handler sintético executado sem efeito externo real.
+- **Instrução remota:** instrução enviada pelo PWA recebida e executada pelo desktop staging.
+
+### Pendências ainda NÃO executadas (não alegadas como provadas)
+- [ ] **Execução completa em celular físico** (instalar na tela inicial + fluxo ponta a ponta no aparelho móvel).
+- [ ] **Offline / reabrir** (Modo Avião → fechar/reabrir PWA → falha fechada sem cards antigos clicáveis → reconectar).
+- [ ] **Atualização do Service Worker (`v4 → v5`)** via banner `Aplicar atualização` (`SKIP_WAITING`).
+
+### Estratégia de `_headers` por Ambiente (Testável)
+- O gerador `scripts/render-pwa-headers.js` produz `_headers` distintos para `staging` (`gzihhrnebuzvsbicqnyf`) e `production` (`uvhcjjyphvcnprxxvwih`).
+- Nesta branch de staging, `pwa/_headers` é validado byte-a-byte contra `buildPwaHeaders('staging')` (sem `wss://` desnecessário e sem host de produção).
+- Antes de qualquer deploy do PWA em produção, gerar `_headers` de produção via `node scripts/render-pwa-headers.js production`.

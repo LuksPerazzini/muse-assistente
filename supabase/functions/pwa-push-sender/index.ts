@@ -1,6 +1,5 @@
-// Supabase Edge Function: pwa-push-sender (Proposta para staging — NÃO implantada em produção)
-// Exclusiva service_role: lê assinaturas ativas, aplica min_priority e horário de silêncio no servidor
-// e envia payload sanitizado sem conteúdo sensível para a tela bloqueada.
+// Supabase Edge Function: pwa-push-sender (FORA DO MVP — NÃO implantada em produção)
+// Fail-closed / honesto: retorna HTTP 501 (notImplemented: true); nunca envia nem retorna sucesso.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 

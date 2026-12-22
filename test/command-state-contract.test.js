@@ -210,7 +210,7 @@ test('Tarefa 1.3: handler longo renova lease com sucesso; falha de renew aborta 
     await waitMs(65);
     sawAbort = Boolean(ctx && ctx.signal && ctx.signal.aborted);
     return { ok: true };
-  });
+  }, { allowOverwrite: true });
 
   const subFail = await engine.submitCommand({
     tool: 'device.get_status',
@@ -390,7 +390,7 @@ test('Tarefa 1.1: failed é terminal (sem novo claim), TTL==lease vira expired, 
     deviceKey: 't11-dedup-pc',
     deviceName: 'PC Dedup',
     provider,
-    engine,
+    engine: new CommandEngine(provider, { now: () => fakeNow }),
     now: () => fakeNow,
     onRemoteInstruction: async (item) => {
       realStorage.addTask({ title: `[PWA] ${item.instruction}`, priority: 'high', due: 'pwa', commandId: item.commandId });

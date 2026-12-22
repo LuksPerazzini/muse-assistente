@@ -26,6 +26,7 @@
    - Aplicar a migration aditiva em janela curta com desktop fechado ou pronto para reconectar.
    - Reabrir o desktop novo e confirmar: registro via `hub_register_device` (`ok: true`, `e2ee_check_enc` gravado), heartbeat via `hub_device_heartbeat` e `schemaPending = false`.
 4. **Gate 3 — Ativar / Publicar PWA HTTPS (apenas após host exato pinado em `pwa/env-config.js`):**
+   - Gerar `pwa/_headers` específico de produção com `node scripts/render-pwa-headers.js production` (nunca promover `pwa/_headers` staging-only para produção).
    - Testar login, desbloqueio E2EE via `e2ee_check_enc`, seletor de desktop, aprovação informada, recusa e revisão atômica.
 
 ---

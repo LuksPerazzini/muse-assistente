@@ -410,7 +410,7 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
 
   // 3) Integridade: params_hash divergente dos parâmetros decifrados bloqueia execução antes do handler
   let tamperedHandlerCalled = false;
-  memEng.registerHandler('device.get_status', async () => { tamperedHandlerCalled = true; return { ok: true }; });
+  memEng.registerHandler('device.get_status', async () => { tamperedHandlerCalled = true; return { ok: true }; }, { allowOverwrite: true });
   const subTamper = await memEng.submitCommand({
     tool: 'device.get_status',
     params: { check: 'ok' },

@@ -5,7 +5,15 @@
  * - Push na tela bloqueada nunca exibe conteúdo sensível, OTP, token ou corpo de e-mail.
  */
 
-const SHELL_CACHE = 'muse-pwa-shell-v4';
+const SHELL_CACHE = 'muse-pwa-shell-v5';
+const NETWORK_FIRST_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/env-config.js',
+  '/app.js',
+  '/pwa-core.js',
+  '/manifest.webmanifest'
+]);
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -82,12 +90,31 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  const isShellEntry = req.mode === 'navigate' || NETWORK_FIRST_PATHS.has(url.pathname);
+  if (isShellEntry) {
+    // Network-first para shell/env-config: online recebe sempre a versão nova; offline cai para cache versionado
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
   event.respondWith(
     caches.match(req).then((cached) => cached || fetch(req))
   );
 });
 
 self.addEventListener('push', (event) => {
+  // Web Push remoto está FORA do MVP. Ainda assim, se um evento push chegar ao SW,
+  // nunca suprimir silenciosamente (exigência Web Push); exibir aviso mínimo sem conteúdo sensível,
+  // usando silent:true durante horário de silêncio ou abaixo da prioridade mínima.
   let payload = {};
   try {
     payload = event.data ? event.data.json() : {};
@@ -97,14 +124,11 @@ self.addEventListener('push', (event) => {
   const priority = ['urgent', 'important', 'info'].includes(payload.priority) ? payload.priority : 'info';
   const rank = { info: 1, important: 2, urgent: 3 };
   const minRank = rank[notifPrefs.minPriority] || 2;
+  const quietOrMuted = notifPrefs.enabled === false ||
+    rank[priority] < minRank ||
+    (isQuietNow(notifPrefs, new Date()) && !(notifPrefs.allowUrgentInQuietHours && priority === 'urgent'));
 
-  if (notifPrefs.enabled === false) return;
-  if (rank[priority] < minRank) return;
-  if (isQuietNow(notifPrefs, new Date()) && !(notifPrefs.allowUrgentInQuietHours && priority === 'urgent')) {
-    return;
-  }
-
-  const sensitive = payload.sensitivity === 'sensitive' || Boolean(payload.requiresApproval);
+  const sensitive = payload.sensitivity === 'sensitive' || Boolean(payload.requiresApproval) || quietOrMuted;
   const badge = priority === 'urgent' ? 'Urgente' : priority === 'important' ? 'Importante' : 'Atualização';
   const title = `Muse · ${badge}`;
   const body = sensitive
@@ -117,6 +141,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
+      silent: quietOrMuted,
       icon: './icon-192.png',
       badge: './icon-192.png',
       tag: `muse-${priority}`,
