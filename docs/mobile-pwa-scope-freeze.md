@@ -42,7 +42,7 @@ Pin estrito por igualdade exata de hostname (**sem** substring `includes(...)`, 
 | Ambiente | Hostnames Permitidos Agora | Projeto Supabase Permitido (Pin Único) |
 |---|---|---|
 | **Dev local (somente staging descartável)** | `127.0.0.1`, `localhost` | `gzihhrnebuzvsbicqnyf` (`muse-staging-test`) |
-| **Staging HTTPS** | **Pendente** (aguardando Lucas criar e comprovar posse do domínio/projeto) | `gzihhrnebuzvsbicqnyf` (somente após cadastro do host exato) |
+| **Staging HTTPS (Cloudflare Pages + Access privado)** | `muse-assistente.pages.dev` (posse comprovada por Lucas; previews `*.muse-assistente.pages.dev` seguem fail-closed) | `gzihhrnebuzvsbicqnyf` (`muse-staging-test`) |
 | **Produção HTTPS** | **Pendente** (aguardando Lucas criar e comprovar posse do domínio/projeto) | `uvhcjjyphvcnprxxvwih` (somente após cadastro do host exato) |
 | **Qualquer outro host ou `env-config.js` ausente** | Bloqueado (`allowedProjectRefs: []`) | **Nenhum (fail-closed, login desabilitado)** |
 

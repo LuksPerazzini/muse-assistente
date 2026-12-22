@@ -299,12 +299,24 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
     allowedProjectRefs: localStagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
   }).ok, false, 'Localhost staging não pode aceitar projeto de produção');
 
-  for (const blockedHost of ['staging.evil.com', 'muse-staging.vercel.app', 'muse-central.vercel.app', 'unknown.example.org']) {
+  for (const blockedHost of ['staging.evil.com', 'muse-staging.vercel.app', 'muse-central.vercel.app', 'unknown.example.org', 'feat-mobile-pwa-central.muse-assistente.pages.dev']) {
     const h = createAppVmHarness({ hostname: blockedHost });
     assert.deepEqual(Array.from(h.sandbox.MUSE_PWA_ENV.allowedProjectRefs), [], `Host não pinado ${blockedHost} deve falhar fechado`);
     assert.equal(h.elements.get('demoModeBtn').classList.contains('hidden'), true);
     assert.equal(h.elements.get('cfgUrl').disabled, true);
   }
+
+  // Tarefa 5: host HTTPS oficial de staging muse-assistente.pages.dev pinado EXCLUSIVAMENTE para gzihhrnebuzvsbicqnyf
+  const pagesStagingHarness = createAppVmHarness({ hostname: 'muse-assistente.pages.dev' });
+  assert.equal(pagesStagingHarness.sandbox.MUSE_PWA_ENV.environment, 'staging');
+  assert.deepEqual(Array.from(pagesStagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs), ['gzihhrnebuzvsbicqnyf']);
+  assert.equal(pagesStagingHarness.elements.get('demoModeBtn').classList.contains('hidden'), true, 'Demo mode nunca aparece em staging HTTPS');
+  assert.equal(pagesStagingHarness.elements.get('cfgUrl').disabled, false);
+  assert.equal(core.validatePwaConfig({
+    supabaseUrl: 'https://uvhcjjyphvcnprxxvwih.supabase.co',
+    publishableKey: 'sb_publishable_fake',
+    allowedProjectRefs: pagesStagingHarness.sandbox.MUSE_PWA_ENV.allowedProjectRefs
+  }).ok, false, 'muse-assistente.pages.dev nunca pode aceitar projeto de produção');
 
   // Validação estrutural canônica e2ee:v2 (RFC 4648) + rollback fora de migrations e autossuficiente
   assert.equal(core.isValidE2eeV2Format('e2ee:v2:iv:ct'), false);
@@ -320,10 +332,21 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   assert.match(rollbackSql, /CREATE OR REPLACE FUNCTION public\.hub_finish_command\(\s*p_command_id uuid,\s*p_lease uuid/i);
   assert.match(rollbackSql, /DROP TABLE IF EXISTS public\.push_subscriptions CASCADE/);
 
-  // Headers HTTPS de hospedagem (_headers) e servidor local
+  // Headers HTTPS de hospedagem (_headers) e servidor local + varredura de zero segredos em pwa/
   const headersFile = fs.readFileSync(path.join(ROOT, 'pwa', '_headers'), 'utf8');
   assert.match(headersFile, /frame-ancestors 'none'/);
+  assert.match(headersFile, /X-Content-Type-Options: nosniff/);
+  assert.match(headersFile, /Referrer-Policy: no-referrer/);
+  assert.match(headersFile, /\/sw\.js[\s\S]*Cache-Control: no-cache, no-store, must-revalidate/);
+  assert.match(headersFile, /\/env-config\.js[\s\S]*Cache-Control: no-cache, no-store, must-revalidate/);
   assert.match(SECURITY_HEADERS['Content-Security-Policy'], /frame-ancestors 'none'/);
+
+  for (const fname of fs.readdirSync(path.join(ROOT, 'pwa'))) {
+    const full = path.join(ROOT, 'pwa', fname);
+    if (!fs.statSync(full).isFile() || !/\.(js|html|css|webmanifest|txt)$|^_headers$/i.test(fname)) continue;
+    const content = fs.readFileSync(full, 'utf8');
+    assert.equal(/sb_secret_[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}/.test(content), false, `Nenhum segredo pode existir em pwa/${fname}`);
+  }
 
   // Push/status/timeline honestos no HTML e manifest (sem promessa de automação ou push remoto)
   const html = fs.readFileSync(path.join(ROOT, 'pwa', 'index.html'), 'utf8');
