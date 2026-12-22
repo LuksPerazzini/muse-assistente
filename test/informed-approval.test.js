@@ -252,3 +252,122 @@ test('Tarefa 2.2, 2.4 & 2.5: conteúdo extenso sem truncamento, alto risco + ant
   const decideCalls = rpcCalls.filter((c) => c.rpc === 'hub_decide_approval');
   assert.equal(decideCalls.length, 1, 'Anti-duplo-clique deve disparar no máximo 1 RPC');
 });
+
+test('Tarefa 2.1: default-deny (credentials.rotate/unknown/bulk/campo vazio), bilateral tool/hash, redação em params, erro de refresh, recusa segura e duplo clique recusar/corrigir', async () => {
+  // Paridade byte-a-byte lib/pwa-central.js === pwa/pwa-core.js
+  assert.equal(
+    fs.readFileSync(path.join(ROOT, 'lib', 'pwa-central.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'pwa', 'pwa-core.js'), 'utf8'),
+    'lib/pwa-central.js e pwa/pwa-core.js devem ser idênticos'
+  );
+
+  const secret = 'chave-tarefa21-fail-closed';
+  const seedEnc = await core.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const mkEnc = async (obj) => {
+    const s = core.stableStringify(obj);
+    return { enc: await core.encryptE2eeV2(s, secret), hash: await core.sha256Hex(s) };
+  };
+
+  const rotP = await mkEnc({});
+  const unkP = await mkEnc({ target: 'x' });
+  const emptyMailP = await mkEnc({ toEmail: '', subject: 'Sem destinatário' });
+  const bulkP = await mkEnc({ actions: [{ op: 'delete', match: 'A' }] });
+  const goodP = await mkEnc({ toEmail: 'ok@empresa.com', subject: 'Assunto OK', body: 'Token ghp_1234567890abcdef no corpo' });
+
+  const sumRot = await core.encryptE2eeV2('Rotacionar chaves', secret);
+  const sumUnk = await core.encryptE2eeV2('Ação custom x', secret);
+  const sumEmpty = await core.encryptE2eeV2('Enviar Gmail | Assunto: Sem destinatário', secret);
+  const sumBulk = await core.encryptE2eeV2('Aplicar 1 ação(ões) em tarefas (delete)', secret);
+  const sumGood = await core.encryptE2eeV2('Enviar Gmail | Para: ok@empresa.com | Assunto: Assunto OK', secret);
+
+  const apps = [
+    // 0: credentials.rotate -> default-deny
+    { id: '33333333-3333-4333-8333-333333333301', command_id: 'k1', tool: 'credentials.rotate', risk_level: 'high', params_hash: rotP.hash, summary_enc: sumRot },
+    // 1: tool desconhecida -> default-deny
+    { id: '33333333-3333-4333-8333-333333333302', command_id: 'k2', tool: 'custom.unknown_tool', risk_level: 'medium', params_hash: unkP.hash, summary_enc: sumUnk },
+    // 2: campo decisório obrigatório vazio (toEmail='') -> bloqueado
+    { id: '33333333-3333-4333-8333-333333333303', command_id: 'k3', tool: 'gmail.send_mail', risk_level: 'high', params_hash: emptyMailP.hash, summary_enc: sumEmpty },
+    // 3: tasks.bulk_apply -> bloqueado na PWA (use desktop)
+    { id: '33333333-3333-4333-8333-333333333304', command_id: 'k4', tool: 'tasks.bulk_apply', risk_level: 'high', params_hash: bulkP.hash, summary_enc: sumBulk },
+    // 4: params_hash só no comando (ausente na aprovação) -> bloqueado
+    { id: '33333333-3333-4333-8333-333333333305', command_id: 'k5', tool: 'gmail.send_mail', risk_level: 'medium', params_hash: '', summary_enc: sumGood },
+    // 5: tool só na aprovação (ausente no comando) -> bloqueado
+    { id: '33333333-3333-4333-8333-333333333306', command_id: 'k6', tool: 'gmail.send_mail', risk_level: 'medium', params_hash: goodP.hash, summary_enc: sumGood },
+    // 6: válido COM token redigido nos params -> habilita e exibe aviso explícito de redação nos params
+    { id: '33333333-3333-4333-8333-333333333307', command_id: 'k7', tool: 'gmail.send_mail', risk_level: 'medium', params_hash: goodP.hash, summary_enc: sumGood }
+  ];
+  const cmds = [
+    { id: 'k1', tool: 'credentials.rotate', params_enc: rotP.enc, params_hash: rotP.hash },
+    { id: 'k2', tool: 'custom.unknown_tool', params_enc: unkP.enc, params_hash: unkP.hash },
+    { id: 'k3', tool: 'gmail.send_mail', params_enc: emptyMailP.enc, params_hash: emptyMailP.hash },
+    { id: 'k4', tool: 'tasks.bulk_apply', params_enc: bulkP.enc, params_hash: bulkP.hash },
+    { id: 'k5', tool: 'gmail.send_mail', params_enc: goodP.enc, params_hash: goodP.hash },
+    { id: 'k6', tool: '', params_enc: goodP.enc, params_hash: goodP.hash },
+    { id: 'k7', tool: 'gmail.send_mail', params_enc: goodP.enc, params_hash: goodP.hash }
+  ];
+
+  let failApprovalsRefresh = false;
+  let failRejectRpc = true;
+  const rpcCalls = [];
+  const h = createApprovalDomHarness({
+    fetchImpl: async (url, opts) => {
+      if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt', refresh_token: 'rt' }) };
+      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc }] };
+      if (url.includes('/rest/v1/approvals')) {
+        if (failApprovalsRefresh) return { ok: false, status: 503, json: async () => ({ message: 'service unavailable' }) };
+        return { ok: true, status: 200, json: async () => apps };
+      }
+      if (url.includes('/rest/v1/commands')) return { ok: true, status: 200, json: async () => cmds };
+      if (url.includes('/rest/v1/rpc/hub_decide_approval')) {
+        rpcCalls.push({ rpc: 'hub_decide_approval', body: JSON.parse(opts.body) });
+        await flush(25);
+        if (failRejectRpc) return { ok: true, status: 200, json: async () => ({ ok: false, error: 'Erro ao recusar no servidor' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url.includes('/rest/v1/rpc/hub_request_approval_revision')) {
+        rpcCalls.push({ rpc: 'hub_request_approval_revision', body: JSON.parse(opts.body) });
+        await flush(25);
+        return { ok: true, status: 200, json: async () => ({ ok: false, error: 'Desktop offline' }) };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    }
+  });
+  await h.login(secret);
+
+  const cards = h.elements.get('approvalsList').children;
+  const btnAt = (idx, act) => h.findAll(cards[idx], (n) => n.dataset && n.dataset.action === act)[0];
+
+  for (const idx of [0, 1, 2, 3, 4, 5]) {
+    assert.equal(btnAt(idx, 'approve').disabled, true, `Card ${idx} deve bloquear Aprovar`);
+    assert.equal(btnAt(idx, 'reject').disabled, false, `Card ${idx} suspeito/bloqueado deve permitir Recusar`);
+  }
+
+  // Card 6: válido, com aviso explícito de redação nos params
+  assert.equal(btnAt(6, 'approve').disabled, false);
+  assert.match(h.collectText(cards[6]), /\[atenção: token técnico ocultado nos parâmetros\]/);
+
+  // Falha ao recusar card suspeito (0) + duplo clique -> 1 única RPC e card preservado!
+  const rejBtn0 = btnAt(0, 'reject');
+  rejBtn0.dispatchEvent({ type: 'click' });
+  rejBtn0.dispatchEvent({ type: 'click' });
+  await flush(60);
+  assert.equal(rpcCalls.filter((c) => c.rpc === 'hub_decide_approval').length, 1, 'Duplo clique em Recusar deve disparar no máximo 1 RPC');
+  assert.equal(h.elements.get('approvalsList').children.length, 7, 'Falha ao recusar não pode destruir aprovação na lista');
+
+  // Duplo clique em Pedir correção no card 6 -> no máximo 1 RPC
+  const note6 = h.findAll(cards[6], (n) => n.tagName === 'INPUT' && n.type === 'text')[0];
+  note6.value = 'Ajustar texto do e-mail';
+  const fixBtn6 = btnAt(6, 'request_correction');
+  fixBtn6.dispatchEvent({ type: 'click' });
+  fixBtn6.dispatchEvent({ type: 'click' });
+  await flush(60);
+  assert.equal(rpcCalls.filter((c) => c.rpc === 'hub_request_approval_revision').length, 1, 'Duplo clique em Pedir correção deve disparar no máximo 1 RPC');
+
+  // Erro no refreshAll -> re-renderiza cards desabilitando até o card 6 que estava previamente habilitado!
+  failApprovalsRefresh = true;
+  h.elements.get('refreshBtn').dispatchEvent({ type: 'click' });
+  await flush(60);
+  const cardsAfterErr = h.elements.get('approvalsList').children;
+  const approve6AfterErr = h.findAll(cardsAfterErr[6], (n) => n.dataset && n.dataset.action === 'approve')[0];
+  assert.equal(approve6AfterErr.disabled, true, 'Erro de refresh deve desabilitar card previamente habilitado');
+});

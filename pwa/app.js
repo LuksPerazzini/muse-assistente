@@ -34,6 +34,7 @@
     statusSnapshot: null,
     approvals: [],
     commandsById: new Map(),
+    refreshFailed: false,
     onlineDesktops: [],
     selectedTargetDeviceId: '',
     events: [],
@@ -286,43 +287,49 @@
       let verifiedParamsDisplay = '';
       if (state.mode === 'cloud') {
         const linkedCmd = app.command_id ? state.commandsById.get(app.command_id) : null;
-        if (!app.command_id || !linkedCmd) {
+        const appTool = String(app.tool || '').trim();
+        const cmdTool = linkedCmd ? String(linkedCmd.tool || '').trim() : '';
+        const appHash = String(app.params_hash || '').trim();
+        const cmdHash = linkedCmd ? String(linkedCmd.params_hash || '').trim() : '';
+
+        if (state.refreshFailed) {
+          paramsHashOk = false;
+          paramsWarning = '⚠️ Falha ao atualizar dados do hub — aprovação bloqueada até novo refresh bem-sucedido.';
+        } else if (!app.command_id || !linkedCmd) {
           paramsHashOk = false;
           paramsWarning = '⚠️ Comando vinculado indisponível (erro de busca ou ausente) — aprovação bloqueada.';
-        } else if (linkedCmd.tool && app.tool && linkedCmd.tool !== app.tool) {
+        } else if (!appTool || !cmdTool || appTool !== cmdTool) {
           paramsHashOk = false;
-          paramsWarning = '⚠️ Ferramenta da aprovação diverge do comando vinculado — aprovação bloqueada.';
-        } else if (app.params_hash && linkedCmd.params_hash && app.params_hash !== linkedCmd.params_hash) {
+          paramsWarning = '⚠️ tool ausente ou divergente entre aprovação e comando vinculado — aprovação bloqueada.';
+        } else if (appHash.length < 32 || cmdHash.length < 32 || appHash !== cmdHash) {
           paramsHashOk = false;
-          paramsWarning = '⚠️ params_hash da aprovação diverge do comando vinculado — aprovação bloqueada.';
+          paramsWarning = '⚠️ params_hash ausente ou divergente entre aprovação e comando vinculado — aprovação bloqueada.';
         } else if (!linkedCmd.params_enc || !core.isValidE2eeV2Format(linkedCmd.params_enc)) {
           paramsHashOk = false;
           paramsWarning = '⚠️ params_enc ausente ou não cifrado em e2ee:v2 — aprovação bloqueada.';
         } else {
           const decParams = await core.decryptE2eeV2(linkedCmd.params_enc, state.e2eeSecret);
-          const expectedHash = String(linkedCmd.params_hash || app.params_hash || '').trim();
           if (!decParams.ok || !decParams.encrypted) {
             paramsHashOk = false;
             paramsWarning = '⚠️ Não foi possível decifrar params_enc do comando — aprovação bloqueada.';
-          } else if (expectedHash.length < 32) {
-            paramsHashOk = false;
-            paramsWarning = '⚠️ params_hash ausente ou inválido — aprovação bloqueada.';
           } else {
             try {
               const parsed = JSON.parse(decParams.text);
               const recomputed = await core.sha256Hex(core.stableStringify(parsed));
-              if (recomputed !== expectedHash) {
+              if (recomputed !== cmdHash) {
                 paramsHashOk = false;
                 paramsWarning = '⚠️ Divergência entre parâmetros decifrados e params_hash aprovado — bloqueado.';
               } else {
-                const matchCheck = core.verifyApprovalSummaryMatchesParams(app.tool, dec.text, parsed);
+                const matchCheck = core.verifyApprovalSummaryMatchesParams(appTool, dec.text, parsed);
                 if (!matchCheck.ok) {
                   paramsHashOk = false;
                   paramsWarning = `⚠️ ${matchCheck.error} — aprovação bloqueada.`;
                 } else {
                   paramsHashOk = true;
                   const safeParams = core.sanitizeApprovalText(JSON.stringify(parsed));
-                  verifiedParamsDisplay = `Parâmetros verificados (SHA-256 OK): ${safeParams.text}`;
+                  verifiedParamsDisplay = safeParams.redacted
+                    ? `Parâmetros verificados (SHA-256 OK): ${safeParams.text} [atenção: token técnico ocultado nos parâmetros]`
+                    : `Parâmetros verificados (SHA-256 OK): ${safeParams.text}`;
                 }
               }
             } catch {
@@ -332,8 +339,9 @@
           }
         }
       }
-      const isReadable = Boolean(dec.ok && isEncryptedOrDemo && paramsHashOk && String(dec.text || '').trim().length > 0);
+      const isReadable = Boolean(dec.ok && isEncryptedOrDemo && paramsHashOk && String(dec.text || '').trim().length > 0 && !state.refreshFailed);
       const isBusy = state.inFlightApprovals.has(app.id);
+      const canReject = !isBusy && !state.refreshFailed;
 
       const summary = document.createElement('div');
       summary.className = 'muted';
@@ -391,7 +399,8 @@
       btnReject.className = 'btn danger';
       btnReject.dataset.action = 'reject';
       btnReject.textContent = 'Recusar';
-      btnReject.disabled = !isReadable || isBusy;
+      // Recusar é ação defensiva segura: permitida mesmo em aprovação ilegível/suspeita (desde que não em voo nem refresh falho)
+      btnReject.disabled = !canReject;
 
       const btnFix = document.createElement('button');
       btnFix.type = 'button';
@@ -408,7 +417,7 @@
 
       const lockButtons = (locked) => {
         btnApprove.disabled = locked || !isReadable || (isHighRisk && (!highRiskChk || !highRiskChk.checked));
-        btnReject.disabled = locked || !isReadable;
+        btnReject.disabled = locked || state.refreshFailed;
         btnFix.disabled = locked || !isReadable;
       };
 
@@ -654,11 +663,14 @@
       if (Array.isArray(snapshots) && snapshots[0]) {
         state.statusSnapshot = snapshots[0];
       }
+      state.refreshFailed = false;
       renderDesktopSelector();
       renderStatus();
       await renderApprovals();
       await renderTimeline();
     } catch (err) {
+      state.refreshFailed = true;
+      await renderApprovals();
       showBanner(`Erro ao atualizar dados: ${core.scrubSensitiveText(err.message, 120)}`, true);
     }
   }

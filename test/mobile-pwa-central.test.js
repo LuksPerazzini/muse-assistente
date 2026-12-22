@@ -254,13 +254,16 @@ test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto 
     }
   });
 
-  // Login SEM chave E2EE -> resumo cifrado ilegível -> TODOS os 3 botões desabilitados
+  // Login SEM chave E2EE -> resumo cifrado ilegível -> Aprovar e Pedir correção desabilitados; Recusar continua disponível como ação defensiva segura
   await harness.loginViaDom({ e2ee: '' });
   const lockedText = harness.collectAllText(harness.elements.get('approvalsList'));
   assert.equal(lockedText.includes('e2ee:v2:'), false);
-  const lockedBtns = harness.findAll(harness.elements.get('approvalsList'), (n) => n.tagName === 'BUTTON');
-  assert.equal(lockedBtns.length, 3);
-  assert.ok(lockedBtns.every((b) => b.disabled === true), 'Sem E2EE desbloqueado, todos os botões devem ficar desabilitados');
+  const lockedApprove = harness.findAll(harness.elements.get('approvalsList'), (n) => n.dataset && n.dataset.action === 'approve')[0];
+  const lockedFix = harness.findAll(harness.elements.get('approvalsList'), (n) => n.dataset && n.dataset.action === 'request_correction')[0];
+  const lockedReject = harness.findAll(harness.elements.get('approvalsList'), (n) => n.dataset && n.dataset.action === 'reject')[0];
+  assert.equal(lockedApprove.disabled, true, 'Sem E2EE desbloqueado, Aprovar deve ficar desabilitado');
+  assert.equal(lockedFix.disabled, true, 'Sem E2EE desbloqueado, Pedir correção deve ficar desabilitado');
+  assert.equal(lockedReject.disabled, false, 'Recusar aprovação ilegível/suspeita deve permanecer disponível');
 
   // Desbloqueia E2EE pela barra -> resumo legível; alto risco mantém Aprovar desabilitado até marcar checkbox
   harness.elements.get('e2eeUnlockInput').value = secret;
