@@ -115,9 +115,16 @@ BEGIN
   v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'win32', 'mobile', '[]'::jsonb, NULL);
   IF COALESCE((v_res->>'ok')::boolean, false) THEN RAISE EXCEPTION 'FALHA: hub_register_device permitiu trocar device_type desktop->mobile!'; END IF;
 
+  -- Seed divergente DEVE retornar erro explícito (ok=false, seedConflict=true), nunca ok=true silencioso;
+  -- re-registro com p_e2ee_check_enc NULL (ou idêntico) preserva o seed original e sucede!
   v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'win32', 'desktop', '[]'::jsonb, 'e2ee:v2:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDDDDDDDDDD');
+  IF COALESCE((v_res->>'ok')::boolean, false) OR NOT COALESCE((v_res->>'seedConflict')::boolean, false) THEN
+    RAISE EXCEPTION 'FALHA: seed divergente deveria retornar ok=false e seedConflict=true: %', v_res;
+  END IF;
+
+  v_res := public.hub_register_device('dev-a-seed-lock', 'PC Seed Lock', 'win32', 'desktop', '[]'::jsonb, NULL);
   IF NOT COALESCE((v_res->>'ok')::boolean, false) OR (v_res->'device'->>'e2ee_check_enc') <> v_e2ee_ok THEN
-    RAISE EXCEPTION 'FALHA: e2ee_check_enc foi sobrescrito (deveria ser write-once): %', v_res;
+    RAISE EXCEPTION 'FALHA: re-registro com seed NULL deveria preservar seed original: %', v_res;
   END IF;
 
   -- Heartbeat falso (device inexistente ou de outro usuário) e mark_offline inexistente devem falhar; mark_offline real bloqueia novos envios

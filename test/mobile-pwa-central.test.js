@@ -352,7 +352,7 @@ test('PWA Rev-4 & Rev-6: ambiente staging HTTPS permitido via env-config, header
   assert.equal(/^\s*COMMIT\s*;/im.test(rollbackSql), false, 'Rollback não pode conter COMMIT interno perigoso');
   const evidenceDoc = fs.readFileSync(path.join(ROOT, 'docs', 'staging-validation-evidence.md'), 'utf8');
   assert.match(evidenceDoc, /PWA_STAGING_RLS_ALL_PASSED/);
-  assert.match(evidenceDoc, /LEGACY_DESKTOP_POST_ROLLBACK_COMMIT_PASSED/);
+  assert.match(evidenceDoc, /OLD_DB_MATRIX_BOTH_DESKTOPS_PASSED/);
   const pushSenderSrc = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', 'pwa-push-sender', 'index.ts'), 'utf8');
   assert.match(pushSenderSrc, /notImplemented:\s*true/);
   assert.match(pushSenderSrc, /501\)/);

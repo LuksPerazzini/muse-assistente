@@ -315,7 +315,7 @@ test('Tarefa 3 (Contrato SQL + Documentação JWT): devices sem escrita direta, 
   assert.match(rls, /fake-pwa-seed/);
   assert.match(rls, /trocar platform win32->linux/);
   assert.match(rls, /trocar device_type desktop->mobile/);
-  assert.match(rls, /e2ee_check_enc foi sobrescrito/);
+  assert.match(rls, /seed divergente deveria retornar ok=false e seedConflict=true/);
   assert.match(rls, /hub_device_heartbeat\('dev-nao-existe'\)/);
   assert.match(rls, /hub_device_heartbeat\('dev-b-1'\)/);
 

@@ -94,16 +94,9 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'e2ee_check_enc deve ser um envelope e2ee:v2 canônico válido.');
   END IF;
 
-  SELECT * INTO v_existing FROM public.devices WHERE user_id = v_uid AND device_key = v_key FOR UPDATE;
-  IF FOUND THEN
-    IF v_existing.device_type <> v_type THEN
-      RETURN jsonb_build_object('ok', false, 'error', 'Não é permitido alterar device_type após o registro inicial (incluindo promoção mobile/pwa para desktop).');
-    END IF;
-    IF v_existing.platform <> v_platform THEN
-      RETURN jsonb_build_object('ok', false, 'error', 'Não é permitido alterar platform após o registro inicial.');
-    END IF;
-  END IF;
-
+  -- Primeiro tenta INSERT atômico com ON CONFLICT DO NOTHING para eliminar corrida de primeiro registro:
+  -- somente 1 concorrente vence o INSERT; qualquer perdedor cai no caminho SELECT ... FOR UPDATE abaixo
+  -- e passa por todas as validações de device_type, platform e seed divergente (zero ok falso).
   INSERT INTO public.devices (
     user_id, device_key, name, platform, device_type, capabilities, e2ee_check_enc, status, last_seen_at
   )
@@ -113,16 +106,37 @@ BEGIN
     CASE WHEN jsonb_typeof(p_capabilities) = 'array' THEN p_capabilities ELSE '[]'::jsonb END,
     CASE WHEN v_type = 'desktop' THEN COALESCE(v_seed, '') ELSE '' END, 'online', now()
   )
-  ON CONFLICT (user_id, device_key) DO UPDATE SET
-    name = EXCLUDED.name,
-    -- platform e device_type são imutáveis após registro inicial; e2ee_check_enc é write-once (nunca sobrescrito por sessão comum)
-    capabilities = EXCLUDED.capabilities,
-    e2ee_check_enc = CASE WHEN public.devices.e2ee_check_enc = '' AND public.devices.device_type = 'desktop' AND v_seed IS NOT NULL THEN v_seed ELSE public.devices.e2ee_check_enc END,
-    status = 'online',
-    last_seen_at = now()
+  ON CONFLICT (user_id, device_key) DO NOTHING
   RETURNING * INTO v_dev;
 
-  RETURN jsonb_build_object('ok', true, 'device', to_jsonb(v_dev));
+  IF FOUND THEN
+    RETURN jsonb_build_object('ok', true, 'created', true, 'device', to_jsonb(v_dev));
+  END IF;
+
+  SELECT * INTO v_existing FROM public.devices WHERE user_id = v_uid AND device_key = v_key FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Conflito concorrente ao registrar dispositivo; tente novamente.');
+  END IF;
+  IF v_existing.device_type <> v_type THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Não é permitido alterar device_type após o registro inicial (incluindo promoção mobile/pwa para desktop).');
+  END IF;
+  IF v_existing.platform <> v_platform THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'error', 'Não é permitido alterar platform após o registro inicial.');
+  END IF;
+  IF v_existing.e2ee_check_enc <> '' AND v_seed IS NOT NULL AND v_seed <> v_existing.e2ee_check_enc THEN
+    RETURN jsonb_build_object('ok', false, 'conflict', true, 'seedConflict', true, 'error', 'e2ee_check_enc já definido (write-once); tentativa de sobrescrever com seed divergente recusada.');
+  END IF;
+
+  UPDATE public.devices
+  SET name = left(COALESCE(NULLIF(trim(p_name), ''), 'PC Windows'), 120),
+      capabilities = CASE WHEN jsonb_typeof(p_capabilities) = 'array' THEN p_capabilities ELSE '[]'::jsonb END,
+      e2ee_check_enc = CASE WHEN public.devices.e2ee_check_enc = '' AND public.devices.device_type = 'desktop' AND v_seed IS NOT NULL THEN v_seed ELSE public.devices.e2ee_check_enc END,
+      status = 'online',
+      last_seen_at = now()
+  WHERE id = v_existing.id
+  RETURNING * INTO v_dev;
+
+  RETURN jsonb_build_object('ok', true, 'created', false, 'device', to_jsonb(v_dev));
 END;
 $$;
 
