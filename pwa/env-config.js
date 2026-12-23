@@ -11,14 +11,22 @@
   const host = (typeof location !== 'undefined' && location.hostname ? String(location.hostname).toLowerCase() : '');
 
   if (STAGING_HOSTS.has(host)) {
-    root.MUSE_PWA_ENV = { environment: 'staging', allowedProjectRefs: ['gzihhrnebuzvsbicqnyf'], configError: '' };
+    root.MUSE_PWA_ENV = Object.freeze({
+      environment: 'staging',
+      allowedProjectRefs: Object.freeze(['gzihhrnebuzvsbicqnyf']),
+      configError: ''
+    });
   } else if (PROD_HOSTS.has(host)) {
-    root.MUSE_PWA_ENV = { environment: 'production', allowedProjectRefs: ['uvhcjjyphvcnprxxvwih'], configError: '' };
+    root.MUSE_PWA_ENV = Object.freeze({
+      environment: 'production',
+      allowedProjectRefs: Object.freeze(['uvhcjjyphvcnprxxvwih']),
+      configError: ''
+    });
   } else {
-    root.MUSE_PWA_ENV = {
+    root.MUSE_PWA_ENV = Object.freeze({
       environment: 'unconfigured',
-      allowedProjectRefs: [],
+      allowedProjectRefs: Object.freeze([]),
       configError: 'Host HTTPS pendente ou não autorizado neste build do Muse Central (fail-closed).'
-    };
+    });
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

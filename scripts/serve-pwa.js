@@ -18,13 +18,9 @@ const MIME = {
   '.json': 'application/json; charset=utf-8'
 };
 
-const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; connect-src 'self' https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';",
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'geolocation=(), camera=()'
-};
+const { getSecurityHeadersForEnv } = require('./render-pwa-headers.js');
+
+const SECURITY_HEADERS = getSecurityHeadersForEnv('staging');
 
 function startServer() {
   const server = http.createServer((req, res) => {

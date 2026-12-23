@@ -625,8 +625,8 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
 
   // Escolhe dev2 -> envia p_target_device_id = dev2
   multiHarness.elements.get('targetDeviceSelect').value = dev2;
-  multiHarness.elements.get('targetDeviceSelect').dispatchEvent({ type: 'change' });
-  multiHarness.elements.get('cmdSendBtn').dispatchEvent({ type: 'click' });
+  await multiHarness.elements.get('targetDeviceSelect').dispatchEvent({ type: 'change' });
+  await multiHarness.elements.get('cmdSendBtn').dispatchEvent({ type: 'click' });
   await flushMicrotasks();
   assert.equal(sentRpcs.length, 1);
   assert.equal(sentRpcs[0].p_target_device_id, dev2);

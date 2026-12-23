@@ -121,6 +121,7 @@
     if (els.cfgKey) els.cfgKey.disabled = true;
     if (els.loginEmail) els.loginEmail.disabled = true;
     if (els.loginPassword) els.loginPassword.disabled = true;
+    if (els.e2eePass) els.e2eePass.disabled = true;
   }
 
   function renderDesktopSelector() {
