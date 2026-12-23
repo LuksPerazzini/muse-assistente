@@ -46,6 +46,7 @@
     refreshGen: 0,
     approvalsRenderGen: 0,
     timelineRenderGen: 0,
+    activeRecognition: null,
     waitingSw: null,
     commandOrigin: 'text', // 'text' | 'voice'
     voiceConfidence: null,
@@ -228,15 +229,21 @@
     try { sessionStorage.removeItem(SESSION_AUTH_KEY); } catch {}
   }
 
-  async function refreshSessionToken() {
-    if (!state.refreshToken || !state.supabaseUrl || !state.publishableKey) return false;
+  async function refreshSessionToken(expectedSessionGen) {
+    const mySessionGen = expectedSessionGen !== undefined ? expectedSessionGen : state.sessionGen;
+    const url = state.supabaseUrl;
+    const key = state.publishableKey;
+    const rt = state.refreshToken;
+    if (!rt || !url || !key) return false;
     try {
-      const res = await fetch(`${state.supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
+      const res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
         method: 'POST',
-        headers: { apikey: state.publishableKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: state.refreshToken })
+        headers: { apikey: key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: rt })
       });
+      if (mySessionGen !== state.sessionGen) return false;
       const data = await res.json().catch(() => ({}));
+      if (mySessionGen !== state.sessionGen) return false;
       if (!res.ok || !data.access_token) return false;
       state.accessToken = data.access_token;
       if (data.refresh_token) state.refreshToken = data.refresh_token;
@@ -247,25 +254,44 @@
     }
   }
 
-  async function supaFetch(path, { method = 'GET', body = null, _retried = false } = {}) {
-    const res = await fetch(`${state.supabaseUrl}${path}`, {
+  async function supaFetch(path, { method = 'GET', body = null, _retried = false, expectedSessionGen } = {}) {
+    const mySessionGen = expectedSessionGen !== undefined ? expectedSessionGen : state.sessionGen;
+    const url = state.supabaseUrl;
+    const key = state.publishableKey;
+    const token = state.accessToken;
+    const res = await fetch(`${url}${path}`, {
       method,
       headers: {
-        apikey: state.publishableKey,
-        Authorization: `Bearer ${state.accessToken}`,
+        apikey: key,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json'
       },
       body: body ? JSON.stringify(body) : undefined
     });
+    if (mySessionGen !== state.sessionGen) {
+      const staleErr = new Error('Sessão alterada durante a requisição.');
+      staleErr.staleSession = true;
+      throw staleErr;
+    }
     if (res.status === 401 && !_retried) {
-      const refreshed = await refreshSessionToken();
+      const refreshed = await refreshSessionToken(mySessionGen);
+      if (mySessionGen !== state.sessionGen) {
+        const staleErr = new Error('Sessão alterada durante a requisição.');
+        staleErr.staleSession = true;
+        throw staleErr;
+      }
       if (refreshed) {
-        return supaFetch(path, { method, body, _retried: true });
+        return supaFetch(path, { method, body, _retried: true, expectedSessionGen: mySessionGen });
       }
       await performSignOut({ skipRemote: true, reason: 'Sessão expirada. Faça login novamente.' });
       throw new Error('Sessão expirada.');
     }
     const data = await res.json().catch(() => null);
+    if (mySessionGen !== state.sessionGen) {
+      const staleErr = new Error('Sessão alterada durante a requisição.');
+      staleErr.staleSession = true;
+      throw staleErr;
+    }
     if (!res.ok) {
       const err = new Error((data && (data.message || data.error || data.error_description)) || `HTTP ${res.status}`);
       err.status = res.status;
@@ -563,6 +589,7 @@
 
   async function handleApprovalDecision(approvalId, action, correctionNote) {
     if (state.inFlightApprovals.has(approvalId)) return { ok: false, duplicate: true };
+    const mySessionGen = state.sessionGen;
     state.inFlightApprovals.add(approvalId);
     try {
       if (state.mode === 'demo') {
@@ -591,6 +618,7 @@
         correctionNote,
         e2eeSecret: state.e2eeSecret
       });
+      if (mySessionGen !== state.sessionGen) return { ok: false, staleSession: true };
       if (!req.ok) {
         showBanner(req.error, true);
         return { ok: false, error: req.error };
@@ -598,8 +626,10 @@
 
       const res = await supaFetch(`/rest/v1/rpc/${req.rpc}`, {
         method: 'POST',
-        body: req.args
+        body: req.args,
+        expectedSessionGen: mySessionGen
       });
+      if (mySessionGen !== state.sessionGen) return { ok: false, staleSession: true };
       if (!res || res.ok !== true) {
         const errMsg = (res && res.error) || 'Operação recusada pelo servidor; a aprovação não foi alterada.';
         showBanner(errMsg, true);
@@ -611,6 +641,9 @@
       await refreshAll();
       return { ok: true };
     } catch (err) {
+      if (mySessionGen !== state.sessionGen || (err && err.staleSession)) {
+        return { ok: false, staleSession: true };
+      }
       const msg = `Erro ao processar decisão: ${core.scrubSensitiveText(err.message, 120)}`;
       showBanner(msg, true);
       return { ok: false, error: msg };
@@ -683,6 +716,7 @@
       return { ok: false, deviceOffline: true };
     }
     const effectiveTargetId = selectedDesktop || (freshDesktops.length === 1 ? freshDesktops[0].id : null);
+    const mySessionGen = state.sessionGen;
 
     const req = await core.buildPwaInstructionCommand({
       text: rawText,
@@ -692,6 +726,7 @@
       e2eeSecret: state.e2eeSecret,
       targetDeviceId: effectiveTargetId
     });
+    if (mySessionGen !== state.sessionGen) return { ok: false, staleSession: true };
     if (!req.ok) {
       if (req.needsVisualConfirmation && els.voiceConfirmWrap) {
         els.voiceConfirmWrap.classList.remove('hidden');
@@ -703,8 +738,10 @@
     try {
       const res = await supaFetch(`/rest/v1/rpc/${req.rpc}`, {
         method: 'POST',
-        body: req.args
+        body: req.args,
+        expectedSessionGen: mySessionGen
       });
+      if (mySessionGen !== state.sessionGen) return { ok: false, staleSession: true };
       if (!res || res.ok !== true) {
         const errMsg = (res && res.error) || 'Comando recusado pelo servidor.';
         showBanner(errMsg, true);
@@ -716,6 +753,9 @@
       await refreshAll();
       return { ok: true };
     } catch (err) {
+      if (mySessionGen !== state.sessionGen || (err && err.staleSession)) {
+        return { ok: false, staleSession: true };
+      }
       const msg = `Falha ao enviar comando: ${core.scrubSensitiveText(err.message, 120)}`;
       showBanner(msg, true);
       return { ok: false, error: msg };
@@ -732,16 +772,17 @@
     return (code === '42703' || code === 'PGRST204') && /\btrusted\b/i.test(msg);
   }
 
-  async function fetchDevices() {
+  async function fetchDevices(expectedSessionGen) {
     const withTrusted = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc,trusted&order=last_seen_at.desc&limit=50';
     try {
-      const r = await supaFetch(withTrusted);
+      const r = await supaFetch(withTrusted, { expectedSessionGen });
       if (Array.isArray(r)) return { devices: r, usedTrustedFallback: false };
       throw new Error('Resposta inválida ao listar dispositivos.');
     } catch (err) {
+      if (err && err.staleSession) throw err;
       if (classifyMissingTrustedColumn(err)) {
         const fallback = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=50';
-        const r2 = await supaFetch(fallback);
+        const r2 = await supaFetch(fallback, { expectedSessionGen });
         if (Array.isArray(r2)) return { devices: r2, usedTrustedFallback: true };
         throw new Error('Resposta inválida ao listar dispositivos (fallback).');
       }
@@ -750,8 +791,13 @@
   }
 
   async function resetSessionUiAndState() {
+    if (state.activeRecognition) {
+      try { state.activeRecognition.abort(); } catch {}
+      state.activeRecognition = null;
+    }
     state.e2eeSecret = '';
     state.e2eeVerified = false;
+    state.subscriptionId = '';
     state.statusSnapshot = null;
     state.approvals = [];
     state.events = [];
@@ -763,7 +809,15 @@
     state.selectedTargetDeviceId = '';
     state.refreshFailed = false;
     state.inFlightApprovals.clear();
+    state.timelineFilter = 'all';
+    switchView('status');
+    if (els.timelineFilters && typeof els.timelineFilters.querySelectorAll === 'function') {
+      els.timelineFilters.querySelectorAll('.chip').forEach((c) => {
+        c.classList.toggle('active', (c.dataset && (c.dataset.source || 'all')) === 'all');
+      });
+    }
     resetVoiceState();
+    if (els.voiceHint) els.voiceHint.textContent = '';
     if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
     if (els.cmdInput) els.cmdInput.value = '';
     if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
@@ -793,10 +847,10 @@
     );
     try {
       const [approvals, events, snapshots, devicesRes] = await Promise.all([
-        supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
-        supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
-        supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
-        fetchDevices()
+        supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20', { expectedSessionGen: mySessionGen }),
+        supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40', { expectedSessionGen: mySessionGen }),
+        supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1', { expectedSessionGen: mySessionGen }).catch(() => []),
+        fetchDevices(mySessionGen)
       ]);
       if (isStale()) return;
       const nextApprovals = Array.isArray(approvals) ? approvals : [];
@@ -804,7 +858,7 @@
       const nextCommandsById = new Map();
       const cmdIds = nextApprovals.map((a) => a && a.command_id).filter(Boolean);
       if (cmdIds.length > 0) {
-        const cmds = await supaFetch(`/rest/v1/commands?id=in.(${cmdIds.join(',')})&select=id,tool,params_enc,params_hash`).catch(() => []);
+        const cmds = await supaFetch(`/rest/v1/commands?id=in.(${cmdIds.join(',')})&select=id,tool,params_enc,params_hash`, { expectedSessionGen: mySessionGen }).catch(() => []);
         if (isStale()) return;
         if (Array.isArray(cmds)) {
           for (const c of cmds) {
@@ -879,6 +933,7 @@
     state.accessToken = '';
     state.refreshToken = '';
     state.subscriptionId = '';
+    if (els.loginEmail) els.loginEmail.value = '';
     if (els.loginPassword) els.loginPassword.value = '';
     if (els.e2eePass) els.e2eePass.value = '';
     clearSessionStorage();
@@ -993,14 +1048,18 @@
 
   if (els.e2eeUnlockBtn) {
     els.e2eeUnlockBtn.addEventListener('click', async () => {
+      const mySessionGen = state.sessionGen;
       const secret = els.e2eeUnlockInput ? els.e2eeUnlockInput.value.trim() : '';
       const check = await core.verifyE2eeSecretAgainstSamples(secret, collectEncryptedSamples());
+      if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
       if (!check.ok || !check.verifiedByRecord) {
         state.e2eeSecret = '';
         state.e2eeVerified = false;
         updateE2eeBar();
         await renderApprovals();
+        if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
         await renderTimeline();
+        if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
         showBanner(check.error || 'Chave E2EE não pôde ser comprovada contra registros cifrados.', true);
         return;
       }
@@ -1009,18 +1068,25 @@
       if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
       updateE2eeBar();
       await renderApprovals();
+      if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
       await renderTimeline();
+      if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
       showBanner('Chave E2EE verificada contra registros cifrados e desbloqueada em memória.');
     });
   }
 
   if (els.e2eeLockBtn) {
     els.e2eeLockBtn.addEventListener('click', async () => {
+      state.sessionGen += 1;
+      const lockGen = state.sessionGen;
       state.e2eeSecret = '';
       state.e2eeVerified = false;
+      if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
       updateE2eeBar();
       await renderApprovals();
+      if (lockGen !== state.sessionGen) return;
       await renderTimeline();
+      if (lockGen !== state.sessionGen) return;
       showBanner('Chave E2EE removida da memória.');
     });
   }
@@ -1041,30 +1107,36 @@
       showBanner(check.error, true);
       return;
     }
+    // T8.1.1: captura geração de sessão ANTES do fetch para vencer restore concorrente e impedir mistura em double-submit.
+    state.sessionGen += 1;
+    state.refreshGen += 1;
+    const loginSessionGen = state.sessionGen;
+    const rawEmail = els.loginEmail.value.trim();
+    const rawPassword = els.loginPassword.value;
+    const rawE2ee = els.e2eePass ? els.e2eePass.value.trim() : '';
     try {
       const res = await fetch(`${check.supabaseUrl}/auth/v1/token?grant_type=password`, {
         method: 'POST',
         headers: { apikey: check.publishableKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: els.loginEmail.value.trim(),
-          password: els.loginPassword.value
+          email: rawEmail,
+          password: rawPassword
         })
       });
+      if (loginSessionGen !== state.sessionGen) return;
       const data = await res.json().catch(() => ({}));
+      if (loginSessionGen !== state.sessionGen) return;
       if (!res.ok || !data.access_token) {
         showBanner('Falha no login. Confira e-mail, senha e configuração do projeto.', true);
         return;
       }
-      const rawE2ee = els.e2eePass ? els.e2eePass.value.trim() : '';
       els.loginPassword.value = '';
       if (els.e2eePass) els.e2eePass.value = '';
-      state.sessionGen += 1;
-      state.refreshGen += 1;
-      const loginSessionGen = state.sessionGen;
       state.supabaseUrl = check.supabaseUrl;
       state.publishableKey = check.publishableKey;
       state.accessToken = data.access_token;
       state.refreshToken = data.refresh_token || '';
+      state.subscriptionId = '';
       await resetSessionUiAndState();
       if (loginSessionGen !== state.sessionGen) return;
       try { localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify({ url: check.supabaseUrl, key: check.publishableKey })); } catch {}
@@ -1083,6 +1155,7 @@
           await renderApprovals();
           if (loginSessionGen !== state.sessionGen || state.mode !== 'cloud') return;
           await renderTimeline();
+          if (loginSessionGen !== state.sessionGen || state.mode !== 'cloud') return;
         } else {
           state.e2eeSecret = '';
           state.e2eeVerified = false;
@@ -1093,6 +1166,7 @@
       }
       showBanner('Conectado ao Hub com segurança (RLS ativa).');
     } catch {
+      if (loginSessionGen !== state.sessionGen) return;
       showBanner('Não foi possível conectar ao Supabase agora.', true);
     }
   });
@@ -1132,11 +1206,14 @@
         els.voiceHint.textContent = 'Reconhecimento de voz não suportado neste navegador. Use o campo de texto.';
         return;
       }
+      const voiceSessionGen = state.sessionGen;
       const rec = new SpeechRec();
+      state.activeRecognition = rec;
       rec.lang = 'pt-BR';
       rec.interimResults = false;
       els.voiceHint.textContent = 'Ouvindo... fale sua instrução.';
       rec.onresult = (e) => {
+        if (voiceSessionGen !== state.sessionGen || state.mode === 'offline') return;
         const alt = e.results && e.results[0] && e.results[0][0];
         const transcript = core.scrubSensitiveText((alt && alt.transcript) || '', 400);
         const conf = alt && typeof alt.confidence === 'number' && Number.isFinite(alt.confidence) ? alt.confidence : null;
@@ -1154,6 +1231,7 @@
         }
       };
       rec.onerror = () => {
+        if (voiceSessionGen !== state.sessionGen || state.mode === 'offline') return;
         els.voiceHint.textContent = 'Não foi possível capturar áudio. Digite o comando no campo acima.';
       };
       rec.start();
@@ -1223,11 +1301,14 @@
       if (!recheck.ok) {
         clearSessionStorage();
       } else {
+        state.sessionGen += 1;
+        const restoreGen = state.sessionGen;
         state.supabaseUrl = recheck.supabaseUrl;
         state.publishableKey = recheck.publishableKey;
         state.refreshToken = sess.refreshToken;
         state.subscriptionId = sess.subscriptionId || '';
-        refreshSessionToken().then((ok) => {
+        refreshSessionToken(restoreGen).then((ok) => {
+          if (restoreGen !== state.sessionGen) return;
           if (ok) {
             enterApp('cloud');
             refreshAll();

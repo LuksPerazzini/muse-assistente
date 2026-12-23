@@ -87,7 +87,7 @@ function createFakeElement(tag, id = '', byId = null) {
   return el;
 }
 
-function bootRealPwaApp({ fetchImpl }) {
+function bootRealPwaApp({ fetchImpl, initialSession = null, coreOverride = null, SpeechRecognition = null }) {
   const ids = [
     'connDot', 'modeBadge', 'refreshBtn', 'feedbackBanner', 'swUpdateBanner', 'swUpdateBtn',
     'authCard', 'mainArea', 'bottomNav', 'e2eeStatusPill', 'e2eeUnlockInput', 'e2eeUnlockBtn',
@@ -101,6 +101,9 @@ function bootRealPwaApp({ fetchImpl }) {
   for (const id of ids) byId.set(id, createFakeElement('div', id, byId));
   const storageMap = new Map();
   const sessionMap = new Map();
+  if (initialSession) {
+    sessionMap.set('muse_pwa_session_v2', JSON.stringify(initialSession));
+  }
 
   const document = {
     getElementById: (id) => byId.get(id) || null,
@@ -110,7 +113,8 @@ function bootRealPwaApp({ fetchImpl }) {
 
   const sandbox = {
     window: {
-      MusePwaCore: pwaCore,
+      MusePwaCore: coreOverride || pwaCore,
+      SpeechRecognition,
       MUSE_PWA_ENV: {
         environment: 'staging',
         allowedProjectRefs: ['gzihhrnebuzvsbicqnyf'],
@@ -475,4 +479,307 @@ test('T8.1 (app.js real): catch de refresh não deixa samples stale de approvals
   byId.get('e2eeUnlockInput').value = secret;
   await byId.get('e2eeUnlockBtn').trigger('click');
   assert.match(byId.get('e2eeStatusPill').textContent, /trancado/i, 'amostras stale de approvals/events não podem liberar E2EE após falha de refresh');
+});
+
+test('T8.1.1 (app.js real): refreshSessionToken antigo resolvendo após sign-out não repovoa tokens nem persiste sessão', async () => {
+  const secret = 'Chave-TokenRefresh-8111';
+  const refreshGate = deferred();
+  let trigger401 = false;
+  const authHeadersSeen = [];
+
+  const { byId, sessionMap } = bootRealPwaApp({
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (init.headers && init.headers.Authorization) authHeadersSeen.push(init.headers.Authorization);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-1', refresh_token: 'rt-1' }; } };
+      }
+      if (u.includes('/auth/v1/token?grant_type=refresh_token')) {
+        await refreshGate.promise;
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-zumbi', refresh_token: 'rt-zumbi' }; } };
+      }
+      if (u.includes('/auth/v1/logout')) {
+        return { ok: true, status: 204, async json() { return null; } };
+      }
+      if (trigger401 && u.includes('/rest/v1/approvals?')) {
+        return { ok: false, status: 401, async json() { return { message: 'jwt expired' }; } };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  await loginStaging(byId, 'staging@example.invalid', secret);
+  assert.equal(sessionMap.size, 1);
+
+  trigger401 = true;
+  const inFlight = byId.get('refreshBtn').triggerFireAndForget('click');
+  // Aguarda entrar em refreshSessionToken
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Sign-out antes do refresh_token resolver
+  await byId.get('signOutBtn').trigger('click');
+  assert.equal(sessionMap.size, 0);
+  assert.equal(byId.get('loginEmail').value, '', 'sign-out deve limpar loginEmail');
+
+  // Agora o refresh_token antigo resolve com tokens novos
+  refreshGate.resolve();
+  await inFlight;
+
+  assert.equal(sessionMap.size, 0, 'refreshSessionToken pós-signout NÃO pode persistir sessão');
+  assert.equal(byId.get('modeBadge').textContent, 'Offline');
+  assert.equal(authHeadersSeen.includes('Bearer jwt-zumbi'), false, 'não pode fazer retry com token zumbi');
+});
+
+test('T8.1.1 (app.js real): 401 de requisição antiga após relogin não rotaciona token nem derruba a conta nova', async () => {
+  const secretB = 'Chave-ContaB-8112';
+  const seedB = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secretB);
+  const nowIso = new Date().toISOString();
+  const oldReqGate = deferred();
+  let holdOldReq = false;
+  let activeAccount = 'A';
+  let refreshTokenCalls = 0;
+
+  const { byId, sessionMap } = bootRealPwaApp({
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        return { ok: true, status: 200, async json() { return { access_token: `jwt-${activeAccount}`, refresh_token: `rt-${activeAccount}` }; } };
+      }
+      if (u.includes('/auth/v1/token?grant_type=refresh_token')) {
+        refreshTokenCalls += 1;
+        return { ok: false, status: 401, async json() { return { message: 'invalid refresh' }; } };
+      }
+      if (u.includes('/auth/v1/logout')) {
+        return { ok: true, status: 204, async json() { return null; } };
+      }
+      if (holdOldReq && init.headers && init.headers.Authorization === 'Bearer jwt-A' && u.includes('/rest/v1/approvals?')) {
+        await oldReqGate.promise;
+        return { ok: false, status: 401, async json() { return { message: 'jwt-A expired' }; } };
+      }
+      if (u.includes('/rest/v1/devices?') && init.headers && init.headers.Authorization === 'Bearer jwt-B') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: '22222222-2222-4222-8222-222222222222', name: 'Desktop B', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedB, trusted: true }];
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  await loginStaging(byId, 'conta-a@example.invalid', 'chave-a');
+  holdOldReq = true;
+  const oldRefresh = byId.get('refreshBtn').triggerFireAndForget('click');
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Troca de conta: sign-out e login na Conta B
+  await byId.get('signOutBtn').trigger('click');
+  activeAccount = 'B';
+  await loginStaging(byId, 'conta-b@example.invalid', secretB);
+  assert.equal(byId.get('modeBadge').textContent, 'Hub Online');
+  assert.equal(byId.get('targetDeviceSelect').value, '22222222-2222-4222-8222-222222222222');
+
+  // Agora a requisição antiga da Conta A devolve 401
+  oldReqGate.resolve();
+  await oldRefresh;
+
+  assert.equal(refreshTokenCalls, 0, '401 da conta antiga NÃO pode chamar refreshSessionToken');
+  assert.equal(byId.get('modeBadge').textContent, 'Hub Online', '401 da conta antiga NÃO pode derrubar a conta nova');
+  assert.equal(byId.get('targetDeviceSelect').value, '22222222-2222-4222-8222-222222222222');
+  const savedSess = JSON.parse(sessionMap.get('muse_pwa_session_v2') || '{}');
+  assert.equal(savedSess.refreshToken, 'rt-B', 'sessão da conta B deve permanecer intacta');
+});
+
+test('T8.1.1 (app.js real): restore de sessão concorrente com login manual — vence o login manual (restore ok ou falho)', async () => {
+  const nowIso = new Date().toISOString();
+  const secretManual = 'Chave-Manual-8113';
+  const seedManual = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secretManual);
+
+  for (const restoreSucceeds of [true, false]) {
+    const restoreGate = deferred();
+    const { byId, sessionMap } = bootRealPwaApp({
+      initialSession: {
+        url: 'https://gzihhrnebuzvsbicqnyf.supabase.co',
+        key: 'sb_publishable_iZBWTSEj7MybwQccf-PPjA_BR0RYQCi',
+        refreshToken: 'rt-restore-old',
+        subscriptionId: 'sub-old'
+      },
+      fetchImpl: async (url, init = {}) => {
+        const u = String(url);
+        if (u.includes('/auth/v1/token?grant_type=refresh_token')) {
+          await restoreGate.promise;
+          if (restoreSucceeds) {
+            return { ok: true, status: 200, async json() { return { access_token: 'jwt-restore', refresh_token: 'rt-restore-new' }; } };
+          }
+          return { ok: false, status: 401, async json() { return { message: 'expired' }; } };
+        }
+        if (u.includes('/auth/v1/token?grant_type=password')) {
+          return { ok: true, status: 200, async json() { return { access_token: 'jwt-manual', refresh_token: 'rt-manual' }; } };
+        }
+        if (u.includes('/rest/v1/devices?') && init.headers && init.headers.Authorization === 'Bearer jwt-manual') {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return [{ id: '33333333-3333-4333-8333-333333333333', name: 'Desktop Manual', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedManual, trusted: true }];
+            }
+          };
+        }
+        return { ok: true, status: 200, async json() { return []; } };
+      }
+    });
+
+    // Enquanto o restore está pendente, o usuário faz login manual
+    await loginStaging(byId, 'manual@example.invalid', secretManual);
+    assert.equal(byId.get('targetDeviceSelect').value, '33333333-3333-4333-8333-333333333333');
+
+    // Agora o restore antigo termina
+    restoreGate.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const savedSess = JSON.parse(sessionMap.get('muse_pwa_session_v2') || '{}');
+    assert.equal(savedSess.refreshToken, 'rt-manual', `restore=${restoreSucceeds}: login manual deve vencer e manter rt-manual`);
+    assert.equal(savedSess.subscriptionId, '', `restore=${restoreSucceeds}: subscriptionId antigo não pode vazar no login manual`);
+    assert.equal(byId.get('targetDeviceSelect').value, '33333333-3333-4333-8333-333333333333');
+  }
+});
+
+test('T8.1.1 (app.js real): unlock E2EE em voo não desfaz lock nem marca secret verificado após sign-out', async () => {
+  const secret = 'Chave-UnlockRace-8114';
+  const seedEnc = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const nowIso = new Date().toISOString();
+
+  for (const interruptAction of ['lock', 'signout']) {
+    let verifyGate = null;
+    const wrappedCore = {
+      ...pwaCore,
+      async verifyE2eeSecretAgainstSamples(sec, samples) {
+        if (verifyGate) await verifyGate.promise;
+        return pwaCore.verifyE2eeSecretAgainstSamples(sec, samples);
+      }
+    };
+
+    const { byId } = bootRealPwaApp({
+      coreOverride: wrappedCore,
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes('/auth/v1/token?grant_type=password')) {
+          return { ok: true, status: 200, async json() { return { access_token: 'jwt-1', refresh_token: 'rt-1' }; } };
+        }
+        if (u.includes('/auth/v1/logout')) {
+          return { ok: true, status: 204, async json() { return null; } };
+        }
+        if (u.includes('/rest/v1/devices?')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }];
+            }
+          };
+        }
+        return { ok: true, status: 200, async json() { return []; } };
+      }
+    });
+
+    await loginStaging(byId, 'staging@example.invalid', '');
+    assert.match(byId.get('e2eeStatusPill').textContent, /trancado/i);
+
+    verifyGate = deferred();
+    byId.get('e2eeUnlockInput').value = secret;
+    const inFlightUnlock = byId.get('e2eeUnlockBtn').triggerFireAndForget('click');
+    await new Promise((r) => setTimeout(r, 10));
+
+    if (interruptAction === 'lock') {
+      await byId.get('e2eeLockBtn').trigger('click');
+    } else {
+      await byId.get('signOutBtn').trigger('click');
+    }
+
+    verifyGate.resolve();
+    await inFlightUnlock;
+
+    assert.match(byId.get('e2eeStatusPill').textContent, /trancado/i, `${interruptAction}: unlock em voo não pode reabrir E2EE`);
+    if (interruptAction === 'signout') {
+      assert.equal(byId.get('modeBadge').textContent, 'Offline');
+    }
+  }
+});
+
+test('T8.1.1 (app.js real): double-submit de login não mistura contas e voz em voo não escreve após sign-out', async () => {
+  const nowIso = new Date().toISOString();
+  const secretB = 'Chave-DoubleSubmit-B-8115';
+  const seedB = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secretB);
+  const loginAGate = deferred();
+  let lastRec = null;
+
+  class FakeSpeechRecognition {
+    start() { lastRec = this; }
+    abort() { this.aborted = true; }
+  }
+
+  const { byId, sessionMap } = bootRealPwaApp({
+    SpeechRecognition: FakeSpeechRecognition,
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        const body = JSON.parse(init.body || '{}');
+        if (body.email === 'conta-a@example.invalid') {
+          await loginAGate.promise;
+          return { ok: true, status: 200, async json() { return { access_token: 'jwt-A', refresh_token: 'rt-A' }; } };
+        }
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-B', refresh_token: 'rt-B' }; } };
+      }
+      if (u.includes('/auth/v1/logout')) {
+        return { ok: true, status: 204, async json() { return null; } };
+      }
+      if (u.includes('/rest/v1/devices?')) {
+        const isA = init.headers && init.headers.Authorization === 'Bearer jwt-A';
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: isA ? '11111111-1111-4111-8111-111111111111' : '22222222-2222-4222-8222-222222222222', name: isA ? 'PC A' : 'PC B', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedB, trusted: true }];
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  // Submete login A (lento) e imediatamente submete login B (rápido)
+  byId.get('cfgUrl').value = 'https://gzihhrnebuzvsbicqnyf.supabase.co';
+  byId.get('cfgKey').value = 'sb_publishable_iZBWTSEj7MybwQccf-PPjA_BR0RYQCi';
+  byId.get('loginEmail').value = 'conta-a@example.invalid';
+  byId.get('loginPassword').value = 'senha-a';
+  byId.get('e2eePass').value = '';
+  const submitA = byId.get('loginForm').triggerFireAndForget('submit');
+
+  byId.get('loginEmail').value = 'conta-b@example.invalid';
+  byId.get('loginPassword').value = 'senha-b';
+  byId.get('e2eePass').value = secretB;
+  await byId.get('loginForm').trigger('submit');
+
+  // Agora login A resolve tardiamente: não pode misturar nem sobrescrever Conta B
+  loginAGate.resolve();
+  await submitA;
+
+  const savedSess = JSON.parse(sessionMap.get('muse_pwa_session_v2') || '{}');
+  assert.equal(savedSess.refreshToken, 'rt-B', 'double-submit deve manter a última conta (B)');
+  assert.equal(byId.get('targetDeviceSelect').value, '22222222-2222-4222-8222-222222222222');
+
+  // Inicia ditado por voz, faz sign-out, e dispara onresult tardio
+  await byId.get('voiceDictateBtn').trigger('click');
+  assert.ok(lastRec, 'reconhecimento de voz iniciado');
+  assert.match(byId.get('voiceHint').textContent, /Ouvindo/i);
+
+  await byId.get('signOutBtn').trigger('click');
+  assert.equal(byId.get('voiceHint').textContent, '', 'sign-out deve limpar voiceHint');
+  assert.equal(lastRec.aborted, true, 'sign-out deve abortar reconhecimento ativo');
+
+  lastRec.onresult({ results: [[{ transcript: 'comando fantasma', confidence: 0.95 }]] });
+  assert.equal(byId.get('cmdInput').value, '', 'resultado tardio de voz não pode escrever após sign-out');
+  assert.equal(byId.get('voiceHint').textContent, '', 'resultado tardio de voz não pode alterar voiceHint após sign-out');
 });
