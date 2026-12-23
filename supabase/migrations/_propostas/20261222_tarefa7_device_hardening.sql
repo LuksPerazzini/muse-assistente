@@ -2,8 +2,15 @@
 -- PROPOSTA (NAO aplicada) — Tarefa 7: Hardening pré-merge de dispositivos (T7-D)
 -- ----------------------------------------------------------------------------
 -- Esta migração é apenas uma PROPOSTA de PR review. Ela NAO foi aplicada em
--- nenhum banco (nem staging nem produção) e NAO deve ser executada sem aprovação
--- explícita do Lucas + validação em staging descartável.
+-- nenhum banco (nem staging nem produção) e NAO deve ser executada sem redesenho:
+--   * `hub_confirm_device_trust` exige prova de posse / step-up (ex.: código exibido
+--     no desktop existente, digitado no aparelho) antes de marcar `trusted = true`;
+--   * desktops existentes precisam de backfill/confirmação explícita, nunca confiar
+--     implicitamente dispositivos já registrados;
+--   * limite real de devices ativos por usuario precisa ser patch em
+--     `hub_register_device`, não apenas guia de auditoria.
+-- NAO aplicar sem esses itens redesenhados e aprovados pelo Lucas + validação em
+-- staging descartável.
 --
 -- Por que esta pasta (`supabase/migrations/_propostas/`)?
 --   O Supabase CLI aplica arquivos da pasta raiz `supabase/migrations/` em ordem

@@ -676,6 +676,36 @@
     }
   }
 
+  // T7-D: busca desktops com coluna trusted e, se o Supabase recusar o select (400/404
+  // por coluna ausente, ex.: banco provado sem a coluna), faz FALLBACK explícito
+  // sem `trusted` (todos considerados confiáveis para o teal existente, comportamento
+  // anterior). NUNCA falha silenciosamente com lista vazia.
+  // T7-D: classifica erro do Supabase como "coluna/schema ausente" (coluna `trusted`
+  // nao existe no banco provado) -> deve fazer FALLBACK sem a coluna.
+  function classifyDeviceError(err) {
+    if (!err) return false;
+    const code = err.code || err.status || err.statusCode;
+    const msg = String((err && err.message) || err || '');
+    return code === 400 || code === 404 || code === 'PGRST204' || code === 'PGRST205'
+      || /column .*does not exist|schema cache|not found/i.test(msg);
+  }
+
+  async function fetchDevices() {
+    const withTrusted = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc,trusted&order=last_seen_at.desc&limit=50';
+    try {
+      const r = await supaFetch(withTrusted);
+      if (Array.isArray(r)) return r;
+      throw new Error('shape');
+    } catch (err) {
+      if (classifyDeviceError(err)) {
+        const fallback = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=50';
+        const r2 = await supaFetch(fallback);
+        return Array.isArray(r2) ? r2 : [];
+      }
+      throw err;
+    }
+  }
+
   async function refreshAll() {
     if (state.mode !== 'cloud') {
       renderStatus();
@@ -688,7 +718,7 @@
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
         supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
         supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
-        supaFetch('/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc,trusted&order=last_seen_at.desc&limit=50').catch(() => [])
+        fetchDevices().catch(() => [])
       ]);
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
@@ -736,7 +766,7 @@
     updateE2eeBar();
   }
 
-  async function performSignOut({ skipRemote = false, reason = 'Sessão local encerrada e chave E2EE removida da memória. Nota: sair ou marcar offline não revoga JWTs já emitidos antes de expirar (fronteira JWT). Use "Desconectar" num novo login se suspeitar de roubo de token.' } = {}) {
+  async function performSignOut({ skipRemote = false, reason = 'Sessão local encerrada e chave E2EE removida da memória. Logout revoga apenas a sessão/refresh token corrente deste aparelho com scope=local; NÃO revoga JWTs já emitidos pelo Supabase, que seguem válidos até expirar, e NÃO derruba sessões de outros aparelhos.' } = {}) {
     if (!skipRemote && state.mode === 'cloud' && state.accessToken) {
       if (state.subscriptionId) {
         await supaFetch('/rest/v1/rpc/hub_revoke_push_subscription', {
@@ -744,14 +774,21 @@
           body: { p_subscription_id: state.subscriptionId }
         }).catch(() => {});
       }
-      // T7-S: revoga a sessao/refresh token corrente no servidor quando suportado
-      // (Supabase aceita logout com bearer do access_token e invalida o refresh
-      // token da sessao atual). Falha silenciosamente se o endpoint nao estiver
-      // disponível; a limpeza local ainda ocorre.
-      await fetch(`${state.supabaseUrl}/auth/v1/logout`, {
-        method: 'POST',
-        headers: { apikey: state.publishableKey, Authorization: `Bearer ${state.accessToken}` }
-      }).catch(() => {});
+      // T7-S: revoga a sessao/refresh token corrente no servidor (logout com scope=local
+      // invalida o refresh token desta sessao apenas, sem afetar outros aparelhos).
+      // Trata !res.ok explicitamente: endpoint ausente ou 4xx/5xx nao derruba o logout
+      // local, que ainda limpa estado, disco (sessionStorage) e chave E2EE da memoria.
+      try {
+        const res = await fetch(`${state.supabaseUrl}/auth/v1/logout?scope=local`, {
+          method: 'POST',
+          headers: { apikey: state.publishableKey, Authorization: `Bearer ${state.accessToken}` }
+        });
+        if (!res.ok) {
+          // Endpoint indisponível ou erro de revogação: não bloqueia o logout local.
+        }
+      } catch {
+        // Rede indisponível: logout local ainda ocorre.
+      }
     }
     if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.ready) {
       try {

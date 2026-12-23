@@ -2,8 +2,13 @@
 -- PROPOSTA (NAO aplicada) — Tarefa 7: Push restrito por usuario (T7-P)
 -- ----------------------------------------------------------------------------
 -- Esta migração é apenas uma PROPOSTA de PR review. NAO foi aplicada em nenhum
--- banco e NAO deve ser executada sem aprovação explícita do Lucas + staging.
--- Mantida em `_propostas/` para não ser aplicada automaticamente pelo Supabase CLI.
+-- banco e NAO deve ser executada sem redesenho:
+--   * precisa de limite REAL de subscriptions ativas por usuario com falha fechada,
+--     NAO apenas guia de auditoria;
+--   * precisa de allowlist REAL de endpoints de push permitidos (ex.: domínios VAPID
+--     confiáveis) ou ficar rotulada como no-op, NAO aceitar qualquer `https://...`.
+-- NAO aplicar sem esses itens redesenhados e aprovados pelo Lucas + validação em
+-- staging descartável.
 --
 -- Motivo: `hub_register_push_subscription` (20261221) aceita qualquer endpoint
 -- `https://...` para o usuário autenticado e não há limite de subscriptions por
