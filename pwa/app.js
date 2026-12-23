@@ -237,7 +237,11 @@
     }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      throw new Error((data && (data.message || data.error || data.error_description)) || `HTTP ${res.status}`);
+      const err = new Error((data && (data.message || data.error || data.error_description)) || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.statusCode = res.status;
+      if (data && data.code) err.code = data.code;
+      throw err;
     }
     return data;
   }
@@ -684,9 +688,11 @@
   // nao existe no banco provado) -> deve fazer FALLBACK sem a coluna.
   function classifyDeviceError(err) {
     if (!err) return false;
-    const code = err.code || err.status || err.statusCode;
+    const code = err.code;
+    const status = err.status || err.statusCode;
     const msg = String((err && err.message) || err || '');
-    return code === 400 || code === 404 || code === 'PGRST204' || code === 'PGRST205'
+    return code === '42703' || code === 'PGRST204' || code === 'PGRST205'
+      || status === 400 || status === 404
       || /column .*does not exist|schema cache|not found/i.test(msg);
   }
 
@@ -718,7 +724,7 @@
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
         supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
         supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
-        fetchDevices().catch(() => [])
+        fetchDevices()
       ]);
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
