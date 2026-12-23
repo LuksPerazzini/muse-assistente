@@ -35,6 +35,7 @@
     approvals: [],
     commandsById: new Map(),
     refreshFailed: false,
+    devicesTrustedCompatFallback: false,
     onlineDesktops: [],
     selectedTargetDeviceId: '',
     events: [],
@@ -126,7 +127,9 @@
         banner.id = 'desktopTrustBanner';
         banner.className = 'warn';
         banner.textContent = `⚠️ ${untrustedList.length} desktop(s) online mas NAO confirmado(s) como confiavel: sinais deles nao sao aceitos como alvo de envio.`;
-        els.desktopSelectorWrap.insertAdjacentElement('beforebegin', banner);
+        if (typeof els.desktopSelectorWrap.insertAdjacentElement === 'function') {
+          els.desktopSelectorWrap.insertAdjacentElement('beforebegin', banner);
+        }
       } else {
         wrap.textContent = `⚠️ ${untrustedList.length} desktop(s) online mas NAO confirmado(s) como confiavel: sinais deles nao sao aceitos como alvo de envio.`;
         wrap.className = 'warn';
@@ -680,33 +683,27 @@
     }
   }
 
-  // T7-D: busca desktops com coluna trusted e, se o Supabase recusar o select (400/404
-  // por coluna ausente, ex.: banco provado sem a coluna), faz FALLBACK explícito
-  // sem `trusted` (todos considerados confiáveis para o teal existente, comportamento
-  // anterior). NUNCA falha silenciosamente com lista vazia.
-  // T7-D: classifica erro do Supabase como "coluna/schema ausente" (coluna `trusted`
-  // nao existe no banco provado) -> deve fazer FALLBACK sem a coluna.
-  function classifyDeviceError(err) {
+  // T7.3: fallback sem `trusted` SOMENTE quando o erro comprovar que a coluna `trusted`
+  // não existe no banco (Postgres 42703 ou PostgREST PGRST204 referenciando a coluna `trusted`).
+  // Status 400/404 isolado, PGRST205 ou regex genérica "not found" NÃO acionam fallback.
+  function classifyMissingTrustedColumn(err) {
     if (!err) return false;
-    const code = err.code;
-    const status = err.status || err.statusCode;
-    const msg = String((err && err.message) || err || '');
-    return code === '42703' || code === 'PGRST204' || code === 'PGRST205'
-      || status === 400 || status === 404
-      || /column .*does not exist|schema cache|not found/i.test(msg);
+    const code = String(err.code || '').trim();
+    const msg = String(err.message || '');
+    return (code === '42703' || code === 'PGRST204') && /\btrusted\b/i.test(msg);
   }
 
   async function fetchDevices() {
     const withTrusted = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc,trusted&order=last_seen_at.desc&limit=50';
     try {
       const r = await supaFetch(withTrusted);
-      if (Array.isArray(r)) return r;
-      throw new Error('shape');
+      if (Array.isArray(r)) return { devices: r, usedTrustedFallback: false };
+      throw new Error('Resposta inválida ao listar dispositivos.');
     } catch (err) {
-      if (classifyDeviceError(err)) {
+      if (classifyMissingTrustedColumn(err)) {
         const fallback = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=50';
         const r2 = await supaFetch(fallback);
-        return Array.isArray(r2) ? r2 : [];
+        return { devices: Array.isArray(r2) ? r2 : [], usedTrustedFallback: true };
       }
       throw err;
     }
@@ -720,7 +717,7 @@
       return;
     }
     try {
-      const [approvals, events, snapshots, devices] = await Promise.all([
+      const [approvals, events, snapshots, devicesRes] = await Promise.all([
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
         supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
         supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
@@ -728,13 +725,16 @@
       ]);
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
-      const devList = Array.isArray(devices) ? devices : [];
+      const devList = (devicesRes && Array.isArray(devicesRes.devices)) ? devicesRes.devices : [];
+      const usedTrustedFallback = Boolean(devicesRes && devicesRes.usedTrustedFallback);
+      state.devicesTrustedCompatFallback = usedTrustedFallback;
       const cutoff = Date.now() - 15 * 60 * 1000;
-      // T7-D: so considera confiavel para envio se trusted === true (ou campo ausente =
-      // compatibilidade com staging/banco ainda sem a coluna). Nenhum fallback silencioso.
-      state.onlineDesktops = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && (d.trusted === true || typeof d.trusted === 'undefined'));
+      // T7.3: só aceita `trusted` ausente quando o fallback comprovado acima (42703/PGRST204 da coluna trusted) aconteceu.
+      // Se a query com `trusted` funcionou, exige estritamente `d.trusted === true`.
+      const isEligibleTrusted = (d) => (usedTrustedFallback ? true : d.trusted === true);
+      state.onlineDesktops = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && isEligibleTrusted(d));
       state.allDevices = devList;
-      state.untrustedOnlineDevices = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && typeof d.trusted !== 'undefined' && d.trusted !== true);
+      state.untrustedOnlineDevices = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && !isEligibleTrusted(d));
       state.commandsById = new Map();
       const cmdIds = state.approvals.map((a) => a && a.command_id).filter(Boolean);
       if (cmdIds.length > 0) {
@@ -754,7 +754,11 @@
       await renderApprovals();
       await renderTimeline();
     } catch (err) {
+      state.devicesTrustedCompatFallback = false;
+      state.onlineDesktops = [];
+      state.selectedTargetDeviceId = '';
       state.refreshFailed = true;
+      renderDesktopSelector();
       await renderApprovals();
       showBanner(`Erro ao atualizar dados: ${core.scrubSensitiveText(err.message, 120)}`, true);
     }

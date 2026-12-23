@@ -42,8 +42,8 @@ function createApprovalDomHarness({ fetchImpl }) {
         listeners.get(ev).push(fn);
       },
       dispatchEvent: (evObj) => {
-        if (evObj.type === 'click' && el.disabled) return;
-        for (const fn of listeners.get(evObj.type) || []) fn(evObj);
+        if (evObj.type === 'click' && el.disabled) return Promise.resolve();
+        return Promise.all((listeners.get(evObj.type) || []).map((fn) => fn(evObj)));
       },
       append: (...nodes) => { children.push(...nodes); },
       appendChild: (node) => { children.push(node); return node; },
@@ -115,8 +115,8 @@ function createApprovalDomHarness({ fetchImpl }) {
     elements.get('loginEmail').value = 'lucas@example.invalid';
     elements.get('loginPassword').value = 'fake';
     elements.get('e2eePass').value = e2ee;
-    elements.get('loginForm').dispatchEvent({ type: 'submit', preventDefault: () => {} });
-    await flush(50);
+    await elements.get('loginForm').dispatchEvent({ type: 'submit', preventDefault: () => {} });
+    await flush(15);
   };
   return { elements, findAll, collectText, login };
 }
@@ -156,7 +156,7 @@ test('Tarefa 2.1 & 2.3: hash ausente, busca de comando falhando, params vazio, s
   const h = createApprovalDomHarness({
     fetchImpl: async (url) => {
       if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt', refresh_token: 'rt' }) };
-      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc }] };
+      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc, trusted: true }] };
       if (url.includes('/rest/v1/approvals')) return { ok: true, status: 200, json: async () => apps };
       if (url.includes('/rest/v1/commands')) return { ok: true, status: 200, json: async () => cmds };
       return { ok: true, status: 200, json: async () => [] };
@@ -179,7 +179,7 @@ test('Tarefa 2.1 & 2.3: hash ausente, busca de comando falhando, params vazio, s
   const hErr = createApprovalDomHarness({
     fetchImpl: async (url) => {
       if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt', refresh_token: 'rt' }) };
-      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc }] };
+      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc, trusted: true }] };
       if (url.includes('/rest/v1/approvals')) return { ok: true, status: 200, json: async () => [apps[4]] };
       if (url.includes('/rest/v1/commands')) return { ok: false, status: 500, json: async () => ({ message: 'db error' }) };
       return { ok: true, status: 200, json: async () => [] };
@@ -312,7 +312,7 @@ test('Tarefa 2.1: default-deny (credentials.rotate/unknown/bulk/campo vazio), bi
   const h = createApprovalDomHarness({
     fetchImpl: async (url, opts) => {
       if (url.includes('/auth/v1/token')) return { ok: true, status: 200, json: async () => ({ access_token: 'jwt', refresh_token: 'rt' }) };
-      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc }] };
+      if (url.includes('/rest/v1/devices')) return { ok: true, status: 200, json: async () => [{ id: 'd1', name: 'PC', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: seedEnc, trusted: true }] };
       if (url.includes('/rest/v1/approvals')) {
         if (failApprovalsRefresh) return { ok: false, status: 503, json: async () => ({ message: 'service unavailable' }) };
         return { ok: true, status: 200, json: async () => apps };
@@ -365,8 +365,8 @@ test('Tarefa 2.1: default-deny (credentials.rotate/unknown/bulk/campo vazio), bi
 
   // Erro no refreshAll -> re-renderiza cards desabilitando até o card 6 que estava previamente habilitado!
   failApprovalsRefresh = true;
-  h.elements.get('refreshBtn').dispatchEvent({ type: 'click' });
-  await flush(60);
+  await h.elements.get('refreshBtn').dispatchEvent({ type: 'click' });
+  await flush(15);
   const cardsAfterErr = h.elements.get('approvalsList').children;
   const approve6AfterErr = h.findAll(cardsAfterErr[6], (n) => n.dataset && n.dataset.action === 'approve')[0];
   assert.equal(approve6AfterErr.disabled, true, 'Erro de refresh deve desabilitar card previamente habilitado');

@@ -169,7 +169,7 @@ test('Tarefa 3 (Bootstrap E2EE + Chave errada + Seletor multi-desktop/stale + Lo
 
   // 1) Primeiro uso SEM amostra E2EE (desktop sem seed, 0 aprovações, 0 eventos):
   // NÃO libera como validada e bloqueia envio
-  currentDevices = [{ id: desk1, name: 'PC Sem Seed', status: 'online', last_seen_at: nowIso, e2ee_check_enc: '' }];
+  currentDevices = [{ id: desk1, name: 'PC Sem Seed', status: 'online', last_seen_at: nowIso, e2ee_check_enc: '', trusted: true }];
   const { byId, sessionMap } = bootPwaApp({ fetchImpl });
 
   byId.get('cfgUrl').value = 'https://gzihhrnebuzvsbicqnyf.supabase.co';
@@ -187,7 +187,7 @@ test('Tarefa 3 (Bootstrap E2EE + Chave errada + Seletor multi-desktop/stale + Lo
   assert.equal(submitCalls.length, 0, 'envio deve ser bloqueado quando E2EE não está validada');
 
   // 2) Desktop publica seed legítimo (e2ee_check_enc) -> chave errada continua bloqueada
-  currentDevices = [{ id: desk1, name: 'PC Principal', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc }];
+  currentDevices = [{ id: desk1, name: 'PC Principal', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }];
   await byId.get('refreshBtn').trigger('click');
 
   byId.get('e2eeUnlockInput').value = wrongSecret;
@@ -241,8 +241,8 @@ test('Tarefa 3 (Bootstrap E2EE + Chave errada + Seletor multi-desktop/stale + Lo
 
   // 5) 0 desktops online (apenas stale/offline) -> bloqueia sem chamar RPC
   currentDevices = [
-    { id: desk1, name: 'PC Stale', status: 'online', last_seen_at: staleIso, e2ee_check_enc: seedEnc },
-    { id: desk2, name: 'PC Off', status: 'offline', last_seen_at: nowIso, e2ee_check_enc: seedEnc }
+    { id: desk1, name: 'PC Stale', status: 'online', last_seen_at: staleIso, e2ee_check_enc: seedEnc, trusted: true },
+    { id: desk2, name: 'PC Off', status: 'offline', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }
   ];
   await byId.get('refreshBtn').trigger('click');
   const beforeZero = submitCalls.length;
@@ -253,8 +253,8 @@ test('Tarefa 3 (Bootstrap E2EE + Chave errada + Seletor multi-desktop/stale + Lo
 
   // 6) Múltiplos desktops online (>1) -> exige escolha explícita; após escolher, envia para o escolhido
   currentDevices = [
-    { id: desk1, name: 'PC Escritório', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc },
-    { id: desk2, name: 'PC Casa', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc }
+    { id: desk1, name: 'PC Escritório', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true },
+    { id: desk2, name: 'PC Casa', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }
   ];
   await byId.get('refreshBtn').trigger('click');
   assert.equal(byId.get('desktopSelectorWrap').classList.contains('hidden'), false, 'seletor deve ficar visível com >1 desktop');
@@ -272,8 +272,8 @@ test('Tarefa 3 (Bootstrap E2EE + Chave errada + Seletor multi-desktop/stale + Lo
 
   // 7) Desktop selecionado fica stale/offline -> bloqueia sem fallback silencioso para outro desktop
   currentDevices = [
-    { id: desk1, name: 'PC Escritório', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc },
-    { id: desk2, name: 'PC Casa', status: 'online', last_seen_at: staleIso, e2ee_check_enc: seedEnc }
+    { id: desk1, name: 'PC Escritório', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true },
+    { id: desk2, name: 'PC Casa', status: 'online', last_seen_at: staleIso, e2ee_check_enc: seedEnc, trusted: true }
   ];
   // Simula usuário clicando Enviar antes mesmo do refresh limpar, mas com targetDeviceSelect apontando para desk2 que ficou stale após refresh
   await byId.get('refreshBtn').trigger('click');

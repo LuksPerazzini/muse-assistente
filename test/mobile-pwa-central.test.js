@@ -57,9 +57,9 @@ function createAppVmHarness({ hostname = '127.0.0.1', fetchImpl = null, speechRe
         listeners.get(ev).push(fn);
       },
       dispatchEvent: (evObj) => {
-        if (evObj.type === 'click' && el.disabled) return;
+        if (evObj.type === 'click' && el.disabled) return Promise.resolve();
         const list = listeners.get(evObj.type) || [];
-        for (const fn of list) fn(evObj);
+        return Promise.all(list.map((fn) => fn(evObj)));
       },
       append: (...nodes) => { children.push(...nodes); },
       appendChild: (node) => { children.push(node); return node; },
@@ -161,8 +161,8 @@ function createAppVmHarness({ hostname = '127.0.0.1', fetchImpl = null, speechRe
     elements.get('loginEmail').value = email;
     elements.get('loginPassword').value = password;
     elements.get('e2eePass').value = e2ee;
-    elements.get('loginForm').dispatchEvent({ type: 'submit', preventDefault: () => {} });
-    await flushMicrotasks(40);
+    await elements.get('loginForm').dispatchEvent({ type: 'submit', preventDefault: () => {} });
+    await flushMicrotasks(15);
   }
 
   return { sandbox, elements, localStore, sessionStore, findAll, collectAllText, loginViaDom };
@@ -190,7 +190,7 @@ test('PWA Rev-8: editar texto após ditado (mesmo com confiança alta 0.95) inva
         return { ok: true, status: 200, json: async () => [{ id: 'ev-1', source: 'hub', title_enc: sampleEnc, safe_summary_enc: sampleEnc }] };
       }
       if (url.includes('/rest/v1/devices')) {
-        return { ok: true, status: 200, json: async () => [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC Teste', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: sampleEnc }] };
+        return { ok: true, status: 200, json: async () => [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC Teste', status: 'online', last_seen_at: new Date().toISOString(), e2ee_check_enc: sampleEnc, trusted: true }] };
       }
       if (url.includes('/rest/v1/rpc/')) {
         rpcCalls.push({ url, body: JSON.parse(opts.body) });
@@ -602,8 +602,8 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
           ok: true,
           status: 200,
           json: async () => [
-            { id: dev1, name: 'PC Escritorio', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc },
-            { id: dev2, name: 'Notebook Casa', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc }
+            { id: dev1, name: 'PC Escritorio', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true },
+            { id: dev2, name: 'Notebook Casa', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }
           ]
         };
       }
