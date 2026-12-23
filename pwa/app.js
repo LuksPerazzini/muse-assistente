@@ -37,9 +37,15 @@
     refreshFailed: false,
     devicesTrustedCompatFallback: false,
     onlineDesktops: [],
+    untrustedOnlineDevices: [],
+    allDevices: [],
     selectedTargetDeviceId: '',
     events: [],
     inFlightApprovals: new Set(),
+    sessionGen: 0,
+    refreshGen: 0,
+    approvalsRenderGen: 0,
+    timelineRenderGen: 0,
     waitingSw: null,
     commandOrigin: 'text', // 'text' | 'voice'
     voiceConfidence: null,
@@ -310,8 +316,9 @@
   }
 
   async function renderApprovals() {
-    els.approvalsList.textContent = '';
+    const myGen = ++state.approvalsRenderGen;
     if (!state.approvals.length) {
+      els.approvalsList.textContent = '';
       const empty = document.createElement('div');
       empty.className = 'muted';
       empty.textContent = 'Nenhuma aprovação pendente no momento.';
@@ -319,6 +326,7 @@
       return;
     }
 
+    const builtCards = [];
     for (const app of state.approvals) {
       const card = document.createElement('div');
       card.className = 'item-card';
@@ -334,6 +342,7 @@
       head.append(title, pill);
 
       const dec = await core.decryptE2eeV2(app.summary_enc || '', state.e2eeSecret);
+      if (myGen !== state.approvalsRenderGen) return;
       // Em modo cloud:
       // 1) resumo plaintext (não cifrado em e2ee:v2) NUNCA é aprovável;
       // 2) paramsHashOk é FAIL-CLOSED: erro de busca do comando, params_enc vazio, hash ausente/divergente
@@ -367,6 +376,7 @@
           paramsWarning = '⚠️ params_enc ausente ou não cifrado em e2ee:v2 — aprovação bloqueada.';
         } else {
           const decParams = await core.decryptE2eeV2(linkedCmd.params_enc, state.e2eeSecret);
+          if (myGen !== state.approvalsRenderGen) return;
           if (!decParams.ok || !decParams.encrypted) {
             paramsHashOk = false;
             paramsWarning = '⚠️ Não foi possível decifrar params_enc do comando — aprovação bloqueada.';
@@ -374,6 +384,7 @@
             try {
               const parsed = JSON.parse(decParams.text);
               const recomputed = await core.sha256Hex(core.stableStringify(parsed));
+              if (myGen !== state.approvalsRenderGen) return;
               if (recomputed !== cmdHash) {
                 paramsHashOk = false;
                 paramsWarning = '⚠️ Divergência entre parâmetros decifrados e params_hash aprovado — bloqueado.';
@@ -503,17 +514,24 @@
 
       actions.append(btnApprove, btnReject, btnFix);
       card.append(actions);
+      builtCards.push(card);
+    }
+    if (myGen !== state.approvalsRenderGen) return;
+    els.approvalsList.textContent = '';
+    for (const card of builtCards) {
       els.approvalsList.appendChild(card);
     }
   }
 
   async function renderTimeline() {
-    els.timelineList.textContent = '';
+    const myGen = ++state.timelineRenderGen;
     const filtered = await core.filterTimelineEvents(state.events, {
       source: state.timelineFilter,
       limit: 40,
       e2eeSecret: state.e2eeSecret
     });
+    if (myGen !== state.timelineRenderGen) return;
+    els.timelineList.textContent = '';
     if (!filtered.length) {
       const empty = document.createElement('div');
       empty.className = 'muted';
@@ -731,6 +749,34 @@
     }
   }
 
+  async function resetSessionUiAndState() {
+    state.e2eeSecret = '';
+    state.e2eeVerified = false;
+    state.statusSnapshot = null;
+    state.approvals = [];
+    state.events = [];
+    state.commandsById = new Map();
+    state.devicesTrustedCompatFallback = false;
+    state.onlineDesktops = [];
+    state.untrustedOnlineDevices = [];
+    state.allDevices = [];
+    state.selectedTargetDeviceId = '';
+    state.refreshFailed = false;
+    state.inFlightApprovals.clear();
+    resetVoiceState();
+    if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
+    if (els.cmdInput) els.cmdInput.value = '';
+    if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
+    if (els.approvalsList && typeof els.approvalsList.querySelectorAll === 'function') {
+      els.approvalsList.querySelectorAll('input, textarea').forEach((inp) => { inp.value = ''; });
+    }
+    renderDesktopSelector();
+    renderStatus();
+    await renderApprovals();
+    await renderTimeline();
+    updateE2eeBar();
+  }
+
   async function refreshAll() {
     if (state.mode !== 'cloud') {
       renderStatus();
@@ -738,6 +784,13 @@
       await renderTimeline();
       return;
     }
+    const mySessionGen = state.sessionGen;
+    const myRefreshGen = ++state.refreshGen;
+    const isStale = () => (
+      mySessionGen !== state.sessionGen ||
+      myRefreshGen !== state.refreshGen ||
+      state.mode !== 'cloud'
+    );
     try {
       const [approvals, events, snapshots, devicesRes] = await Promise.all([
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
@@ -745,8 +798,23 @@
         supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
         fetchDevices()
       ]);
-      state.approvals = Array.isArray(approvals) ? approvals : [];
-      state.events = Array.isArray(events) ? events : [];
+      if (isStale()) return;
+      const nextApprovals = Array.isArray(approvals) ? approvals : [];
+      const nextEvents = Array.isArray(events) ? events : [];
+      const nextCommandsById = new Map();
+      const cmdIds = nextApprovals.map((a) => a && a.command_id).filter(Boolean);
+      if (cmdIds.length > 0) {
+        const cmds = await supaFetch(`/rest/v1/commands?id=in.(${cmdIds.join(',')})&select=id,tool,params_enc,params_hash`).catch(() => []);
+        if (isStale()) return;
+        if (Array.isArray(cmds)) {
+          for (const c of cmds) {
+            if (c && c.id) nextCommandsById.set(c.id, c);
+          }
+        }
+      }
+      if (isStale()) return;
+      state.approvals = nextApprovals;
+      state.events = nextEvents;
       const devList = (devicesRes && Array.isArray(devicesRes.devices)) ? devicesRes.devices : [];
       const usedTrustedFallback = Boolean(devicesRes && devicesRes.usedTrustedFallback);
       state.devicesTrustedCompatFallback = usedTrustedFallback;
@@ -757,34 +825,30 @@
       state.onlineDesktops = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && isEligibleTrusted(d));
       state.allDevices = devList;
       state.untrustedOnlineDevices = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && !isEligibleTrusted(d));
-      state.commandsById = new Map();
-      const cmdIds = state.approvals.map((a) => a && a.command_id).filter(Boolean);
-      if (cmdIds.length > 0) {
-        const cmds = await supaFetch(`/rest/v1/commands?id=in.(${cmdIds.join(',')})&select=id,tool,params_enc,params_hash`).catch(() => []);
-        if (Array.isArray(cmds)) {
-          for (const c of cmds) {
-            if (c && c.id) state.commandsById.set(c.id, c);
-          }
-        }
-      }
-      if (Array.isArray(snapshots) && snapshots[0]) {
-        state.statusSnapshot = snapshots[0];
-      }
+      state.commandsById = nextCommandsById;
+      state.statusSnapshot = (Array.isArray(snapshots) && snapshots[0]) ? snapshots[0] : null;
       state.refreshFailed = false;
       renderDesktopSelector();
       renderStatus();
       await renderApprovals();
+      if (isStale()) return;
       await renderTimeline();
     } catch (err) {
+      if (isStale()) return;
       state.devicesTrustedCompatFallback = false;
       state.onlineDesktops = [];
       state.untrustedOnlineDevices = [];
       state.allDevices = [];
+      state.events = [];
+      state.commandsById = new Map();
       state.selectedTargetDeviceId = '';
       if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
       state.refreshFailed = true;
       renderDesktopSelector();
       await renderApprovals();
+      if (isStale()) return;
+      await renderTimeline();
+      if (isStale()) return;
       showBanner(`Erro ao atualizar dados: ${core.scrubSensitiveText(err.message, 120)}`, true);
     }
   }
@@ -802,11 +866,42 @@
   }
 
   async function performSignOut({ skipRemote = false, reason = 'Sessão local encerrada e chave E2EE removida da memória. Logout revoga apenas a sessão/refresh token corrente deste aparelho com scope=local; NÃO revoga JWTs já emitidos pelo Supabase, que seguem válidos até expirar, e NÃO derruba sessões de outros aparelhos.' } = {}) {
-    if (!skipRemote && state.mode === 'cloud' && state.accessToken) {
-      if (state.subscriptionId) {
-        await supaFetch('/rest/v1/rpc/hub_revoke_push_subscription', {
+    const shouldRemoteLogout = !skipRemote && state.mode === 'cloud' && Boolean(state.accessToken);
+    const prevUrl = state.supabaseUrl;
+    const prevKey = state.publishableKey;
+    const prevToken = state.accessToken;
+    const prevSubId = state.subscriptionId;
+
+    // T8.1: invalida imediatamente qualquer refresh/render em voo ANTES de aguardar rede.
+    state.sessionGen += 1;
+    state.refreshGen += 1;
+    state.mode = 'offline';
+    state.accessToken = '';
+    state.refreshToken = '';
+    state.subscriptionId = '';
+    if (els.loginPassword) els.loginPassword.value = '';
+    if (els.e2eePass) els.e2eePass.value = '';
+    clearSessionStorage();
+    await resetSessionUiAndState();
+    els.authCard.classList.remove('hidden');
+    els.mainArea.classList.add('hidden');
+    els.bottomNav.classList.add('hidden');
+    els.refreshBtn.classList.add('hidden');
+    els.connDot.classList.remove('online');
+    els.modeBadge.textContent = 'Offline';
+    els.modeBadge.className = 'pill';
+    showBanner(reason);
+
+    if (shouldRemoteLogout) {
+      if (prevSubId) {
+        await fetch(`${prevUrl}/rest/v1/rpc/hub_revoke_push_subscription`, {
           method: 'POST',
-          body: { p_subscription_id: state.subscriptionId }
+          headers: {
+            apikey: prevKey,
+            Authorization: `Bearer ${prevToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ p_subscription_id: prevSubId })
         }).catch(() => {});
       }
       // T7-S: revoga a sessao/refresh token corrente no servidor (logout com scope=local
@@ -814,9 +909,9 @@
       // Trata !res.ok explicitamente: endpoint ausente ou 4xx/5xx nao derruba o logout
       // local, que ainda limpa estado, disco (sessionStorage) e chave E2EE da memoria.
       try {
-        const res = await fetch(`${state.supabaseUrl}/auth/v1/logout?scope=local`, {
+        const res = await fetch(`${prevUrl}/auth/v1/logout?scope=local`, {
           method: 'POST',
-          headers: { apikey: state.publishableKey, Authorization: `Bearer ${state.accessToken}` }
+          headers: { apikey: prevKey, Authorization: `Bearer ${prevToken}` }
         });
         if (!res.ok) {
           // Endpoint indisponível ou erro de revogação: não bloqueia o logout local.
@@ -832,33 +927,6 @@
         if (sub) await sub.unsubscribe();
       } catch {}
     }
-    state.accessToken = '';
-    state.refreshToken = '';
-    state.e2eeSecret = '';
-    state.e2eeVerified = false;
-    state.subscriptionId = '';
-    state.mode = 'offline';
-    state.approvals = [];
-    state.events = [];
-    state.commandsById = new Map();
-    state.devicesTrustedCompatFallback = false;
-    state.onlineDesktops = [];
-    state.untrustedOnlineDevices = [];
-    state.allDevices = [];
-    state.selectedTargetDeviceId = '';
-    state.refreshFailed = false;
-    if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
-    renderDesktopSelector();
-    clearSessionStorage();
-    els.authCard.classList.remove('hidden');
-    els.mainArea.classList.add('hidden');
-    els.bottomNav.classList.add('hidden');
-    els.refreshBtn.classList.add('hidden');
-    els.connDot.classList.remove('online');
-    els.modeBadge.textContent = 'Offline';
-    els.modeBadge.className = 'pill';
-    updateE2eeBar();
-    showBanner(reason);
   }
 
   async function handleSavePushPrefs() {
@@ -907,6 +975,8 @@
   }
 
   function collectEncryptedSamples() {
+    // T8.1: nunca permite usar amostras stale (approvals/events/devices) para destrancar E2EE após falha de refresh ou fora de cloud.
+    if (state.refreshFailed || state.mode !== 'cloud') return [];
     const out = [];
     for (const d of state.allDevices || []) {
       if (d && core.isValidE2eeV2Format(d.e2ee_check_enc)) out.push(d.e2ee_check_enc);
@@ -985,24 +1055,33 @@
         showBanner('Falha no login. Confira e-mail, senha e configuração do projeto.', true);
         return;
       }
+      const rawE2ee = els.e2eePass ? els.e2eePass.value.trim() : '';
+      els.loginPassword.value = '';
+      if (els.e2eePass) els.e2eePass.value = '';
+      state.sessionGen += 1;
+      state.refreshGen += 1;
+      const loginSessionGen = state.sessionGen;
       state.supabaseUrl = check.supabaseUrl;
       state.publishableKey = check.publishableKey;
       state.accessToken = data.access_token;
       state.refreshToken = data.refresh_token || '';
-      const rawE2ee = els.e2eePass ? els.e2eePass.value.trim() : '';
-      els.loginPassword.value = '';
-      if (els.e2eePass) els.e2eePass.value = '';
+      await resetSessionUiAndState();
+      if (loginSessionGen !== state.sessionGen) return;
       try { localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify({ url: check.supabaseUrl, key: check.publishableKey })); } catch {}
       persistSession();
       enterApp('cloud');
       await refreshAll();
+      if (loginSessionGen !== state.sessionGen || state.mode !== 'cloud') return;
+      if (state.refreshFailed) return;
       if (rawE2ee) {
         const ver = await core.verifyE2eeSecretAgainstSamples(rawE2ee, collectEncryptedSamples());
+        if (loginSessionGen !== state.sessionGen || state.mode !== 'cloud') return;
         if (ver.ok && ver.verifiedByRecord) {
           state.e2eeSecret = rawE2ee;
           state.e2eeVerified = true;
           updateE2eeBar();
           await renderApprovals();
+          if (loginSessionGen !== state.sessionGen || state.mode !== 'cloud') return;
           await renderTimeline();
         } else {
           state.e2eeSecret = '';
