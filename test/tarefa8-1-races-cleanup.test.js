@@ -783,3 +783,279 @@ test('T8.1.1 (app.js real): double-submit de login não mistura contas e voz em 
   assert.equal(byId.get('cmdInput').value, '', 'resultado tardio de voz não pode escrever após sign-out');
   assert.equal(byId.get('voiceHint').textContent, '', 'resultado tardio de voz não pode alterar voiceHint após sign-out');
 });
+
+test('T8.1.2 (app.js real): lock E2EE durante refresh de token não invalida sessão nem descarta rotação de token', async () => {
+  const secret = 'Chave-LockRefresh-8121';
+  const seedEnc = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const nowIso = new Date().toISOString();
+  const refreshGate = deferred();
+  let expiredJwt1 = false;
+
+  const { byId, sessionMap } = bootRealPwaApp({
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-1', refresh_token: 'rt-1' }; } };
+      }
+      if (u.includes('/auth/v1/token?grant_type=refresh_token')) {
+        await refreshGate.promise;
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-2', refresh_token: 'rt-2' }; } };
+      }
+      if (expiredJwt1 && init.headers && init.headers.Authorization === 'Bearer jwt-1') {
+        return { ok: false, status: 401, async json() { return { message: 'jwt expired' }; } };
+      }
+      if (u.includes('/rest/v1/devices?')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC Renovado', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }];
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  await loginStaging(byId, 'staging@example.invalid', secret);
+  assert.match(byId.get('e2eeStatusPill').textContent, /verificado/i);
+
+  expiredJwt1 = true;
+  const inFlightRefresh = byId.get('refreshBtn').triggerFireAndForget('click');
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Lock E2EE enquanto o refresh_token está em voo
+  await byId.get('e2eeLockBtn').trigger('click');
+  assert.match(byId.get('e2eeStatusPill').textContent, /trancado/i);
+
+  // Libera o refresh_token: sessão deve continuar Hub Online com rt-2 persistido
+  refreshGate.resolve();
+  await inFlightRefresh;
+
+  assert.equal(byId.get('modeBadge').textContent, 'Hub Online', 'lock não pode derrubar sessão durante refresh de token');
+  const savedSess = JSON.parse(sessionMap.get('muse_pwa_session_v2') || '{}');
+  assert.equal(savedSess.refreshToken, 'rt-2', 'rotação rt-2 deve ser preservada após lock');
+  assert.equal(byId.get('targetDeviceSelect').value, '11111111-1111-4111-8111-111111111111');
+  assert.match(byId.get('e2eeStatusPill').textContent, /trancado/i, 'E2EE deve continuar trancado');
+});
+
+test('T8.1.2 (app.js real): lock E2EE durante decisão de aprovação e durante envio de comando mostra resultado confirmado e atualiza tela', async () => {
+  const secret = 'Chave-LockDecide-8122';
+  const seedEnc = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const nowIso = new Date().toISOString();
+  const cmdId = '12121212-1212-4121-8121-121212121212';
+  const params = { toEmail: 'ok@example.invalid', subject: 'Aprovar Durante Lock', body: 'ok' };
+  const hash = await pwaCore.sha256Hex(pwaCore.stableStringify(params));
+  const sumEnc = await pwaCore.encryptE2eeV2('Enviar Gmail | Para: ok@example.invalid | Assunto: Aprovar Durante Lock', secret);
+  const paramsEnc = await pwaCore.encryptE2eeV2(JSON.stringify(params), secret);
+
+  let approvalPending = true;
+  const decideGate = deferred();
+  const sendGate = deferred();
+
+  const { byId } = bootRealPwaApp({
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-1', refresh_token: 'rt-1' }; } };
+      }
+      if (u.includes('/rest/v1/approvals?')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return approvalPending
+              ? [{ id: '34343434-3434-4343-8343-343434343434', command_id: cmdId, tool: 'gmail.send_mail', risk_level: 'medium', params_hash: hash, summary_enc: sumEnc }]
+              : [];
+          }
+        };
+      }
+      if (u.includes('/rest/v1/commands?')) {
+        return { ok: true, status: 200, async json() { return [{ id: cmdId, tool: 'gmail.send_mail', params_hash: hash, params_enc: paramsEnc }]; } };
+      }
+      if (u.includes('/rest/v1/rpc/hub_decide_approval')) {
+        await decideGate.promise;
+        approvalPending = false;
+        return { ok: true, status: 200, async json() { return { ok: true }; } };
+      }
+      if (u.includes('/rest/v1/rpc/hub_submit_command')) {
+        await sendGate.promise;
+        return { ok: true, status: 200, async json() { return { ok: true }; } };
+      }
+      if (u.includes('/rest/v1/devices?')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }];
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  await loginStaging(byId, 'staging@example.invalid', secret);
+  const approveBtns = findAll(byId.get('approvalsList'), (n) => n.dataset && n.dataset.action === 'approve');
+  assert.equal(approveBtns.length, 1);
+  assert.equal(approveBtns[0].disabled, false);
+
+  // Dispara aprovação e tranca E2EE enquanto RPC está em voo
+  const decidePromise = approveBtns[0].triggerFireAndForget('click');
+  await new Promise((r) => setTimeout(r, 15));
+  await byId.get('e2eeLockBtn').trigger('click');
+
+  decideGate.resolve();
+  await decidePromise;
+
+  assert.match(byId.get('feedbackBanner').textContent, /Decisão registrada/i, 'resultado de decisão não pode ser silencioso após lock');
+  assert.match(collectText(byId.get('approvalsList')), /Nenhuma aprovação pendente/i, 'tela deve atualizar e remover card já decidido');
+
+  // Destranca novamente para testar envio de comando com lock em voo
+  byId.get('e2eeUnlockInput').value = secret;
+  await byId.get('e2eeUnlockBtn').trigger('click');
+  assert.match(byId.get('e2eeStatusPill').textContent, /verificado/i);
+
+  byId.get('cmdInput').value = 'Verificar status do projeto';
+  const sendPromise = byId.get('cmdSendBtn').triggerFireAndForget('click');
+  await new Promise((r) => setTimeout(r, 15));
+  await byId.get('e2eeLockBtn').trigger('click');
+
+  sendGate.resolve();
+  await sendPromise;
+
+  assert.equal(byId.get('cmdInput').value, '', 'cmdInput limpo após confirmação do servidor');
+  assert.match(byId.get('feedbackBanner').textContent, /Comando cifrado enviado/i, 'resultado de envio não pode ser silencioso após lock');
+});
+
+test('T8.1.2 (app.js real): 401 concorrente em Promise.all faz dedup de refresh_token com mock estrito de rotação/reuse', async () => {
+  const secret = 'Chave-DedupRefresh-8123';
+  const seedEnc = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const nowIso = new Date().toISOString();
+
+  let currentRefreshToken = 'rt-1';
+  let currentAccessToken = 'jwt-1';
+  let expiredJwt1 = false;
+  let refreshTokenCalls = 0;
+  let reuseDetected = false;
+  const usedRefreshTokens = new Set();
+
+  const { byId, sessionMap } = bootRealPwaApp({
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-1', refresh_token: 'rt-1' }; } };
+      }
+      if (u.includes('/auth/v1/token?grant_type=refresh_token')) {
+        refreshTokenCalls += 1;
+        const body = JSON.parse(init.body || '{}');
+        // Simula latência de rede para garantir concorrência dos 4 requests do Promise.all
+        await new Promise((r) => setTimeout(r, 20));
+        if (usedRefreshTokens.has(body.refresh_token) || body.refresh_token !== currentRefreshToken) {
+          reuseDetected = true;
+          return { ok: false, status: 400, async json() { return { error: 'invalid_grant', message: 'refresh token reuse detected' }; } };
+        }
+        usedRefreshTokens.add(body.refresh_token);
+        currentRefreshToken = 'rt-2';
+        currentAccessToken = 'jwt-2';
+        return { ok: true, status: 200, async json() { return { access_token: currentAccessToken, refresh_token: currentRefreshToken }; } };
+      }
+      if (expiredJwt1 && init.headers && init.headers.Authorization === 'Bearer jwt-1') {
+        return { ok: false, status: 401, async json() { return { message: 'jwt expired' }; } };
+      }
+      if (u.includes('/rest/v1/devices?')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC Dedup', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }];
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  await loginStaging(byId, 'staging@example.invalid', secret);
+  expiredJwt1 = true;
+
+  // Dispara refreshAll -> Promise.all com 4 chamadas simultâneas que todas levam 401
+  await byId.get('refreshBtn').trigger('click');
+
+  assert.equal(refreshTokenCalls, 1, '401 concorrente em Promise.all deve disparar EXATAMENTE 1 refresh_token');
+  assert.equal(reuseDetected, false, 'nenhum refresh token pode ser reutilizado');
+  assert.equal(byId.get('modeBadge').textContent, 'Hub Online', 'sessão renovada não pode ser derrubada');
+  assert.equal(byId.get('targetDeviceSelect').value, '11111111-1111-4111-8111-111111111111');
+  const savedSess = JSON.parse(sessionMap.get('muse_pwa_session_v2') || '{}');
+  assert.equal(savedSess.refreshToken, 'rt-2');
+});
+
+test('T8.1.2 (app.js real): anti-double-send no comando e anti-double-unlock no E2EE', async () => {
+  const secret = 'Chave-DoubleGuard-8124';
+  const seedEnc = await pwaCore.encryptE2eeV2('muse-e2ee-v2-seed', secret);
+  const nowIso = new Date().toISOString();
+  let submitCalls = 0;
+  let verifyCalls = 0;
+  let verifyGate = null;
+  const submitGate = deferred();
+
+  const wrappedCore = {
+    ...pwaCore,
+    async verifyE2eeSecretAgainstSamples(sec, samples) {
+      verifyCalls += 1;
+      if (verifyGate) await verifyGate.promise;
+      return pwaCore.verifyE2eeSecretAgainstSamples(sec, samples);
+    }
+  };
+
+  const { byId } = bootRealPwaApp({
+    coreOverride: wrappedCore,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/auth/v1/token?grant_type=password')) {
+        return { ok: true, status: 200, async json() { return { access_token: 'jwt-1', refresh_token: 'rt-1' }; } };
+      }
+      if (u.includes('/rest/v1/rpc/hub_submit_command')) {
+        submitCalls += 1;
+        await submitGate.promise;
+        return { ok: true, status: 200, async json() { return { ok: true }; } };
+      }
+      if (u.includes('/rest/v1/devices?')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: '11111111-1111-4111-8111-111111111111', name: 'PC', status: 'online', last_seen_at: nowIso, e2ee_check_enc: seedEnc, trusted: true }];
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; } };
+    }
+  });
+
+  await loginStaging(byId, 'staging@example.invalid', '');
+  assert.match(byId.get('e2eeStatusPill').textContent, /trancado/i);
+
+  // Double-unlock: dois cliques simultâneos enquanto verify está em voo
+  verifyGate = deferred();
+  byId.get('e2eeUnlockInput').value = secret;
+  const u1 = byId.get('e2eeUnlockBtn').triggerFireAndForget('click');
+  // Simula segundo toque imediato (inclusive com input alterado/limpo)
+  byId.get('e2eeUnlockInput').value = '';
+  const u2 = byId.get('e2eeUnlockBtn').triggerFireAndForget('click');
+  verifyGate.resolve();
+  await Promise.all([u1, u2]);
+
+  assert.equal(verifyCalls, 1, 'segundo toque em unlock deve ser ignorado enquanto primeiro está em voo');
+  assert.match(byId.get('e2eeStatusPill').textContent, /verificado/i, 'double-unlock não pode trancar unlock válido');
+
+  // Double-send: dois cliques simultâneos em cmdSendBtn enquanto primeiro RPC está em voo
+  byId.get('cmdInput').value = 'Executar tarefa única';
+  const s1 = byId.get('cmdSendBtn').triggerFireAndForget('click');
+  const s2 = byId.get('cmdSendBtn').triggerFireAndForget('click');
+  await new Promise((r) => setTimeout(r, 15));
+  submitGate.resolve();
+  await Promise.all([s1, s2]);
+
+  assert.equal(submitCalls, 1, 'double-send deve disparar EXATAMENTE 1 RPC hub_submit_command');
+});

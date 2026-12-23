@@ -42,7 +42,11 @@
     selectedTargetDeviceId: '',
     events: [],
     inFlightApprovals: new Set(),
+    inFlightSendCommand: false,
+    inFlightUnlock: false,
+    inFlightTokenRefresh: null,
     sessionGen: 0,
+    e2eeGen: 0,
     refreshGen: 0,
     approvalsRenderGen: 0,
     timelineRenderGen: 0,
@@ -231,27 +235,39 @@
 
   async function refreshSessionToken(expectedSessionGen) {
     const mySessionGen = expectedSessionGen !== undefined ? expectedSessionGen : state.sessionGen;
+    if (mySessionGen !== state.sessionGen) return false;
+    if (state.inFlightTokenRefresh && state.inFlightTokenRefresh.sessionGen === mySessionGen) {
+      return state.inFlightTokenRefresh.promise;
+    }
     const url = state.supabaseUrl;
     const key = state.publishableKey;
     const rt = state.refreshToken;
     if (!rt || !url || !key) return false;
-    try {
-      const res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
-        method: 'POST',
-        headers: { apikey: key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: rt })
-      });
-      if (mySessionGen !== state.sessionGen) return false;
-      const data = await res.json().catch(() => ({}));
-      if (mySessionGen !== state.sessionGen) return false;
-      if (!res.ok || !data.access_token) return false;
-      state.accessToken = data.access_token;
-      if (data.refresh_token) state.refreshToken = data.refresh_token;
-      persistSession();
-      return true;
-    } catch {
-      return false;
-    }
+    const refreshPromise = (async () => {
+      try {
+        const res = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+          method: 'POST',
+          headers: { apikey: key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: rt })
+        });
+        if (mySessionGen !== state.sessionGen) return false;
+        const data = await res.json().catch(() => ({}));
+        if (mySessionGen !== state.sessionGen) return false;
+        if (!res.ok || !data.access_token) return false;
+        state.accessToken = data.access_token;
+        if (data.refresh_token) state.refreshToken = data.refresh_token;
+        persistSession();
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (state.inFlightTokenRefresh && state.inFlightTokenRefresh.promise === refreshPromise) {
+          state.inFlightTokenRefresh = null;
+        }
+      }
+    })();
+    state.inFlightTokenRefresh = { sessionGen: mySessionGen, promise: refreshPromise };
+    return refreshPromise;
   }
 
   async function supaFetch(path, { method = 'GET', body = null, _retried = false, expectedSessionGen } = {}) {
@@ -274,6 +290,11 @@
       throw staleErr;
     }
     if (res.status === 401 && !_retried) {
+      // T8.1.2: se outro request concorrente na mesma sessão já renovou o accessToken,
+      // reenvia diretamente sem disparar um segundo refresh_token.
+      if (token && state.accessToken && state.accessToken !== token) {
+        return supaFetch(path, { method, body, _retried: true, expectedSessionGen: mySessionGen });
+      }
       const refreshed = await refreshSessionToken(mySessionGen);
       if (mySessionGen !== state.sessionGen) {
         const staleErr = new Error('Sessão alterada durante a requisição.');
@@ -661,81 +682,84 @@
   }
 
   async function handleSendCommand() {
-    const rawText = els.cmdInput ? els.cmdInput.value : '';
-    const visuallyConfirmed = Boolean(state.voiceConfirmedVisually && els.voiceConfirmChk && els.voiceConfirmChk.checked);
-
-    if (state.mode === 'demo') {
-      if (state.commandOrigin === 'voice' && (state.voiceConfidence === null || state.voiceConfidence < 0.8) && !visuallyConfirmed) {
-        if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.remove('hidden');
-        showBanner('Confiança de voz ausente ou baixa. Marque a confirmação visual antes de enviar.', true);
-        return { ok: false, needsVisualConfirmation: true };
-      }
-      const clean = core.scrubSensitiveText(rawText, 600);
-      if (clean.length < 2) {
-        showBanner('Digite uma instrução antes de enviar.', true);
-        return { ok: false };
-      }
-      state.events.unshift({
-        id: `demo-cmd-${Date.now()}`,
-        source: 'hub',
-        priority: 'info',
-        sensitivity: 'personal',
-        title: `Comando (${state.commandOrigin}) enviado (Demo)`,
-        summary: clean.slice(0, 120)
-      });
-      els.cmdInput.value = '';
-      resetVoiceState();
-      await renderTimeline();
-      showBanner('Comando registrado em modo demo local.');
-      return { ok: true };
-    }
-
-    if (!state.e2eeSecret || !state.e2eeVerified) {
-      showBanner('Valide e desbloqueie sua chave E2EE antes de enviar instruções cifradas.', true);
-      return { ok: false, needsE2eeUnlock: true };
-    }
-
-    const freshCutoff = Date.now() - 15 * 60 * 1000;
-    const freshDesktops = (Array.isArray(state.onlineDesktops) ? state.onlineDesktops : [])
-      .filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= freshCutoff);
-    if (freshDesktops.length === 0) {
-      state.selectedTargetDeviceId = '';
-      showBanner('Nenhum desktop online e ativo (últimos 15 min). Envio bloqueado.', true);
-      return { ok: false, deviceOffline: true };
-    }
-
-    const selectedDesktop = (els.targetDeviceSelect && els.targetDeviceSelect.value) || state.selectedTargetDeviceId || '';
-    if (freshDesktops.length > 1 && !selectedDesktop) {
-      showBanner('Há múltiplos desktops online. Selecione explicitamente o desktop alvo antes de enviar.', true);
-      return { ok: false, multipleDesktops: true };
-    }
-    if (selectedDesktop && !freshDesktops.some((d) => d.id === selectedDesktop)) {
-      state.selectedTargetDeviceId = '';
-      if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
-      showBanner('O desktop selecionado ficou offline ou inativo (stale). Escolha um desktop ativo sem fallback silencioso.', true);
-      return { ok: false, deviceOffline: true };
-    }
-    const effectiveTargetId = selectedDesktop || (freshDesktops.length === 1 ? freshDesktops[0].id : null);
-    const mySessionGen = state.sessionGen;
-
-    const req = await core.buildPwaInstructionCommand({
-      text: rawText,
-      inputMode: state.commandOrigin,
-      sttConfidence: state.voiceConfidence,
-      visuallyConfirmed,
-      e2eeSecret: state.e2eeSecret,
-      targetDeviceId: effectiveTargetId
-    });
-    if (mySessionGen !== state.sessionGen) return { ok: false, staleSession: true };
-    if (!req.ok) {
-      if (req.needsVisualConfirmation && els.voiceConfirmWrap) {
-        els.voiceConfirmWrap.classList.remove('hidden');
-      }
-      showBanner(req.error, true);
-      return req;
-    }
-
+    if (state.inFlightSendCommand) return { ok: false, duplicate: true };
+    state.inFlightSendCommand = true;
+    if (els.cmdSendBtn) els.cmdSendBtn.disabled = true;
     try {
+      const rawText = els.cmdInput ? els.cmdInput.value : '';
+      const visuallyConfirmed = Boolean(state.voiceConfirmedVisually && els.voiceConfirmChk && els.voiceConfirmChk.checked);
+
+      if (state.mode === 'demo') {
+        if (state.commandOrigin === 'voice' && (state.voiceConfidence === null || state.voiceConfidence < 0.8) && !visuallyConfirmed) {
+          if (els.voiceConfirmWrap) els.voiceConfirmWrap.classList.remove('hidden');
+          showBanner('Confiança de voz ausente ou baixa. Marque a confirmação visual antes de enviar.', true);
+          return { ok: false, needsVisualConfirmation: true };
+        }
+        const clean = core.scrubSensitiveText(rawText, 600);
+        if (clean.length < 2) {
+          showBanner('Digite uma instrução antes de enviar.', true);
+          return { ok: false };
+        }
+        state.events.unshift({
+          id: `demo-cmd-${Date.now()}`,
+          source: 'hub',
+          priority: 'info',
+          sensitivity: 'personal',
+          title: `Comando (${state.commandOrigin}) enviado (Demo)`,
+          summary: clean.slice(0, 120)
+        });
+        els.cmdInput.value = '';
+        resetVoiceState();
+        await renderTimeline();
+        showBanner('Comando registrado em modo demo local.');
+        return { ok: true };
+      }
+
+      if (!state.e2eeSecret || !state.e2eeVerified) {
+        showBanner('Valide e desbloqueie sua chave E2EE antes de enviar instruções cifradas.', true);
+        return { ok: false, needsE2eeUnlock: true };
+      }
+
+      const freshCutoff = Date.now() - 15 * 60 * 1000;
+      const freshDesktops = (Array.isArray(state.onlineDesktops) ? state.onlineDesktops : [])
+        .filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= freshCutoff);
+      if (freshDesktops.length === 0) {
+        state.selectedTargetDeviceId = '';
+        showBanner('Nenhum desktop online e ativo (últimos 15 min). Envio bloqueado.', true);
+        return { ok: false, deviceOffline: true };
+      }
+
+      const selectedDesktop = (els.targetDeviceSelect && els.targetDeviceSelect.value) || state.selectedTargetDeviceId || '';
+      if (freshDesktops.length > 1 && !selectedDesktop) {
+        showBanner('Há múltiplos desktops online. Selecione explicitamente o desktop alvo antes de enviar.', true);
+        return { ok: false, multipleDesktops: true };
+      }
+      if (selectedDesktop && !freshDesktops.some((d) => d.id === selectedDesktop)) {
+        state.selectedTargetDeviceId = '';
+        if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
+        showBanner('O desktop selecionado ficou offline ou inativo (stale). Escolha um desktop ativo sem fallback silencioso.', true);
+        return { ok: false, deviceOffline: true };
+      }
+      const effectiveTargetId = selectedDesktop || (freshDesktops.length === 1 ? freshDesktops[0].id : null);
+      const mySessionGen = state.sessionGen;
+
+      const req = await core.buildPwaInstructionCommand({
+        text: rawText,
+        inputMode: state.commandOrigin,
+        sttConfidence: state.voiceConfidence,
+        visuallyConfirmed,
+        e2eeSecret: state.e2eeSecret,
+        targetDeviceId: effectiveTargetId
+      });
+      if (mySessionGen !== state.sessionGen) return { ok: false, staleSession: true };
+      if (!req.ok) {
+        if (req.needsVisualConfirmation && els.voiceConfirmWrap) {
+          els.voiceConfirmWrap.classList.remove('hidden');
+        }
+        showBanner(req.error, true);
+        return req;
+      }
+
       const res = await supaFetch(`/rest/v1/rpc/${req.rpc}`, {
         method: 'POST',
         body: req.args,
@@ -753,12 +777,15 @@
       await refreshAll();
       return { ok: true };
     } catch (err) {
-      if (mySessionGen !== state.sessionGen || (err && err.staleSession)) {
+      if (err && err.staleSession) {
         return { ok: false, staleSession: true };
       }
       const msg = `Falha ao enviar comando: ${core.scrubSensitiveText(err.message, 120)}`;
       showBanner(msg, true);
       return { ok: false, error: msg };
+    } finally {
+      state.inFlightSendCommand = false;
+      if (els.cmdSendBtn) els.cmdSendBtn.disabled = false;
     }
   }
 
@@ -928,7 +955,9 @@
 
     // T8.1: invalida imediatamente qualquer refresh/render em voo ANTES de aguardar rede.
     state.sessionGen += 1;
+    state.e2eeGen += 1;
     state.refreshGen += 1;
+    state.inFlightTokenRefresh = null;
     state.mode = 'offline';
     state.accessToken = '';
     state.refreshToken = '';
@@ -1048,45 +1077,57 @@
 
   if (els.e2eeUnlockBtn) {
     els.e2eeUnlockBtn.addEventListener('click', async () => {
-      const mySessionGen = state.sessionGen;
-      const secret = els.e2eeUnlockInput ? els.e2eeUnlockInput.value.trim() : '';
-      const check = await core.verifyE2eeSecretAgainstSamples(secret, collectEncryptedSamples());
-      if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
-      if (!check.ok || !check.verifiedByRecord) {
-        state.e2eeSecret = '';
-        state.e2eeVerified = false;
+      if (state.inFlightUnlock) return;
+      state.inFlightUnlock = true;
+      els.e2eeUnlockBtn.disabled = true;
+      try {
+        const mySessionGen = state.sessionGen;
+        const myE2eeGen = state.e2eeGen;
+        const secret = els.e2eeUnlockInput ? els.e2eeUnlockInput.value.trim() : '';
+        const check = await core.verifyE2eeSecretAgainstSamples(secret, collectEncryptedSamples());
+        if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen || state.mode !== 'cloud') return;
+        if (!check.ok || !check.verifiedByRecord) {
+          state.e2eeSecret = '';
+          state.e2eeVerified = false;
+          updateE2eeBar();
+          await renderApprovals();
+          if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen || state.mode !== 'cloud') return;
+          await renderTimeline();
+          if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen || state.mode !== 'cloud') return;
+          showBanner(check.error || 'Chave E2EE não pôde ser comprovada contra registros cifrados.', true);
+          return;
+        }
+        state.e2eeSecret = secret;
+        state.e2eeVerified = true;
+        if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
         updateE2eeBar();
         await renderApprovals();
-        if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
+        if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen || state.mode !== 'cloud') return;
         await renderTimeline();
-        if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
-        showBanner(check.error || 'Chave E2EE não pôde ser comprovada contra registros cifrados.', true);
-        return;
+        if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen || state.mode !== 'cloud') return;
+        showBanner('Chave E2EE verificada contra registros cifrados e desbloqueada em memória.');
+      } finally {
+        state.inFlightUnlock = false;
+        els.e2eeUnlockBtn.disabled = false;
       }
-      state.e2eeSecret = secret;
-      state.e2eeVerified = true;
-      if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
-      updateE2eeBar();
-      await renderApprovals();
-      if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
-      await renderTimeline();
-      if (mySessionGen !== state.sessionGen || state.mode !== 'cloud') return;
-      showBanner('Chave E2EE verificada contra registros cifrados e desbloqueada em memória.');
     });
   }
 
   if (els.e2eeLockBtn) {
     els.e2eeLockBtn.addEventListener('click', async () => {
-      state.sessionGen += 1;
-      const lockGen = state.sessionGen;
+      // T8.1.2: lock usa geração própria (e2eeGen), SEM incrementar sessionGen,
+      // para não invalidar refresh de token, sessão ou decisão/envio já disparados.
+      state.e2eeGen += 1;
+      const mySessionGen = state.sessionGen;
+      const myE2eeGen = state.e2eeGen;
       state.e2eeSecret = '';
       state.e2eeVerified = false;
       if (els.e2eeUnlockInput) els.e2eeUnlockInput.value = '';
       updateE2eeBar();
       await renderApprovals();
-      if (lockGen !== state.sessionGen) return;
+      if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen) return;
       await renderTimeline();
-      if (lockGen !== state.sessionGen) return;
+      if (mySessionGen !== state.sessionGen || myE2eeGen !== state.e2eeGen) return;
       showBanner('Chave E2EE removida da memória.');
     });
   }
@@ -1109,8 +1150,11 @@
     }
     // T8.1.1: captura geração de sessão ANTES do fetch para vencer restore concorrente e impedir mistura em double-submit.
     state.sessionGen += 1;
+    state.e2eeGen += 1;
     state.refreshGen += 1;
+    state.inFlightTokenRefresh = null;
     const loginSessionGen = state.sessionGen;
+    const loginE2eeGen = state.e2eeGen;
     const rawEmail = els.loginEmail.value.trim();
     const rawPassword = els.loginPassword.value;
     const rawE2ee = els.e2eePass ? els.e2eePass.value.trim() : '';
@@ -1147,7 +1191,7 @@
       if (state.refreshFailed) return;
       if (rawE2ee) {
         const ver = await core.verifyE2eeSecretAgainstSamples(rawE2ee, collectEncryptedSamples());
-        if (loginSessionGen !== state.sessionGen || state.mode !== 'cloud') return;
+        if (loginSessionGen !== state.sessionGen || loginE2eeGen !== state.e2eeGen || state.mode !== 'cloud') return;
         if (ver.ok && ver.verifiedByRecord) {
           state.e2eeSecret = rawE2ee;
           state.e2eeVerified = true;
