@@ -499,7 +499,7 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
   const tailMarker = 'DESTINATARIO_FINAL_CRITICO_999';
   const longSummary = `Enviar Gmail | Para: final@empresa.com | ${'Detalhe importante '.repeat(140)}${tailMarker}`;
   const longSummaryEnc = await core.encryptE2eeV2(longSummary, longSecret);
-  const longParams = { toEmail: 'final@empresa.com', ref: tailMarker };
+  const longParams = { toEmail: 'final@empresa.com', body: tailMarker };
   const longParamsEnc = await core.encryptE2eeV2(core.stableStringify(longParams), longSecret);
   const longParamsHash = await core.sha256Hex(core.stableStringify(longParams));
   const longCmdId = '88888888-8888-4888-8888-888888888888';

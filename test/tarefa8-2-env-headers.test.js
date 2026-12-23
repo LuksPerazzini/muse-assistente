@@ -208,7 +208,7 @@ test('T8.2: headers/CSP por ambiente são restritivos, isolados entre staging e 
 
   for (const invalidEnv of ['', 'unknown', 'prod', 'dev']) {
     assert.throws(() => getSecurityHeadersForEnv(invalidEnv), /Ambiente inválido/);
-    assert.throws(() => buildPwaHeaders(invalidEnv), /Ambiente inválido/);
+    assert.throws(() => buildPwaHeaders(invalidEnv), /Ambiente inválido|Ambiente explícito obrigatório/);
   }
 
   const checkedInHeaders = fs.readFileSync(path.join(ROOT, 'pwa', '_headers'), 'utf8').replace(/\r\n/g, '\n');

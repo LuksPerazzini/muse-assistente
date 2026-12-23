@@ -230,7 +230,7 @@ test('Tarefa 5.1 & 5.2 (Aprovações sintéticas seguras + headers staging-only 
   assert.equal(headers.includes('wss://'), false, 'CSP staging não abre wss:// sem necessidade');
 
   const sw = fs.readFileSync(path.join(ROOT, 'pwa', 'sw.js'), 'utf8');
-  assert.match(sw, /const SHELL_CACHE = 'muse-pwa-shell-v5';/);
+  assert.match(sw, /const SHELL_CACHE = 'muse-pwa-shell-v6';/);
   assert.match(sw, /NETWORK_FIRST_PATHS/);
   assert.match(sw, /silent: quietOrMuted/);
   assert.doesNotMatch(sw, /if \(notifPrefs\.enabled === false\) return;/, 'SW não pode suprimir evento push silenciosamente');

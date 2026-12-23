@@ -10,23 +10,30 @@
   const PROD_HOSTS = new Set([]);
   const host = (typeof location !== 'undefined' && location.hostname ? String(location.hostname).toLowerCase() : '');
 
+  let envValue;
   if (STAGING_HOSTS.has(host)) {
-    root.MUSE_PWA_ENV = Object.freeze({
+    envValue = Object.freeze({
       environment: 'staging',
       allowedProjectRefs: Object.freeze(['gzihhrnebuzvsbicqnyf']),
       configError: ''
     });
   } else if (PROD_HOSTS.has(host)) {
-    root.MUSE_PWA_ENV = Object.freeze({
+    envValue = Object.freeze({
       environment: 'production',
       allowedProjectRefs: Object.freeze(['uvhcjjyphvcnprxxvwih']),
       configError: ''
     });
   } else {
-    root.MUSE_PWA_ENV = Object.freeze({
+    envValue = Object.freeze({
       environment: 'unconfigured',
       allowedProjectRefs: Object.freeze([]),
       configError: 'Host HTTPS pendente ou não autorizado neste build do Muse Central (fail-closed).'
     });
   }
+  Object.defineProperty(root, 'MUSE_PWA_ENV', {
+    value: envValue,
+    writable: false,
+    configurable: false,
+    enumerable: true
+  });
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -12,7 +12,14 @@
  *   ou estratégia explícita pode aguardar nova versão.
  */
 
-const SHELL_CACHE = 'muse-pwa-shell-v5';
+const SHELL_CACHE = 'muse-pwa-shell-v6';
+const ALLOWED_SW_HOSTS = new Set(['127.0.0.1', 'localhost', 'muse-assistente.pages.dev']);
+function isAllowedSwHost() {
+  const host = (typeof self !== 'undefined' && self.location && self.location.hostname)
+    ? String(self.location.hostname).toLowerCase()
+    : '';
+  return ALLOWED_SW_HOSTS.has(host);
+}
 const NETWORK_FIRST_PATHS = new Set([
   '/',
   '/index.html',
@@ -78,7 +85,9 @@ self.addEventListener('message', (event) => {
 });
 
 // Atualização segura: NÃO chama self.skipWaiting() no install para não quebrar sessões ativas em andamento.
+// T8.3: em host desconhecido, não precacheia nada (fail-closed).
 self.addEventListener('install', (event) => {
+  if (!isAllowedSwHost()) return;
   event.waitUntil(
     caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS))
   );
@@ -93,6 +102,7 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (!isAllowedSwHost()) return;
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);

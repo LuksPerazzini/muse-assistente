@@ -198,7 +198,7 @@ test('Tarefa 2.2, 2.4 & 2.5: conteúdo extenso sem truncamento, alto risco + ant
   const longParams = { toEmail: 'juridico@empresa.com', subject: 'Contrato', body: `${'Texto contratual extenso '.repeat(180)}${longBodyTail}` };
   const paramsEnc = await core.encryptE2eeV2(core.stableStringify(longParams), secret);
   const paramsHash = await core.sha256Hex(core.stableStringify(longParams));
-  const summaryEnc = await core.encryptE2eeV2(`Enviar Gmail | Para: juridico@empresa.com | Assunto: Contrato | ${longBodyTail}`, secret);
+  const summaryEnc = await core.encryptE2eeV2(`Enviar Gmail | Para: juridico@empresa.com | Assunto: Contrato | Corpo: ${longParams.body}`, secret);
 
   const rpcCalls = [];
   const h = createApprovalDomHarness({
@@ -278,7 +278,7 @@ test('Tarefa 2.1: default-deny (credentials.rotate/unknown/bulk/campo vazio), bi
   const sumUnk = await core.encryptE2eeV2('Ação custom x', secret);
   const sumEmpty = await core.encryptE2eeV2('Enviar Gmail | Assunto: Sem destinatário', secret);
   const sumBulk = await core.encryptE2eeV2('Aplicar 1 ação(ões) em tarefas (delete)', secret);
-  const sumGood = await core.encryptE2eeV2('Enviar Gmail | Para: ok@empresa.com | Assunto: Assunto OK', secret);
+  const sumGood = await core.encryptE2eeV2('Enviar Gmail | Para: ok@empresa.com | Assunto: Assunto OK | Corpo: Token ghp_1234567890abcdef no corpo', secret);
 
   const apps = [
     // 0: credentials.rotate -> default-deny

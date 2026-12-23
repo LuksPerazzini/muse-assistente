@@ -19,7 +19,10 @@ function getSecurityHeadersForEnv(env) {
   });
 }
 
-function buildPwaHeaders(env = 'staging') {
+function buildPwaHeaders(env) {
+  if (typeof env !== 'string' || !env.trim()) {
+    throw new Error('Ambiente explícito obrigatório para buildPwaHeaders (informe "staging" ou "production").');
+  }
   const sec = getSecurityHeadersForEnv(env);
   return [
     '/*',
@@ -56,7 +59,7 @@ function buildPwaHeaders(env = 'staging') {
 }
 
 if (require.main === module) {
-  const env = process.argv[2] || 'staging';
+  const env = process.argv[2];
   process.stdout.write(buildPwaHeaders(env));
 }
 
