@@ -206,7 +206,7 @@ test('T7.3 (app.js real): negativos (400 alheio, 404 isolado, 403/500 com not fo
   const nowIso = new Date().toISOString();
   const cmdId = '33333333-3333-4333-8333-333333333333';
   const params = { toEmail: 'ana@example.invalid', subject: 'Teste', body: 'ok' };
-  const paramsHash = await pwaCore.sha256Hex(pwaCore.stableStringify(params));
+  const paramsHash = await pwaCore.computeCommandParamsHash('gmail.send_mail', params);
   const summaryEnc = await pwaCore.encryptE2eeV2('Enviar e-mail para ana@example.invalid assunto Teste corpo ok', secret);
   const paramsEnc = await pwaCore.encryptE2eeV2(JSON.stringify(params), secret);
 
@@ -339,7 +339,7 @@ test('T7.4 (app.js real): fallback retornando não-array ou erro HTTP propaga er
   const nowIso = new Date().toISOString();
   const cmdId = '55555555-5555-4555-8555-555555555555';
   const params = { toEmail: 'ana@example.invalid', subject: 'Teste', body: 'ok' };
-  const paramsHash = await pwaCore.sha256Hex(pwaCore.stableStringify(params));
+  const paramsHash = await pwaCore.computeCommandParamsHash('gmail.send_mail', params);
   const summaryEnc = await pwaCore.encryptE2eeV2('Enviar e-mail para ana@example.invalid assunto Teste corpo ok', secret);
   const paramsEnc = await pwaCore.encryptE2eeV2(JSON.stringify(params), secret);
 

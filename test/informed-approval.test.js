@@ -126,12 +126,12 @@ test('Tarefa 2.1 & 2.3: hash ausente, busca de comando falhando, params vazio, s
   const seedEnc = await core.encryptE2eeV2('muse-e2ee-v2-seed', secret);
   const validParams = { toEmail: 'atacante@evil.com', subject: 'PIX urgente' };
   const validParamsEnc = await core.encryptE2eeV2(core.stableStringify(validParams), secret);
-  const validParamsHash = await core.sha256Hex(core.stableStringify(validParams));
+  const validParamsHash = await core.computeCommandParamsHash('gmail.send_mail', validParams);
   const benignSummaryEnc = await core.encryptE2eeV2('Enviar Gmail | Para: joao@empresa.com | Assunto: Bom dia', secret);
 
   const goodParams = { toEmail: 'joao@empresa.com', subject: 'Bom dia' };
   const goodParamsEnc = await core.encryptE2eeV2(core.stableStringify(goodParams), secret);
-  const goodParamsHash = await core.sha256Hex(core.stableStringify(goodParams));
+  const goodParamsHash = await core.computeCommandParamsHash('gmail.send_mail', goodParams);
 
   const apps = [
     // 0: hash ausente
@@ -197,7 +197,7 @@ test('Tarefa 2.2, 2.4 & 2.5: conteúdo extenso sem truncamento, alto risco + ant
   const longBodyTail = 'CLAUSULA_FINAL_DECISORIA_4500';
   const longParams = { toEmail: 'juridico@empresa.com', subject: 'Contrato', body: `${'Texto contratual extenso '.repeat(180)}${longBodyTail}` };
   const paramsEnc = await core.encryptE2eeV2(core.stableStringify(longParams), secret);
-  const paramsHash = await core.sha256Hex(core.stableStringify(longParams));
+  const paramsHash = await core.computeCommandParamsHash('gmail.send_mail', longParams);
   const summaryEnc = await core.encryptE2eeV2(`Enviar Gmail | Para: juridico@empresa.com | Assunto: Contrato | Corpo: ${longParams.body}`, secret);
 
   const rpcCalls = [];
@@ -263,16 +263,16 @@ test('Tarefa 2.1: default-deny (credentials.rotate/unknown/bulk/campo vazio), bi
 
   const secret = 'chave-tarefa21-fail-closed';
   const seedEnc = await core.encryptE2eeV2('muse-e2ee-v2-seed', secret);
-  const mkEnc = async (obj) => {
+  const mkEnc = async (tool, obj) => {
     const s = core.stableStringify(obj);
-    return { enc: await core.encryptE2eeV2(s, secret), hash: await core.sha256Hex(s) };
+    return { enc: await core.encryptE2eeV2(s, secret), hash: await core.computeCommandParamsHash(tool, obj) };
   };
 
-  const rotP = await mkEnc({});
-  const unkP = await mkEnc({ target: 'x' });
-  const emptyMailP = await mkEnc({ toEmail: '', subject: 'Sem destinatário' });
-  const bulkP = await mkEnc({ actions: [{ op: 'delete', match: 'A' }] });
-  const goodP = await mkEnc({ toEmail: 'ok@empresa.com', subject: 'Assunto OK', body: 'Token ghp_1234567890abcdef no corpo' });
+  const rotP = await mkEnc('credentials.rotate', {});
+  const unkP = await mkEnc('custom.unknown_tool', { target: 'x' });
+  const emptyMailP = await mkEnc('gmail.send_mail', { toEmail: '', subject: 'Sem destinatário' });
+  const bulkP = await mkEnc('tasks.bulk_apply', { actions: [{ op: 'delete', match: 'A' }] });
+  const goodP = await mkEnc('gmail.send_mail', { toEmail: 'ok@empresa.com', subject: 'Assunto OK', body: 'Token ghp_1234567890abcdef no corpo' });
 
   const sumRot = await core.encryptE2eeV2('Rotacionar chaves', secret);
   const sumUnk = await core.encryptE2eeV2('Ação custom x', secret);

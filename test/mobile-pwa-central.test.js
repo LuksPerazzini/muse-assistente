@@ -235,7 +235,7 @@ test('PWA Rev-3: aprovação informada (E2EE trancado desabilita ações), alto 
   const secret = 'chave-e2ee-teste-aprovacao';
   const paramsObj = { toEmail: 'cliente@example.com', subject: 'Proposta' };
   const paramsEnc = await core.encryptE2eeV2(core.stableStringify(paramsObj), secret);
-  const paramsHash = await core.sha256Hex(core.stableStringify(paramsObj));
+  const paramsHash = await core.computeCommandParamsHash('gmail.send_mail', paramsObj);
   const summaryEnc = await core.encryptE2eeV2('Enviar e-mail para cliente@example.com — Assunto: Proposta', secret);
   let approveRpcCalls = 0;
 
@@ -501,7 +501,7 @@ test('PWA Funcional (1, 2, 3, 7): deviceId ponta a ponta via SupabaseHubProvider
   const longSummaryEnc = await core.encryptE2eeV2(longSummary, longSecret);
   const longParams = { toEmail: 'final@empresa.com', body: tailMarker };
   const longParamsEnc = await core.encryptE2eeV2(core.stableStringify(longParams), longSecret);
-  const longParamsHash = await core.sha256Hex(core.stableStringify(longParams));
+  const longParamsHash = await core.computeCommandParamsHash('gmail.send_mail', longParams);
   const longCmdId = '88888888-8888-4888-8888-888888888888';
   const longHarness = createAppVmHarness({
     fetchImpl: async (url) => {
@@ -638,7 +638,7 @@ test('PWA P0/P1: env-config fail-closed, seletor multi-desktop, seed E2EE, plain
   const encCmdId = 'dddd4444-4444-4444-8444-444444444444';
   const encParamsObj = { toEmail: 'diretor@empresa.com', subject: 'Relatório Q4' };
   const encParamsStr = await core.encryptE2eeV2(core.stableStringify(encParamsObj), secret);
-  const encParamsHash = await core.sha256Hex(core.stableStringify(encParamsObj));
+  const encParamsHash = await core.computeCommandParamsHash('gmail.send_mail', encParamsObj);
   const sumRealEnc = await core.encryptE2eeV2('Enviar Gmail para diretor@empresa.com — Assunto: Relatório Q4', secret);
   const plainAppHarness = createAppVmHarness({
     fetchImpl: async (url) => {

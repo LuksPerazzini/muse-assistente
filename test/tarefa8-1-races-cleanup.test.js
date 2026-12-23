@@ -173,7 +173,7 @@ test('T8.1 (app.js real): sign-out e relogin com refresh falho limpam inputs sen
   const nowIso = new Date().toISOString();
   const cmdIdA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const paramsA = { toEmail: 'conta-a@example.invalid', subject: 'Assunto Secreto A', body: 'ok' };
-  const hashA = await pwaCore.sha256Hex(pwaCore.stableStringify(paramsA));
+  const hashA = await pwaCore.computeCommandParamsHash('gmail.send_mail', paramsA);
   const sumEncA = await pwaCore.encryptE2eeV2('Enviar Gmail | Para: conta-a@example.invalid | Assunto: Assunto Secreto A | Corpo: ok', secretA);
   const paramsEncA = await pwaCore.encryptE2eeV2(JSON.stringify(paramsA), secretA);
   const evTitleEncA = await pwaCore.encryptE2eeV2('Evento Privado Conta A', secretA);
@@ -338,7 +338,7 @@ test('T8.1 (app.js real): race de refresh antigo falhando depois de um sucesso n
   const nowIso = new Date().toISOString();
   const cmdId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
   const params = { toEmail: 'ok@example.invalid', subject: 'Aprovacao Boa', body: 'ok' };
-  const hash = await pwaCore.sha256Hex(pwaCore.stableStringify(params));
+  const hash = await pwaCore.computeCommandParamsHash('gmail.send_mail', params);
   const sumEnc = await pwaCore.encryptE2eeV2('Enviar Gmail | Para: ok@example.invalid | Assunto: Aprovacao Boa | Corpo: ok', secret);
   const paramsEnc = await pwaCore.encryptE2eeV2(JSON.stringify(params), secret);
 
@@ -414,7 +414,7 @@ test('T8.1 (app.js real): catch de refresh não deixa samples stale de approvals
   const nowIso = new Date().toISOString();
   const cmdId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
   const params = { toEmail: 'ok@example.invalid', subject: 'Teste Stale', body: 'ok' };
-  const hash = await pwaCore.sha256Hex(pwaCore.stableStringify(params));
+  const hash = await pwaCore.computeCommandParamsHash('gmail.send_mail', params);
   const sumEnc = await pwaCore.encryptE2eeV2('Enviar Gmail | Para: ok@example.invalid | Assunto: Teste Stale | Corpo: ok', secret);
   const paramsEnc = await pwaCore.encryptE2eeV2(JSON.stringify(params), secret);
   const evEnc = await pwaCore.encryptE2eeV2('Evento Cifrado Stale', secret);
@@ -845,7 +845,7 @@ test('T8.1.2 (app.js real): lock E2EE durante decisão de aprovação e durante 
   const nowIso = new Date().toISOString();
   const cmdId = '12121212-1212-4121-8121-121212121212';
   const params = { toEmail: 'ok@example.invalid', subject: 'Aprovar Durante Lock', body: 'ok' };
-  const hash = await pwaCore.sha256Hex(pwaCore.stableStringify(params));
+  const hash = await pwaCore.computeCommandParamsHash('gmail.send_mail', params);
   const sumEnc = await pwaCore.encryptE2eeV2('Enviar Gmail | Para: ok@example.invalid | Assunto: Aprovar Durante Lock | Corpo: ok', secret);
   const paramsEnc = await pwaCore.encryptE2eeV2(JSON.stringify(params), secret);
 

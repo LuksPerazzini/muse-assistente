@@ -431,7 +431,7 @@
           } else {
             try {
               const parsed = JSON.parse(decParams.text);
-              const recomputed = await core.sha256Hex(core.stableStringify(parsed));
+              const recomputed = await core.computeCommandParamsHash(appTool, parsed);
               if (myGen !== state.approvalsRenderGen) return;
               if (recomputed !== cmdHash) {
                 paramsHashOk = false;
