@@ -119,6 +119,27 @@
     const prevSelected = state.selectedTargetDeviceId;
     els.targetDeviceSelect.textContent = '';
 
+    // Aviso persistente quando o modo compatibilidade sem coluna `trusted` está ativo (T7.4).
+    if (state.devicesTrustedCompatFallback) {
+      const compatWrap = document.getElementById('desktopCompatBanner');
+      const compatMsg = '⚠️ Modo compatibilidade: coluna trusted não verificada no banco (ausente/cache); desktops listados sem validação de confiança.';
+      if (!compatWrap) {
+        const banner = document.createElement('div');
+        banner.id = 'desktopCompatBanner';
+        banner.className = 'warn';
+        banner.textContent = compatMsg;
+        if (typeof els.desktopSelectorWrap.insertAdjacentElement === 'function') {
+          els.desktopSelectorWrap.insertAdjacentElement('beforebegin', banner);
+        }
+      } else {
+        compatWrap.textContent = compatMsg;
+        compatWrap.className = 'warn';
+      }
+    } else {
+      const oldCompat = document.getElementById('desktopCompatBanner');
+      if (oldCompat) oldCompat.remove();
+    }
+
     // Aviso visível quando ha desktop online mas NAO confiavel (nao confiavel = nunca alvo de envio).
     if (untrustedList.length > 0) {
       const wrap = document.getElementById('desktopTrustBanner');
@@ -703,7 +724,8 @@
       if (classifyMissingTrustedColumn(err)) {
         const fallback = '/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=50';
         const r2 = await supaFetch(fallback);
-        return { devices: Array.isArray(r2) ? r2 : [], usedTrustedFallback: true };
+        if (Array.isArray(r2)) return { devices: r2, usedTrustedFallback: true };
+        throw new Error('Resposta inválida ao listar dispositivos (fallback).');
       }
       throw err;
     }
@@ -756,7 +778,10 @@
     } catch (err) {
       state.devicesTrustedCompatFallback = false;
       state.onlineDesktops = [];
+      state.untrustedOnlineDevices = [];
+      state.allDevices = [];
       state.selectedTargetDeviceId = '';
+      if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
       state.refreshFailed = true;
       renderDesktopSelector();
       await renderApprovals();
@@ -815,6 +840,15 @@
     state.mode = 'offline';
     state.approvals = [];
     state.events = [];
+    state.commandsById = new Map();
+    state.devicesTrustedCompatFallback = false;
+    state.onlineDesktops = [];
+    state.untrustedOnlineDevices = [];
+    state.allDevices = [];
+    state.selectedTargetDeviceId = '';
+    state.refreshFailed = false;
+    if (els.targetDeviceSelect) els.targetDeviceSelect.value = '';
+    renderDesktopSelector();
     clearSessionStorage();
     els.authCard.classList.remove('hidden');
     els.mainArea.classList.add('hidden');
