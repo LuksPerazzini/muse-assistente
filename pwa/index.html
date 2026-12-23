@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1120">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://gzihhrnebuzvsbicqnyf.supabase.co; img-src 'self' data:; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';">
+  <title>Muse Central · Mobile PWA</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="connDot"></span>
+        <span>Muse Central</span>
+      </div>
+      <div class="row">
+        <span class="pill" id="modeBadge">Offline</span>
+        <button type="button" class="btn hidden" id="refreshBtn">Atualizar</button>
+      </div>
+    </header>
+
+    <div class="banner hidden" id="feedbackBanner"></div>
+    <div class="banner hidden" id="swUpdateBanner">
+      <span>Nova versão do Muse Central disponível.</span>
+      <button type="button" class="btn primary" id="swUpdateBtn">Aplicar atualização</button>
+    </div>
+
+    <!-- LOGIN / CONEXÃO AO HUB -->
+    <section class="card" id="authCard">
+      <h2>Entrar no Hub do Muse</h2>
+      <p class="muted">Acesso seguro por usuário (RLS). Nunca cole chave <code>service_role</code>, token GitHub ou token OAuth no celular.</p>
+      <form id="loginForm" class="list">
+        <input id="cfgUrl" type="url" placeholder="https://SEU-PROJETO.supabase.co" autocomplete="url" required>
+        <input id="cfgKey" type="text" placeholder="Chave pública (sb_publishable_... ou anon)" autocomplete="off" required>
+        <input id="loginEmail" type="email" placeholder="Seu e-mail de login" autocomplete="username" required>
+        <input id="loginPassword" type="password" placeholder="Sua senha" autocomplete="current-password" required>
+        <input id="e2eePass" type="password" placeholder="Chave E2EE (somente em memória, nunca salva no disco)" autocomplete="off">
+        <div class="row">
+          <button type="submit" class="btn primary" style="flex:1;">Conectar ao Hub</button>
+          <button type="button" class="btn hidden" id="demoModeBtn">Demo local</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ÁREA AUTENTICADA / DEMO -->
+    <main id="mainArea" class="hidden">
+      <!-- BARRA DE PAREAMENTO / DESBLOQUEIO E2EE EM MEMÓRIA -->
+      <section class="card" id="e2eeBar">
+        <div class="row">
+          <span class="pill" id="e2eeStatusPill">🔒 E2EE trancado</span>
+          <input id="e2eeUnlockInput" type="password" placeholder="Desbloquear chave E2EE em memória..." autocomplete="off" style="flex:1;">
+          <button type="button" class="btn primary" id="e2eeUnlockBtn">Desbloquear</button>
+          <button type="button" class="btn hidden" id="e2eeLockBtn">Trancar</button>
+        </div>
+      </section>
+
+      <!-- ABA 1: STATUS RESUMIDO (MANUAL / FORA DO MVP) -->
+      <section class="view active" id="view-status">
+        <div class="card">
+          <h2>Status do Projeto (Manual · Fora do MVP)</h2>
+          <p class="muted">Status automático está fora do MVP; esta aba exibe apenas leitura manual caso exista snapshot no hub.</p>
+          <div class="grid-2">
+            <div class="stat-box"><div class="stat-label">Branch</div><div class="stat-val" id="stBranch">—</div></div>
+            <div class="stat-box"><div class="stat-label">HEAD</div><div class="stat-val" id="stHead">—</div></div>
+            <div class="stat-box"><div class="stat-label">CI</div><div class="stat-val" id="stCi">—</div></div>
+            <div class="stat-box"><div class="stat-label">Staging / Prod</div><div class="stat-val" id="stEnv">—</div></div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Próximo passo</div>
+            <div class="stat-val" id="stNext">—</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Bloqueios ativos</div>
+            <div class="list" id="stBlockers"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 2: APROVAÇÕES PENDENTES -->
+      <section class="view" id="view-approvals">
+        <div class="card">
+          <h2>Aprovações Pendentes</h2>
+          <p class="muted">Aprovação informada: desbloqueie a chave E2EE para ler o resumo antes de decidir. Ações de alto risco exigem confirmação reforçada.</p>
+          <div class="list" id="approvalsList"></div>
+        </div>
+      </section>
+
+      <!-- ABA 3: LINHA DO TEMPO (MANUAL / FORA DO MVP) -->
+      <section class="view" id="view-timeline">
+        <div class="card">
+          <h2>Linha do Tempo (Manual · Fora do MVP)</h2>
+          <p class="muted">Linha do tempo automática está fora do MVP; exibe apenas leitura manual de eventos já presentes no hub.</p>
+          <div class="chip-bar" id="timelineFilters">
+            <button type="button" class="chip active" data-source="all">Todos</button>
+            <button type="button" class="chip" data-source="github">GitHub/CI</button>
+            <button type="button" class="chip" data-source="antigravity">Antigravity</button>
+            <button type="button" class="chip" data-source="muse">Muse</button>
+            <button type="button" class="chip" data-source="codex">Codex/Astra</button>
+            <button type="button" class="chip" data-source="hub">Hub</button>
+          </div>
+          <div class="list" id="timelineList"></div>
+        </div>
+      </section>
+
+      <!-- ABA 4: COMANDO & NOTIFICAÇÕES -->
+      <section class="view" id="view-command">
+        <div class="card">
+          <h2>Enviar Comando ao Hub</h2>
+          <p class="muted">Instruções remotas são cifradas em <code>e2ee:v2:</code> antes de entrar na fila segura do hub (<code>pwa.instruction</code>).</p>
+          <div id="desktopSelectorWrap" class="row hidden">
+            <label class="muted" for="targetDeviceSelect">Desktop alvo:</label>
+            <select id="targetDeviceSelect" style="flex:1;"></select>
+          </div>
+          <textarea id="cmdInput" placeholder="Ex.: Gerar resumo do último CI ou preparar próxima etapa..."></textarea>
+          <label id="voiceConfirmWrap" class="row hidden" style="font-size:12px;">
+            <input id="voiceConfirmChk" type="checkbox" style="width:auto;">
+            <span>Confirmo visualmente a transcrição de voz acima</span>
+          </label>
+          <div class="row">
+            <button type="button" class="btn" id="voiceDictateBtn">🎙️ Ditar</button>
+            <button type="button" class="btn primary" id="cmdSendBtn" style="flex:1;">Enviar comando</button>
+          </div>
+          <div class="muted" id="voiceHint"></div>
+        </div>
+
+        <div class="card">
+          <h2>Preferências Locais (Sem Push Remoto) &amp; Sessão</h2>
+          <p class="muted">Preferências de silêncio e prioridade são locais neste aparelho. Envio Web Push remoto e publicação automática de status não estão ativos nesta versão.</p>
+          <div class="row">
+            <label class="muted" for="notifMinPriority">Prioridade mínima:</label>
+            <select id="notifMinPriority" style="flex:1;">
+              <option value="urgent">Somente urgentes</option>
+              <option value="important" selected>Importantes e urgentes</option>
+              <option value="info">Todas</option>
+            </select>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="muted" for="quietStart">Silêncio início</label>
+              <input id="quietStart" type="time" value="22:00">
+            </div>
+            <div>
+              <label class="muted" for="quietEnd">Silêncio fim</label>
+              <input id="quietEnd" type="time" value="07:00">
+            </div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn primary" id="saveNotifBtn" style="flex:1;">Salvar preferências locais</button>
+            <button type="button" class="btn danger" id="signOutBtn">Sair deste aparelho</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav hidden" id="bottomNav" aria-label="Navegação principal">
+      <button type="button" class="nav-btn active" data-view="status">Status (Manual)</button>
+      <button type="button" class="nav-btn" data-view="approvals">Aprovações</button>
+      <button type="button" class="nav-btn" data-view="timeline">Eventos (Manual)</button>
+      <button type="button" class="nav-btn" data-view="command">Comando</button>
+    </nav>
+  </div>
+
+  <script src="./env-config.js" defer></script>
+  <script src="./pwa-core.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

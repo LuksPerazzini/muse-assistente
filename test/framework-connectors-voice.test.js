@@ -1000,7 +1000,7 @@ test('Revisão3-2 e 3: handler ok:false nunca vira completed; connector.execute_
     params: {
       connectorId: 'google',
       toolName: 'gmail.create_draft',
-      toolParams: { subject: 'Relatório GEOP', recipient: 'jean@empresa.com', token: 'segredo-123' }
+      toolParams: { subject: 'Relatório GEOP', toEmail: 'jean@empresa.com', body: 'Bearer tok_secret_1234567890' }
     },
     sourceChannel: 'desktop',
     idempotencyKey: 'good-cw-1'
@@ -1008,8 +1008,7 @@ test('Revisão3-2 e 3: handler ok:false nunca vira completed; connector.execute_
   assert.equal(goodWrite.ok, true);
   assert.match(goodWrite.approval.summary, /Relatório GEOP/);
   assert.match(goodWrite.approval.summary, /\[e-mail oculto\]/);
-  assert.match(goodWrite.approval.summary, /token=\[oculto\]/);
-  assert.equal(goodWrite.approval.summary.includes('segredo-123'), false);
+  assert.equal(goodWrite.approval.summary.includes('tok_secret_1234567890'), false);
 });
 
 test('Revisão3-4: re-sanitização legada descarta campos desconhecidos top-level e mascara accountId/externalRef', (t) => {
@@ -1226,8 +1225,7 @@ test('Revisão4-3: resumo exibe conteúdo material mascarado, callback OAuth/rev
       toolName: 'gmail.create_draft',
       toolParams: {
         subject: 'Pagamento',
-        body: 'Transferir R$ 5.000,00 para lucas@empresa.com',
-        token: 'tok-secret-999'
+        body: 'Transferir R$ 5.000,00 para lucas@empresa.com com Bearer tok_secret_999999'
       }
     },
     sourceChannel: 'desktop',
@@ -1235,9 +1233,8 @@ test('Revisão4-3: resumo exibe conteúdo material mascarado, callback OAuth/rev
   });
   assert.equal(sub.ok, true);
   assert.match(sub.approval.summary, /body=Transferir R\$ \[valor oculto\] para \[e-mail oculto\]/);
-  assert.match(sub.approval.summary, /token=\[oculto\]/);
   assert.equal(sub.approval.summary.includes('5.000,00'), false);
-  assert.equal(sub.approval.summary.includes('tok-secret-999'), false);
+  assert.equal(sub.approval.summary.includes('tok_secret_999999'), false);
 
   // Broker callback e revoke reconciliação
   const brokerSrc = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'oauth-broker', 'index.ts'), 'utf8');

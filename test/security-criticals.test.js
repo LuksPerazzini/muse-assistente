@@ -408,12 +408,20 @@ test('Crítico 2: concluir/falhar com lease errado ou já consumido é bloqueado
   });
   assert.equal(goodFinish.ok, true);
 
-  // Reuso do lease já consumido deve ser bloqueado
-  const replayFinish = await provider.finishCommand(sub.command.id, claimed.lease, {
+  // Retry idempotente com mesmo lease + mesmo status terminal retorna idempotent:true sem reexecutar;
+  // tentativa de alterar status com lease já consumido é bloqueada!
+  const replaySame = await provider.finishCommand(sub.command.id, claimed.lease, {
     status: 'completed',
     result: { ok: true }
   });
-  assert.equal(replayFinish.ok, false);
+  assert.equal(replaySame.ok, true);
+  assert.equal(replaySame.idempotent, true);
+
+  const replayConflict = await provider.finishCommand(sub.command.id, claimed.lease, {
+    status: 'failed',
+    errorMessage: 'tentativa de sobrescrever concluído'
+  });
+  assert.equal(replayConflict.ok, false);
 });
 
 test('Crítico 2: aprovação de outro usuário e parâmetros adulterados são bloqueados', async () => {

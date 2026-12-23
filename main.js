@@ -40,6 +40,20 @@ const {
   VALID_AVATAR_STATES
 } = require('./lib/constants.js');
 
+const {
+  isStagingProfileRequested,
+  resolveProfilePaths,
+  resolveDeviceKey,
+  STAGING_SUPABASE_URL,
+  STAGING_SUPABASE_PUBLISHABLE_KEY,
+  STAGING_PROJECT_REF
+} = require('./lib/staging-profile.js');
+
+const IS_STAGING_PROFILE = isStagingProfileRequested(process.argv, process.env);
+if (IS_STAGING_PROFILE && app && typeof app.getPath === 'function' && typeof app.setPath === 'function') {
+  app.setPath('userData', resolveProfilePaths(app.getPath('userData'), { isStaging: true }));
+}
+
 const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
 const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
 
@@ -2418,7 +2432,8 @@ function getVoiceContext() {
 
 function getLocalDeviceKey() {
   const raw = `${os.hostname()}|${os.platform()}|${os.arch()}`;
-  return `pc_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16)}`;
+  const baseKey = `pc_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16)}`;
+  return resolveDeviceKey(baseKey, { isStaging: IS_STAGING_PROFILE });
 }
 
 function getActiveHub() {
@@ -2764,6 +2779,9 @@ app.whenReady().then(() => {
   loadPrefs();
   storage = new MuseStorage(app.getPath('userData'));
   cloudSync = new MuseSupabaseSync(app.getPath('userData'), {
+    defaultUrl: IS_STAGING_PROFILE ? STAGING_SUPABASE_URL : undefined,
+    defaultPublishableKey: IS_STAGING_PROFILE ? STAGING_SUPABASE_PUBLISHABLE_KEY : undefined,
+    allowedProjectRef: IS_STAGING_PROFILE ? STAGING_PROJECT_REF : undefined,
     onTasksSynced: (remoteTasks) => {
       if (!storage) return;
       const merged = storage.replaceTasksFromRemote(remoteTasks);
@@ -2906,6 +2924,46 @@ app.whenReady().then(() => {
       storage.updateEmailDraft(draft.id, { openedInOutlook: true });
       notifyDrawer('drawer:drafts-updated', storage.getEmailDrafts());
       return { ok: true };
+    },
+    onRemoteInstruction: async (item) => {
+      if (!storage) return { ok: false, error: 'Storage local indisponível para registrar instrução remota.' };
+      const isRevision = item && item.kind === 'revision';
+      const rawText = isRevision ? String(item.note || '').trim() : String((item && item.instruction) || '').trim();
+      const commandId = String((item && item.commandId) || '').trim();
+      if (!rawText) return { ok: false, error: 'Instrução remota vazia.' };
+      const prefix = isRevision ? '[Revisão PWA]' : '[PWA]';
+      const taskTitle = `${prefix} ${rawText}`;
+      const prevCount = storage.getTasks().length;
+      storage.addTask({ title: taskTitle, priority: 'high', due: 'pwa', commandId });
+      const tasks = storage.getTasks();
+      const recorded = commandId
+        ? tasks.find((t) => t.commandId === commandId)
+        : tasks.find((t) => t.title === taskTitle);
+      const deduplicated = tasks.length === prevCount && Boolean(recorded);
+      notifyDrawer('drawer:tasks-updated', tasks);
+      broadcastBadge();
+      if (!deduplicated) {
+        sendToRenderer('muse:fx', { type: 'info', text: `📱 ${taskTitle.slice(0, 70)}` });
+        try {
+          if (Notification.isSupported()) {
+            const n = new Notification({
+              title: isRevision ? 'Revisão solicitada via PWA' : 'Instrução recebida do PWA',
+              body: rawText.slice(0, 160),
+              icon: LOGO_PATH
+            });
+            n.on('click', () => toggleDrawer('tasks'));
+            n.show();
+          }
+        } catch {}
+      }
+      return {
+        ok: true,
+        kind: isRevision ? 'revision' : 'instruction',
+        commandId: commandId || null,
+        taskId: recorded && recorded.id ? recorded.id : null,
+        deduplicated,
+        recordedAt: new Date().toISOString()
+      };
     },
     onAuditError: (err) => logMainError('local-agent', err)
   });
