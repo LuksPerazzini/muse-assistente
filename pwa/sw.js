@@ -3,6 +3,13 @@
  * - Cacheia SOMENTE o shell estático versionado (nunca respostas de API, tokens ou dados do usuário).
  * - Respeita horário de silêncio e prioridade mínima recebidos do app.
  * - Push na tela bloqueada nunca exibe conteúdo sensível, OTP, token ou corpo de e-mail.
+ * - NETWORK_FIRST_PATHS (env-config.js, app.js, pwa-core.js, index.html, manifest) é servido com
+ *   `Cache-Control: no-store` pelo servidor local (scripts/serve-pwa.js) e o host do Supabase é
+ *   pinado exatamente em pwa/env-config.js (sem fallback para produção). Isso reduz o risco de
+ *   shell malicioso via MitM ou comprometimento de staging sem quebrar update/offline (offline cai
+ *   para o cache versionado SHELL_CACHE).
+ * - O handler de ativação não força espera ativa para não quebrar sessões em andamento; o usuário
+ *   ou estratégia explícita pode aguardar nova versão.
  */
 
 const SHELL_CACHE = 'muse-pwa-shell-v5';

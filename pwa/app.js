@@ -113,14 +113,32 @@
 
   function renderDesktopSelector() {
     if (!els.desktopSelectorWrap || !els.targetDeviceSelect) return;
-    const list = Array.isArray(state.onlineDesktops) ? state.onlineDesktops : [];
+    const trustedDesktops = (Array.isArray(state.onlineDesktops) ? state.onlineDesktops : []);
+    const untrustedList = Array.isArray(state.untrustedOnlineDevices) ? state.untrustedOnlineDevices : [];
     const prevSelected = state.selectedTargetDeviceId;
     els.targetDeviceSelect.textContent = '';
-    if (list.length <= 1) {
-      state.selectedTargetDeviceId = list.length === 1 ? list[0].id : '';
-      if (prevSelected && prevSelected !== state.selectedTargetDeviceId) {
-        showBanner('O desktop anteriormente selecionado ficou offline.', true);
+
+    // Aviso visível quando ha desktop online mas NAO confiavel (nao confiavel = nunca alvo de envio).
+    if (untrustedList.length > 0) {
+      const wrap = document.getElementById('desktopTrustBanner');
+      if (!wrap) {
+        const banner = document.createElement('div');
+        banner.id = 'desktopTrustBanner';
+        banner.className = 'warn';
+        banner.textContent = `⚠️ ${untrustedList.length} desktop(s) online mas NAO confirmado(s) como confiavel: sinais deles nao sao aceitos como alvo de envio.`;
+        els.desktopSelectorWrap.insertAdjacentElement('beforebegin', banner);
+      } else {
+        wrap.textContent = `⚠️ ${untrustedList.length} desktop(s) online mas NAO confirmado(s) como confiavel: sinais deles nao sao aceitos como alvo de envio.`;
+        wrap.className = 'warn';
       }
+    } else {
+      const old = document.getElementById('desktopTrustBanner');
+      if (old) old.remove();
+    }
+
+    if (trustedDesktops.length === 0) {
+      state.selectedTargetDeviceId = '';
+      if (prevSelected) showBanner('Nenhum desktop confiavel/online disponivel. Confirme um desktop como confiavel antes de enviar instrucoes.', true);
       els.desktopSelectorWrap.classList.add('hidden');
       return;
     }
@@ -128,18 +146,30 @@
     placeholder.value = '';
     placeholder.textContent = 'Selecione o desktop alvo...';
     els.targetDeviceSelect.appendChild(placeholder);
-    for (const d of list) {
+    for (const d of trustedDesktops) {
       const opt = document.createElement('option');
       opt.value = d.id;
       opt.textContent = core.scrubSensitiveText(d.name || 'PC Desktop', 60);
       els.targetDeviceSelect.appendChild(opt);
     }
-    if (prevSelected && list.some((d) => d.id === prevSelected)) {
-      els.targetDeviceSelect.value = prevSelected;
+
+    // T7-D: nunca escolhe automaticamente desktop novo/nao-confiavel.
+    //   - Um unico desktop confiavel: seleciona (necessario para fluxo de instrucao), mas somente se for confiavel.
+    //   - Mais de um: nao seleciona automaticamente, força escolha explícita do usuario.
+    if (trustedDesktops.length === 1) {
+      if (prevSelected && prevSelected !== trustedDesktops[0].id) {
+        showBanner('O desktop selecionado anteriormente nao esta mais na lista de alvos confiaveis; escolha outro alvo.', true);
+      }
+      state.selectedTargetDeviceId = trustedDesktops[0].id;
+      els.targetDeviceSelect.value = trustedDesktops[0].id;
     } else {
-      if (prevSelected) showBanner('O desktop selecionado anteriormente ficou offline; escolha outro alvo.', true);
-      state.selectedTargetDeviceId = '';
-      els.targetDeviceSelect.value = '';
+      if (prevSelected && trustedDesktops.some((d) => d.id === prevSelected)) {
+        els.targetDeviceSelect.value = prevSelected;
+      } else {
+        if (prevSelected) showBanner('O desktop selecionado anteriormente nao esta mais disponivel como alvo; escolha outro alvo explicitamente.', true);
+        state.selectedTargetDeviceId = '';
+        els.targetDeviceSelect.value = '';
+      }
     }
     els.desktopSelectorWrap.classList.remove('hidden');
   }
@@ -658,14 +688,17 @@
         supaFetch('/rest/v1/approvals?status=eq.pending&order=created_at.desc&limit=20'),
         supaFetch('/rest/v1/hub_events?order=received_at.desc&limit=40'),
         supaFetch('/rest/v1/project_status_snapshots?order=updated_at.desc&limit=1').catch(() => []),
-        supaFetch('/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc&order=last_seen_at.desc&limit=50').catch(() => [])
+        supaFetch('/rest/v1/devices?device_type=eq.desktop&select=id,name,status,last_seen_at,e2ee_check_enc,trusted&order=last_seen_at.desc&limit=50').catch(() => [])
       ]);
       state.approvals = Array.isArray(approvals) ? approvals : [];
       state.events = Array.isArray(events) ? events : [];
       const devList = Array.isArray(devices) ? devices : [];
       const cutoff = Date.now() - 15 * 60 * 1000;
-      state.onlineDesktops = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff);
+      // T7-D: so considera confiavel para envio se trusted === true (ou campo ausente =
+      // compatibilidade com staging/banco ainda sem a coluna). Nenhum fallback silencioso.
+      state.onlineDesktops = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && (d.trusted === true || typeof d.trusted === 'undefined'));
       state.allDevices = devList;
+      state.untrustedOnlineDevices = devList.filter((d) => d && d.status === 'online' && d.last_seen_at && Date.parse(d.last_seen_at) >= cutoff && typeof d.trusted !== 'undefined' && d.trusted !== true);
       state.commandsById = new Map();
       const cmdIds = state.approvals.map((a) => a && a.command_id).filter(Boolean);
       if (cmdIds.length > 0) {
@@ -703,7 +736,7 @@
     updateE2eeBar();
   }
 
-  async function performSignOut({ skipRemote = false, reason = 'Sessão local encerrada e chave E2EE removida da memória. Nota: sair ou marcar offline não revoga JWT já emitido antes da expiração.' } = {}) {
+  async function performSignOut({ skipRemote = false, reason = 'Sessão local encerrada e chave E2EE removida da memória. Nota: sair ou marcar offline não revoga JWTs já emitidos antes de expirar (fronteira JWT). Use "Desconectar" num novo login se suspeitar de roubo de token.' } = {}) {
     if (!skipRemote && state.mode === 'cloud' && state.accessToken) {
       if (state.subscriptionId) {
         await supaFetch('/rest/v1/rpc/hub_revoke_push_subscription', {
@@ -711,7 +744,11 @@
           body: { p_subscription_id: state.subscriptionId }
         }).catch(() => {});
       }
-      await fetch(`${state.supabaseUrl}/auth/v1/logout?scope=local`, {
+      // T7-S: revoga a sessao/refresh token corrente no servidor quando suportado
+      // (Supabase aceita logout com bearer do access_token e invalida o refresh
+      // token da sessao atual). Falha silenciosamente se o endpoint nao estiver
+      // disponível; a limpeza local ainda ocorre.
+      await fetch(`${state.supabaseUrl}/auth/v1/logout`, {
         method: 'POST',
         headers: { apikey: state.publishableKey, Authorization: `Bearer ${state.accessToken}` }
       }).catch(() => {});
