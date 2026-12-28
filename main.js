@@ -39,9 +39,12 @@ const {
   ALLOWED_AUDIO_MIMES,
   VALID_AVATAR_STATES
 } = require('./lib/constants.js');
+const { FixturePipelineReadAdapter } = require('./lib/pipeline/read-adapter.js');
 
 const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
 const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
+const PIPELINE_HTML_URL = pathToFileURL(path.resolve(__dirname, 'pipeline.html')).href.toLowerCase();
+const PIPELINE_PHASE0_ENABLED = process.env.MUSE_PIPELINE_PHASE0 === '1' || process.argv.includes('--pipeline-phase0');
 
 function isAuthorizedIpcSender(channel, event) {
   if (!event || !event.sender) return false;
@@ -54,6 +57,9 @@ function isAuthorizedIpcSender(channel, event) {
   }
   if (channel.startsWith('drawer:')) {
     return Boolean(drawerWindow && !drawerWindow.isDestroyed() && event.sender === drawerWindow.webContents && frameUrl === DRAWER_HTML_URL);
+  }
+  if (channel.startsWith('pipeline:')) {
+    return Boolean(PIPELINE_PHASE0_ENABLED && pipelineWindow && !pipelineWindow.isDestroyed() && event.sender === pipelineWindow.webContents && frameUrl === PIPELINE_HTML_URL);
   }
   return false;
 }
@@ -184,6 +190,8 @@ const AUTO_PHRASES = {
 
 let mainWindow = null;
 let drawerWindow = null;
+let pipelineWindow = null;
+const pipelineReadAdapter = new FixturePipelineReadAdapter();
 let drawerIdleTimer = null;
 let storage = null;
 let cloudSync = null;
@@ -942,6 +950,10 @@ function rebuildTrayMenu(stateNow = currentState) {
       label: '🧰 Abrir Assistente (Ctrl+Shift+M)',
       click: () => toggleDrawer()
     },
+    ...(PIPELINE_PHASE0_ENABLED ? [{
+      label: '📺 Esteira dos canais (Fase 0 · Leitura)',
+      click: () => openPipelineWindow()
+    }] : []),
     {
       label: '☀️ Briefing do Dia',
       click: () => {
@@ -1338,6 +1350,60 @@ function positionDrawerNearOrb() {
 
   drawerWindow.setBounds({ x, y, width: DRAWER_W, height: DRAWER_H }, false);
 }
+
+function openPipelineWindow() {
+  if (!PIPELINE_PHASE0_ENABLED) return null;
+  if (pipelineWindow && !pipelineWindow.isDestroyed()) {
+    if (pipelineWindow.isMinimized()) pipelineWindow.restore();
+    pipelineWindow.show();
+    pipelineWindow.focus();
+    return pipelineWindow;
+  }
+  pipelineWindow = new BrowserWindow({
+    title: 'Esteira dos canais — Muse Assistente (Fase 0 · Leitura)',
+    icon: LOGO_PATH,
+    width: 1360,
+    height: 860,
+    minWidth: 1080,
+    minHeight: 700,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#0b101b',
+    webPreferences: {
+      preload: path.join(__dirname, 'pipeline-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  });
+
+  pipelineWindow.setMenu(null);
+  const pipelineHtmlPath = path.join(__dirname, 'pipeline.html');
+  hardenBrowserWindow(pipelineWindow, pipelineHtmlPath);
+  pipelineWindow.loadFile(pipelineHtmlPath);
+  pipelineWindow.once('ready-to-show', () => {
+    if (pipelineWindow && !pipelineWindow.isDestroyed()) {
+      pipelineWindow.show();
+      pipelineWindow.focus();
+    }
+  });
+  pipelineWindow.on('closed', () => {
+    pipelineWindow = null;
+  });
+  return pipelineWindow;
+}
+
+ipcMain.handle('pipeline:get-snapshot', async () => {
+  return pipelineReadAdapter.getSnapshot();
+});
+
+ipcMain.handle('pipeline:close', () => {
+  if (pipelineWindow && !pipelineWindow.isDestroyed()) {
+    pipelineWindow.close();
+  }
+  return true;
+});
 
 function createDrawerWindow() {
   if (drawerWindow && !drawerWindow.isDestroyed()) return drawerWindow;
@@ -2947,6 +3013,9 @@ app.whenReady().then(() => {
 
   createWindow();
   createTray();
+  if (PIPELINE_PHASE0_ENABLED) {
+    openPipelineWindow();
+  }
   startStateSync();
   startSystemMonitor();
   startActivityBrain();

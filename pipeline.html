@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <title>Esteira dos canais — Muse Assistente (Fase 0 · Leitura)</title>
+  <style>
+    :root {
+      --bg-base: #0b101b;
+      --glass-bg: rgba(14, 18, 28, 0.94);
+      --glass-surface: rgba(255, 255, 255, 0.055);
+      --glass-surface-hover: rgba(255, 255, 255, 0.09);
+      --glass-recessed: rgba(6, 10, 18, 0.56);
+      --glass-border: rgba(255, 255, 255, 0.12);
+      --glass-border-strong: rgba(255, 255, 255, 0.22);
+      --text: #f8fafc;
+      --muted: rgba(203, 213, 225, 0.74);
+      --subtle: rgba(148, 163, 184, 0.62);
+      --accent: #34d399;
+      --accent-strong: #10b981;
+      --danger: #f87171;
+      --gold: #fbbf24;
+      --sky: #38bdf8;
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: var(--bg-base);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px 14px 12px;
+      background: var(--glass-bg);
+    }
+
+    /* 1. Cabeçalho */
+    .header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--glass-border);
+      flex-shrink: 0;
+    }
+    .header-left {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .badge-amber {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: #fde68a;
+      background: rgba(251, 191, 36, 0.16);
+      border: 1px solid rgba(251, 191, 36, 0.42);
+    }
+    .subtitle {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 9px;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 150ms ease, border-color 150ms ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--glass-surface-hover);
+      border-color: var(--glass-border-strong);
+    }
+    .btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+    .btn.sim {
+      border-color: rgba(56, 189, 248, 0.42);
+      background: rgba(56, 189, 248, 0.12);
+      color: #e0f2fe;
+    }
+    .btn.sim:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: rgba(56, 189, 248, 0.65);
+    }
+    .btn.ghost {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    /* Faixa de fonte desatualizada */
+    .stale-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      background: rgba(251, 191, 36, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.44);
+      color: #fef3c7;
+      font-size: 11px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .stale-banner.visible {
+      display: flex;
+    }
+
+    /* 2. Linha de 4 cartões de reserva */
+    .reserves-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .reserve-card {
+      padding: 9px 11px;
+      border-radius: 12px;
+      background: var(--glass-surface);
+      border: 1px solid var(--glass-border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .reserve-card.alert-critical {
+      background: rgba(248, 113, 113, 0.14);
+      border-color: rgba(248, 113, 113, 0.55);
+    }
+    .reserve-card.alert-warning {
+      background: rgba(251, 191, 36, 0.12);
+      border-color: rgba(251, 191, 36, 0.48);
+    }
+    .reserve-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .chan-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .reserve-status-pill {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--glass-border);
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.04);
+      flex-shrink: 0;
+    }
+    .reserve-card.alert-critical .reserve-status-pill {
+      color: #fecaca;
+      border-color: rgba(248, 113, 113, 0.6);
+      background: rgba(248, 113, 113, 0.22);
+    }
+    .reserve-card.alert-warning .reserve-status-pill {
+      color: #fde68a;
+      border-color: rgba(251, 191, 36, 0.55);
+      background: rgba(251, 191, 36, 0.18);
+    }
+    .reserve-metric {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .reserve-num {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      line-height: 1.1;
+    }
+    .reserve-unit {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .reserve-foot {
+      font-size: 10.5px;
+      color: var(--subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 3. Esteira Kanban (8 colunas) */
+    .kanban-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .kanban {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: repeat(8, minmax(132px, 1fr));
+      gap: 7px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-radius: 11px;
+      background: var(--glass-recessed);
+      border: 1px solid var(--glass-border);
+      overflow: hidden;
+      transition: border-color 220ms ease, box-shadow 220ms ease;
+    }
+    .col.col-approval {
+      border-color: rgba(251, 191, 36, 0.42);
+      background: rgba(251, 191, 36, 0.05);
+    }
+    .col.col-pulse {
+      animation: colPulse 650ms var(--spring);
+    }
+    @keyframes colPulse {
+      0% { border-color: rgba(52, 211, 153, 0.9); box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.28); }
+      100% { border-color: var(--glass-border); box-shadow: none; }
+    }
+    .col-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      flex-shrink: 0;
+    }
+    .col-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .col.col-approval .col-title {
+      color: #fde68a;
+    }
+    .col-count {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-grid;
+      place-items: center;
+    }
+    .col-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .col-empty {
+      padding: 14px 6px;
+      text-align: center;
+      font-size: 10.5px;
+      color: var(--subtle);
+      border: 1px dashed rgba(255, 255, 255, 0.10);
+      border-radius: 8px;
+    }
+
+    /* Cartões do Kanban */
+    .card {
+      padding: 7px 8px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.055);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: transform 200ms var(--spring), border-color 180ms ease, opacity 200ms ease;
+    }
+    .card:hover {
+      border-color: var(--glass-border-strong);
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .card.card-approval {
+      border-color: rgba(251, 191, 36, 0.56);
+      background: rgba(251, 191, 36, 0.09);
+      box-shadow: inset 2px 0 0 #fbbf24;
+    }
+    .card.card-arrived {
+      animation: cardArrive 380ms var(--spring);
+    }
+    @keyframes cardArrive {
+      0% { opacity: 0.45; transform: scale(0.97); border-color: rgba(52, 211, 153, 0.85); }
+      100% { opacity: 1; transform: scale(1); }
+    }
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .card-chan {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--muted);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .card-theme {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .card-format {
+      font-size: 10px;
+      color: var(--subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding-top: 3px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .agent-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+      animation: pulseWork 1.4s ease-in-out infinite;
+    }
+    @keyframes pulseWork {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.75); }
+    }
+    .card-time {
+      font-variant-numeric: tabular-nums;
+      color: var(--subtle);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .approval-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .btn-phase2 {
+      height: 21px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      background: rgba(251, 191, 36, 0.10);
+      color: #fde68a;
+      font: inherit;
+      font-size: 9.5px;
+      font-weight: 600;
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .phase2-tag {
+      font-size: 9px;
+      font-weight: 700;
+      color: var(--subtle);
+      padding: 1px 5px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    /* Ghost animado para transição entre colunas (~400ms, CSS puro) */
+    .flying-card {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      margin: 0;
+      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(52, 211, 153, 0.72);
+      transition: transform 400ms var(--spring), opacity 400ms ease;
+      will-change: transform;
+    }
+
+    /* Faixa de atividade no rodapé da esteira */
+    .activity-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      background: var(--glass-recessed);
+      border: 1px solid var(--glass-border);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .activity-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--subtle);
+      flex-shrink: 0;
+    }
+    .activity-list {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      overflow-x: auto;
+      white-space: nowrap;
+      flex: 1;
+      scrollbar-width: none;
+    }
+    .activity-list::-webkit-scrollbar { display: none; }
+    .activity-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .activity-item.sim-entry {
+      border-color: rgba(56, 189, 248, 0.36);
+      color: #e0f2fe;
+    }
+    .activity-time {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .sim-pill {
+      font-size: 9px;
+      font-weight: 700;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.16);
+      padding: 0 4px;
+      border-radius: 4px;
+    }
+
+    /* 4. Rodapé: Agenda — próximos 7 dias */
+    .agenda-section {
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--glass-border);
+    }
+    .agenda-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .agenda-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .agenda-note {
+      font-size: 10.5px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .agenda-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .day-col {
+      padding: 6px 7px;
+      border-radius: 9px;
+      background: var(--glass-recessed);
+      border: 1px solid var(--glass-border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-height: 76px;
+      max-height: 112px;
+      overflow-y: auto;
+    }
+    .day-col.today {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.06);
+    }
+    .day-col.has-dup {
+      border-color: rgba(248, 113, 113, 0.55);
+    }
+    .day-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .day-empty {
+      font-size: 10px;
+      color: var(--subtle);
+      padding-top: 4px;
+    }
+    .day-entry {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10.5px;
+      color: var(--muted);
+      padding: 2px 4px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.04);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .day-entry.dup {
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+    }
+    .day-hour {
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      color: var(--text);
+      flex-shrink: 0;
+    }
+    .dup-badge {
+      font-size: 9px;
+      font-weight: 700;
+      color: #fecaca;
+      background: rgba(248, 113, 113, 0.2);
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+
+    /* Scrollbars discretas */
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-dot, .col.col-pulse, .card.card-arrived { animation: none; }
+      .flying-card { transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-left">
+        <div class="title-row">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1>Esteira dos canais</h1>
+          <span class="badge-amber" id="phaseBadge">FASE 0 · LEITURA</span>
+        </div>
+        <div class="subtitle" id="sourceSubtitle">Carregando dados de exemplo…</div>
+      </div>
+      <div class="header-actions">
+        <button class="btn sim" id="btnSimulate" type="button" title="Reproduz transições de exemplo da fixture (não grava em nenhum sistema)">
+          ▶ Simular movimentação (exemplo)
+        </button>
+        <button class="btn ghost" id="btnToggleStale" type="button" title="Alterna visualização do alerta de fonte desatualizada">
+          Simular fonte velha
+        </button>
+        <button class="btn ghost" id="btnReset" type="button" disabled>
+          Resetar fixture
+        </button>
+      </div>
+    </header>
+
+    <div class="stale-banner" id="staleBanner" role="status">
+      <span id="staleText">Fonte desatualizada desde —</span>
+      <span class="badge-amber">SOMENTE LEITURA · VERIFICAR ROTINAS</span>
+    </div>
+
+    <section class="reserves-row" id="reservesRow" aria-label="Reserva de posts por canal"></section>
+
+    <section class="kanban-wrap" aria-label="Esteira Kanban">
+      <div class="kanban" id="kanbanBoard"></div>
+      <div class="activity-strip" aria-label="Atividade recente">
+        <span class="activity-label">Atividade</span>
+        <div class="activity-list" id="activityList"></div>
+      </div>
+    </section>
+
+    <section class="agenda-section" aria-label="Agenda próximos 7 dias">
+      <div class="agenda-head">
+        <span class="agenda-title">Agenda — próximos 7 dias</span>
+        <span class="agenda-note" id="youtubeAgendaNote"></span>
+      </div>
+      <div class="agenda-grid" id="agendaGrid"></div>
+    </section>
+  </div>
+
+  <script>
+    'use strict';
+
+    const state = {
+      initialSnapshot: null,
+      snapshot: null,
+      simRunning: false,
+      simTimers: [],
+      forceStalePreview: false,
+      arrivedItemId: null
+    };
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    function formatIsoToBrDateTime(iso) {
+      if (!iso || typeof iso !== 'string') return '—';
+      const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+      if (!m) return '—';
+      return `${m[3]}/${m[2]}/${m[1]} ${m[4]}`;
+    }
+
+    function formatScheduledShort(iso) {
+      if (!iso || typeof iso !== 'string') return null;
+      const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+      if (!m) return null;
+      return `${m[3]}/${m[2]} ${m[4]}`;
+    }
+
+    function stageLabel(key) {
+      if (!state.snapshot || !Array.isArray(state.snapshot.stages)) return key || '—';
+      const found = state.snapshot.stages.find((s) => s.key === key);
+      return found ? found.label : (key || '—');
+    }
+
+    function alertLabel(level) {
+      if (level === 'critical') return '< 3 dias';
+      if (level === 'warning') return '3–5 dias';
+      if (level === 'ok') return 'Estável';
+      return 'Sem fonte';
+    }
+
+    function renderHeader() {
+      const snap = state.snapshot;
+      if (!snap) return;
+      document.getElementById('phaseBadge').textContent = snap.phase || 'FASE 0 · LEITURA';
+      const timeTxt = snap.sourceUpdatedTime || '—';
+      document.getElementById('sourceSubtitle').textContent =
+        `${snap.sourceLabel || 'Dados de exemplo'} · fonte atualizada às ${timeTxt}`;
+
+      const banner = document.getElementById('staleBanner');
+      const staleText = document.getElementById('staleText');
+      const isStale = state.forceStalePreview || Boolean(snap.staleness && snap.staleness.stale);
+      if (isStale) {
+        const sinceStr = formatIsoToBrDateTime(snap.sourceUpdatedAt);
+        staleText.textContent = state.forceStalePreview
+          ? `Fonte desatualizada desde ${sinceStr} (prévia visual de simulação)`
+          : `Fonte desatualizada desde ${sinceStr}`;
+        banner.classList.add('visible');
+      } else {
+        banner.classList.remove('visible');
+      }
+    }
+
+    function renderReserves() {
+      const snap = state.snapshot;
+      const row = document.getElementById('reservesRow');
+      row.innerHTML = '';
+      if (!snap) return;
+
+      for (const ch of snap.reserves || []) {
+        const card = el('article', `reserve-card alert-${ch.alertLevel || 'unknown'}`);
+        const head = el('div', 'reserve-head');
+        const label = el('span', 'chan-label');
+        const dot = el('span', 'dot');
+        dot.style.background = ch.cor || '#94a3b8';
+        label.appendChild(dot);
+        label.appendChild(document.createTextNode(ch.nomeExibicao || '—'));
+        head.appendChild(label);
+        head.appendChild(el('span', 'reserve-status-pill', alertLabel(ch.alertLevel)));
+        card.appendChild(head);
+
+        const metric = el('div', 'reserve-metric');
+        metric.appendChild(el('span', 'reserve-num', ch.postsAgendados === null || ch.postsAgendados === undefined ? '—' : ch.postsAgendados));
+        metric.appendChild(el('span', 'reserve-unit', 'posts agendados'));
+        card.appendChild(metric);
+
+        const footTxt = ch.garantidoAteBr && ch.garantidoAteBr !== '—'
+          ? `garantido até ${ch.garantidoAteBr}`
+          : 'garantido até —';
+        card.appendChild(el('div', 'reserve-foot', footTxt));
+        row.appendChild(card);
+      }
+
+      // 4º cartão: Reserva mínima
+      const min = snap.minimumReserve || { diasDeReserva: null, alertLevel: 'unknown', ruleLabel: 'alerta se cair < 3 dias' };
+      const minCard = el('article', `reserve-card alert-${min.alertLevel || 'unknown'}`);
+      const minHead = el('div', 'reserve-head');
+      const minLabel = el('span', 'chan-label');
+      const minDot = el('span', 'dot');
+      minDot.style.background = '#fbbf24';
+      minLabel.appendChild(minDot);
+      minLabel.appendChild(document.createTextNode('Reserva mínima'));
+      minHead.appendChild(minLabel);
+      minHead.appendChild(el('span', 'reserve-status-pill', alertLabel(min.alertLevel)));
+      minCard.appendChild(minHead);
+
+      const minMetric = el('div', 'reserve-metric');
+      minMetric.appendChild(el('span', 'reserve-num', min.diasDeReserva === null || min.diasDeReserva === undefined ? '—' : min.diasDeReserva));
+      minMetric.appendChild(el('span', 'reserve-unit', min.diasDeReserva === 1 ? 'dia' : 'dias'));
+      minCard.appendChild(minMetric);
+      minCard.appendChild(el('div', 'reserve-foot', min.ruleLabel || 'alerta se cair < 3 dias'));
+      row.appendChild(minCard);
+    }
+
+    function buildCardElement(item) {
+      const snap = state.snapshot;
+      const meta = (snap && snap.channels && snap.channels[item.canal]) || { shortName: item.canal || '—', color: '#94a3b8' };
+      const isApproval = item.etapa === 'aprovacao_lucas';
+      const card = el('article', `card${isApproval ? ' card-approval' : ''}${state.arrivedItemId === item.id ? ' card-arrived' : ''}`);
+      card.dataset.itemId = item.id;
+
+      const top = el('div', 'card-top');
+      const chan = el('span', 'card-chan');
+      const dot = el('span', 'dot');
+      dot.style.background = meta.color;
+      chan.appendChild(dot);
+      chan.appendChild(document.createTextNode(meta.shortName));
+      top.appendChild(chan);
+      if (isApproval) {
+        top.appendChild(el('span', 'phase2-tag', 'Lucas'));
+      }
+      card.appendChild(top);
+
+      const theme = el('div', 'card-theme', item.tema || '—');
+      theme.title = item.tema || '';
+      card.appendChild(theme);
+      card.appendChild(el('div', 'card-format', item.formato || '—'));
+
+      const foot = el('div', 'card-meta');
+      const agent = el('span', 'agent-pill');
+      if (item.emCurso) {
+        agent.appendChild(el('span', 'pulse-dot'));
+      }
+      agent.appendChild(document.createTextNode(item.agenteResponsavel || '—'));
+      foot.appendChild(agent);
+
+      const sched = formatScheduledShort(item.agendadoPara);
+      const timeDisplay = sched || item.tempoNaEtapa || '—';
+      foot.appendChild(el('span', 'card-time', timeDisplay));
+      card.appendChild(foot);
+
+      if (isApproval) {
+        const actions = el('div', 'approval-actions');
+        const btn = el('button', 'btn-phase2', 'Aprovar');
+        btn.type = 'button';
+        btn.disabled = true;
+        btn.title = 'Desabilitado na Fase 0 (somente leitura)';
+        actions.appendChild(btn);
+        actions.appendChild(el('span', 'phase2-tag', 'Fase 2'));
+        card.appendChild(actions);
+      }
+
+      return card;
+    }
+
+    function renderKanban(pulsedStageKey) {
+      const snap = state.snapshot;
+      const board = document.getElementById('kanbanBoard');
+      board.innerHTML = '';
+      if (!snap) return;
+
+      const itemsByStage = new Map();
+      for (const stage of snap.stages || []) {
+        itemsByStage.set(stage.key, []);
+      }
+      for (const item of snap.items || []) {
+        if (itemsByStage.has(item.etapa)) {
+          itemsByStage.get(item.etapa).push(item);
+        }
+      }
+
+      for (const stage of snap.stages || []) {
+        const stageItems = itemsByStage.get(stage.key) || [];
+        const col = el('div', `col${stage.highlight ? ' col-approval' : ''}${pulsedStageKey === stage.key ? ' col-pulse' : ''}`);
+        col.dataset.stageKey = stage.key;
+
+        const header = el('div', 'col-header');
+        header.appendChild(el('span', 'col-title', stage.label));
+        header.appendChild(el('span', 'col-count', stageItems.length));
+        col.appendChild(header);
+
+        const body = el('div', 'col-body');
+        if (stageItems.length === 0) {
+          body.appendChild(el('div', 'col-empty', 'Nenhum item nesta etapa'));
+        } else {
+          for (const item of stageItems) {
+            body.appendChild(buildCardElement(item));
+          }
+        }
+        col.appendChild(body);
+        board.appendChild(col);
+      }
+    }
+
+    function renderActivity() {
+      const snap = state.snapshot;
+      const list = document.getElementById('activityList');
+      list.innerHTML = '';
+      if (!snap) return;
+
+      const entries = (snap.activity || []).slice().reverse();
+      if (entries.length === 0) {
+        list.appendChild(el('span', 'activity-item', 'Nenhum evento registrado'));
+        return;
+      }
+
+      for (const ev of entries) {
+        const chip = el('span', `activity-item${ev.simulado ? ' sim-entry' : ''}`);
+        chip.appendChild(el('span', 'activity-time', ev.hora || '—'));
+        const bodyText = ev.texto
+          ? `· ${ev.itemLabel}: ${ev.texto}`
+          : `· ${ev.itemLabel}: ${stageLabel(ev.deEtapa)} → ${stageLabel(ev.paraEtapa)} (${ev.ator || '—'})`;
+        chip.appendChild(document.createTextNode(bodyText));
+        if (ev.simulado) {
+          chip.appendChild(el('span', 'sim-pill', 'SIMULAÇÃO'));
+        }
+        list.appendChild(chip);
+      }
+    }
+
+    function rebuildAgendaFromCurrentItems() {
+      const snap = state.snapshot;
+      if (!snap || !Array.isArray(snap.agenda7d)) return;
+      const byDate = new Map();
+      for (const day of snap.agenda7d) {
+        day.entries = [];
+        day.hasDuplicateTopic = false;
+        byDate.set(day.date, day);
+      }
+      for (const item of snap.items || []) {
+        if (!item || item.etapa === 'publicado' || !item.agendadoPara) continue;
+        const m = String(item.agendadoPara).match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+        if (!m) continue;
+        const bucket = byDate.get(m[1]);
+        if (!bucket) continue;
+        const meta = (snap.channels && snap.channels[item.canal]) || { shortName: item.canal || '—', color: '#94a3b8' };
+        const norm = String(item.tema || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/^\(exemplo\)\s*/i, '')
+          .replace(/^#\d+\s*/, '')
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        bucket.entries.push({
+          id: item.id,
+          canal: item.canal,
+          canalCurto: meta.shortName,
+          cor: meta.color,
+          hora: m[2],
+          tema: item.tema || '—',
+          sortMs: Date.parse(item.agendadoPara) || 0,
+          normalizedTopic: norm,
+          duplicateTopic: false
+        });
+      }
+      for (const bucket of snap.agenda7d) {
+        bucket.entries.sort((a, b) => (a.sortMs - b.sortMs) || String(a.canal).localeCompare(String(b.canal)));
+        const topicMap = new Map();
+        for (const e of bucket.entries) {
+          if (!e.normalizedTopic) continue;
+          if (!topicMap.has(e.normalizedTopic)) topicMap.set(e.normalizedTopic, new Set());
+          topicMap.get(e.normalizedTopic).add(e.canal);
+        }
+        for (const e of bucket.entries) {
+          const set = topicMap.get(e.normalizedTopic);
+          if (set && set.size > 1) {
+            e.duplicateTopic = true;
+            bucket.hasDuplicateTopic = true;
+          }
+        }
+      }
+    }
+
+    function renderAgenda() {
+      const snap = state.snapshot;
+      const grid = document.getElementById('agendaGrid');
+      const ytNote = document.getElementById('youtubeAgendaNote');
+      grid.innerHTML = '';
+      if (!snap) return;
+
+      const ytReserve = (snap.reserves || []).find((r) => r.canal === 'youtube_horizonte_codigo');
+      ytNote.innerHTML = '';
+      if (ytReserve && ytReserve.observacaoAgenda) {
+        const dot = el('span', 'dot');
+        dot.style.background = ytReserve.cor || '#f87171';
+        ytNote.appendChild(dot);
+        ytNote.appendChild(document.createTextNode(`YouTube Horizonte + Código: ${ytReserve.observacaoAgenda}`));
+      }
+
+      for (const day of snap.agenda7d || []) {
+        const col = el('div', `day-col${day.isToday ? ' today' : ''}${day.hasDuplicateTopic ? ' has-dup' : ''}`);
+        const head = el('div', 'day-head');
+        head.appendChild(el('span', null, day.label));
+        if (day.hasDuplicateTopic) {
+          head.appendChild(el('span', 'dup-badge', '⚠ Tema repetido'));
+        }
+        col.appendChild(head);
+
+        if (!day.entries || day.entries.length === 0) {
+          col.appendChild(el('div', 'day-empty', '—'));
+        } else {
+          for (const entry of day.entries) {
+            const row = el('div', `day-entry${entry.duplicateTopic ? ' dup' : ''}`);
+            row.title = `${entry.hora} · ${entry.canalCurto} · ${entry.tema}`;
+            const dot = el('span', 'dot');
+            dot.style.background = entry.cor || '#94a3b8';
+            row.appendChild(dot);
+            row.appendChild(el('span', 'day-hour', entry.hora || '—'));
+            row.appendChild(document.createTextNode(entry.canalCurto || '—'));
+            col.appendChild(row);
+          }
+        }
+        grid.appendChild(col);
+      }
+    }
+
+    function renderAll(pulsedStageKey) {
+      renderHeader();
+      renderReserves();
+      renderKanban(pulsedStageKey);
+      renderActivity();
+      renderAgenda();
+    }
+
+    /**
+     * Caminho único de transição de etapa (usado na simulação da Fase 0 e pronto para
+     * receber eventos de pipeline_events na Fase 1 sem recarregar a página).
+     */
+    function applyPipelineTransition(ev) {
+      const snap = state.snapshot;
+      if (!snap) return;
+      const item = (snap.items || []).find((it) => it.id === ev.itemId);
+      if (!item || item.etapa === ev.paraEtapa) return;
+
+      const oldCardEl = document.querySelector(`.card[data-item-id="${CSS.escape(item.id)}"]`);
+      const oldRect = oldCardEl ? oldCardEl.getBoundingClientRect() : null;
+      const ghost = oldCardEl ? oldCardEl.cloneNode(true) : null;
+
+      const deEtapa = item.etapa;
+      item.etapa = ev.paraEtapa;
+      if (typeof ev.emCurso === 'boolean') item.emCurso = ev.emCurso;
+      if (ev.novoAgente) item.agenteResponsavel = ev.novoAgente;
+      if (ev.agendadoPara) item.agendadoPara = ev.agendadoPara;
+
+      snap.activity.push({
+        id: `sim-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        itemId: item.id,
+        itemLabel: ev.itemLabel || item.tema,
+        canal: item.canal,
+        deEtapa,
+        paraEtapa: ev.paraEtapa,
+        ator: ev.ator || item.agenteResponsavel,
+        hora: ev.hora || '—',
+        simulado: Boolean(ev.simulado)
+      });
+
+      rebuildAgendaFromCurrentItems();
+      state.arrivedItemId = item.id;
+      renderKanban(ev.paraEtapa);
+      renderActivity();
+      renderAgenda();
+
+      const newCardEl = document.querySelector(`.card[data-item-id="${CSS.escape(item.id)}"]`);
+      if (ghost && oldRect && newCardEl) {
+        const newRect = newCardEl.getBoundingClientRect();
+        newCardEl.style.opacity = '0';
+
+        ghost.classList.add('flying-card');
+        ghost.style.left = `${oldRect.left}px`;
+        ghost.style.top = `${oldRect.top}px`;
+        ghost.style.width = `${oldRect.width}px`;
+        ghost.style.transform = 'translate3d(0, 0, 0)';
+        document.body.appendChild(ghost);
+
+        const dx = newRect.left - oldRect.left;
+        const dy = newRect.top - oldRect.top;
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          });
+        });
+
+        setTimeout(() => {
+          ghost.remove();
+          if (newCardEl) newCardEl.style.opacity = '1';
+        }, 420);
+      }
+    }
+
+    function clearSimTimers() {
+      for (const t of state.simTimers) clearTimeout(t);
+      state.simTimers = [];
+      state.simRunning = false;
+    }
+
+    function resetFixture() {
+      clearSimTimers();
+      if (!state.initialSnapshot) return;
+      state.snapshot = JSON.parse(JSON.stringify(state.initialSnapshot));
+      state.arrivedItemId = null;
+      document.getElementById('btnSimulate').disabled = false;
+      document.getElementById('btnReset').disabled = true;
+      renderAll(null);
+    }
+
+    function runSimulation() {
+      if (state.simRunning || !state.snapshot) return;
+      const steps = state.snapshot.simulationSteps || [];
+      if (steps.length === 0) return;
+
+      // Sempre parte do estado limpo da fixture para reproduzir a sequência completa
+      state.snapshot = JSON.parse(JSON.stringify(state.initialSnapshot));
+      state.arrivedItemId = null;
+      renderAll(null);
+
+      state.simRunning = true;
+      const btnSim = document.getElementById('btnSimulate');
+      const btnReset = document.getElementById('btnReset');
+      btnSim.disabled = true;
+      btnReset.disabled = false;
+
+      steps.forEach((step, idx) => {
+        const timer = setTimeout(() => {
+          applyPipelineTransition({ ...step, simulado: true });
+          if (idx === steps.length - 1) {
+            state.simRunning = false;
+            btnSim.disabled = false;
+          }
+        }, 350 + idx * 1100);
+        state.simTimers.push(timer);
+      });
+    }
+
+    async function boot() {
+      if (!window.musePipeline || typeof window.musePipeline.getSnapshot !== 'function') {
+        document.getElementById('sourceSubtitle').textContent = 'Bridge Electron indisponível (abra via npm run pipeline:phase0).';
+        return;
+      }
+      const snap = await window.musePipeline.getSnapshot();
+      state.initialSnapshot = JSON.parse(JSON.stringify(snap));
+      state.snapshot = JSON.parse(JSON.stringify(snap));
+      renderAll(null);
+
+      document.getElementById('btnSimulate').addEventListener('click', runSimulation);
+      document.getElementById('btnReset').addEventListener('click', resetFixture);
+      document.getElementById('btnToggleStale').addEventListener('click', () => {
+        state.forceStalePreview = !state.forceStalePreview;
+        document.getElementById('btnToggleStale').textContent = state.forceStalePreview
+          ? 'Ocultar fonte velha'
+          : 'Simular fonte velha';
+        renderHeader();
+      });
+    }
+
+    boot();
+  </script>
+</body>
+</html>
