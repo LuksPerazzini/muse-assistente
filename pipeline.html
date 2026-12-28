@@ -257,6 +257,19 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .reserve-divergence {
+      margin-top: 2px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #fde68a;
+      background: rgba(251, 191, 36, 0.16);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     /* 3. Esteira Kanban (8 colunas) */
     .kanban-wrap {
@@ -409,26 +422,26 @@
     }
     .card-meta {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
+      align-items: flex-start;
       gap: 4px;
       padding-top: 3px;
       border-top: 1px solid rgba(255, 255, 255, 0.06);
-      font-size: 10px;
+      font-size: 9.5px;
+      line-height: 1.25;
       color: var(--muted);
     }
     .agent-pill {
       display: inline-flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 4px;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
     .pulse-dot {
       width: 6px;
       height: 6px;
+      margin-top: 3px;
       border-radius: 50%;
       background: var(--accent);
       flex-shrink: 0;
@@ -439,6 +452,7 @@
       50% { opacity: 0.35; transform: scale(0.75); }
     }
     .card-time {
+      font-size: 9.5px;
       font-variant-numeric: tabular-nums;
       color: var(--subtle);
       white-space: nowrap;
@@ -794,6 +808,11 @@
           ? `garantido até ${ch.garantidoAteBr}`
           : 'garantido até —';
         card.appendChild(el('div', 'reserve-foot', footTxt));
+        if (ch.reserveDivergence && ch.reserveDivergence.message) {
+          const divEl = el('div', 'reserve-divergence', `⚠ ${ch.reserveDivergence.message}`);
+          divEl.title = ch.reserveDivergence.message;
+          card.appendChild(divEl);
+        }
         row.appendChild(card);
       }
 
@@ -832,9 +851,10 @@
       chan.appendChild(dot);
       chan.appendChild(document.createTextNode(meta.shortName));
       top.appendChild(chan);
-      if (isApproval) {
-        top.appendChild(el('span', 'phase2-tag', 'Lucas'));
-      }
+
+      const sched = formatScheduledShort(item.agendadoPara);
+      const timeDisplay = sched || item.tempoNaEtapa || '—';
+      top.appendChild(el('span', 'card-time', timeDisplay));
       card.appendChild(top);
 
       const theme = el('div', 'card-theme', item.tema || '—');
@@ -849,10 +869,6 @@
       }
       agent.appendChild(document.createTextNode(item.agenteResponsavel || '—'));
       foot.appendChild(agent);
-
-      const sched = formatScheduledShort(item.agendadoPara);
-      const timeDisplay = sched || item.tempoNaEtapa || '—';
-      foot.appendChild(el('span', 'card-time', timeDisplay));
       card.appendChild(foot);
 
       if (isApproval) {
@@ -1044,6 +1060,29 @@
      * Caminho único de transição de etapa (usado na simulação da Fase 0 e pronto para
      * receber eventos de pipeline_events na Fase 1 sem recarregar a página).
      */
+    function recheckReserveDivergence() {
+      const snap = state.snapshot;
+      if (!snap || !Array.isArray(snap.reserves)) return;
+      for (const ch of snap.reserves) {
+        if (ch.observacaoAgenda || ch.postsAgendados === null || ch.postsAgendados === undefined) {
+          ch.reserveDivergence = null;
+          continue;
+        }
+        const count = (snap.items || []).filter((it) => {
+          if (!it || it.canal !== ch.canal || it.etapa !== 'agendado' || !it.agendadoPara) return false;
+          const m = String(it.agendadoPara).match(/^(\d{4}-\d{2}-\d{2})T/);
+          if (!m) return false;
+          if (snap.referenceDate && m[1] < snap.referenceDate) return false;
+          if (ch.garantidoAte && m[1] > ch.garantidoAte) return false;
+          return true;
+        }).length;
+        ch.scheduledCardsCount = count;
+        ch.reserveDivergence = count !== ch.postsAgendados
+          ? { expected: ch.postsAgendados, actual: count, message: `Divergência: reserva ${ch.postsAgendados} vs ${count} em Agendado` }
+          : null;
+      }
+    }
+
     function applyPipelineTransition(ev) {
       const snap = state.snapshot;
       if (!snap) return;
@@ -1073,7 +1112,9 @@
       });
 
       rebuildAgendaFromCurrentItems();
+      recheckReserveDivergence();
       state.arrivedItemId = item.id;
+      renderReserves();
       renderKanban(ev.paraEtapa);
       renderActivity();
       renderAgenda();

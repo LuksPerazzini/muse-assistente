@@ -34,9 +34,9 @@
   ],
   "items": [
     {
-      "id": "tt-31",
+      "id": "tt-34",
       "canal": "tiktok_dentroem3d",
-      "tema": "(exemplo) #31 Elevador por dentro",
+      "tema": "(exemplo) #34 Elevador por dentro",
       "formato": "Vídeo 9:16",
       "etapa": "ideia",
       "agenteResponsavel": "aguardando Antigravity",
@@ -50,7 +50,7 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
-      "id": "ig-ex-08",
+      "id": "ig-ex-09",
       "canal": "instagram_futureaihub1",
       "tema": "(exemplo) Carrossel: 5 fluxos de IA na rotina",
       "formato": "Carrossel",
@@ -66,14 +66,14 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
-      "id": "tt-29",
+      "id": "tt-33",
       "canal": "tiktok_dentroem3d",
-      "tema": "(exemplo) #29 Fechadura eletrônica por dentro",
+      "tema": "(exemplo) #33 Câmera de celular por dentro",
       "formato": "Vídeo 9:16",
       "etapa": "montagem",
       "agenteResponsavel": "Rotina TikTok",
       "prioridade": "alta",
-      "arquivos": ["leva-v3/29-fechadura.mp4"],
+      "arquivos": ["leva-v4/33-camera-celular.mp4"],
       "agendadoPara": null,
       "publicadoEm": null,
       "tempoNaEtapa": "45m",
@@ -82,14 +82,14 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
-      "id": "ig-ex-07",
+      "id": "ig-ex-08",
       "canal": "instagram_futureaihub1",
-      "tema": "(exemplo) Reel: agente local sem nuvem",
+      "tema": "(exemplo) Reel: triagem diária de tarefas",
       "formato": "Reel 9:16",
       "etapa": "revisao",
       "agenteResponsavel": "Rotina Instagram",
       "prioridade": "media",
-      "arquivos": ["teste-2x1/reel-07.mp4"],
+      "arquivos": ["teste-2x1/reel-08.mp4"],
       "agendadoPara": null,
       "publicadoEm": null,
       "tempoNaEtapa": "30m",
@@ -98,14 +98,14 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
-      "id": "tt-28",
+      "id": "tt-32",
       "canal": "tiktok_dentroem3d",
-      "tema": "(exemplo) #28 Motor de indução por dentro",
+      "tema": "(exemplo) #32 Ar-condicionado inverter por dentro",
       "formato": "Vídeo 9:16 (selo IA TikTok)",
       "etapa": "aprovacao_lucas",
       "agenteResponsavel": "aguardando Lucas",
       "prioridade": "alta",
-      "arquivos": ["leva-v3/28-motor-inducao.mp4"],
+      "arquivos": ["leva-v4/32-ar-inverter.mp4"],
       "agendadoPara": null,
       "publicadoEm": null,
       "tempoNaEtapa": "1h 05m",
@@ -114,14 +114,14 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
-      "id": "ig-ex-06",
+      "id": "ig-ex-07",
       "canal": "instagram_futureaihub1",
       "tema": "(exemplo) Carrossel: checklist de automação segura",
       "formato": "Carrossel",
       "etapa": "aprovacao_lucas",
       "agenteResponsavel": "aguardando Lucas",
       "prioridade": "alta",
-      "arquivos": ["teste-2x1/carrossel-06.pdf"],
+      "arquivos": ["teste-2x1/carrossel-07.pdf"],
       "agendadoPara": null,
       "publicadoEm": null,
       "tempoNaEtapa": "2h 10m",
@@ -180,8 +180,8 @@
     {
       "id": "ig-ex-02",
       "canal": "instagram_futureaihub1",
-      "tema": "(exemplo) Reel: resumo automático de e-mails",
-      "formato": "Reel 9:16",
+      "tema": "(exemplo) Carrossel: proporção 2 reels para 1 carrossel",
+      "formato": "Carrossel",
       "etapa": "agendado",
       "agenteResponsavel": "Rotina Instagram",
       "prioridade": "media",
@@ -212,13 +212,29 @@
     {
       "id": "ig-ex-03",
       "canal": "instagram_futureaihub1",
-      "tema": "(exemplo) Carrossel: proporção 2 reels para 1 carrossel",
-      "formato": "Carrossel",
+      "tema": "(exemplo) Reel: resumo automático de e-mails",
+      "formato": "Reel 9:16",
       "etapa": "agendado",
       "agenteResponsavel": "Rotina Instagram",
       "prioridade": "media",
       "arquivos": [],
       "agendadoPara": "2026-12-30T19:00:00-03:00",
+      "publicadoEm": null,
+      "tempoNaEtapa": "—",
+      "emCurso": false,
+      "fonte": "fixture:2026-12-28",
+      "atualizadoEm": "2026-12-28T09:40:00-03:00"
+    },
+    {
+      "id": "tt-28",
+      "canal": "tiktok_dentroem3d",
+      "tema": "(exemplo) #28 Motor de indução por dentro",
+      "formato": "Vídeo 9:16 (selo IA TikTok)",
+      "etapa": "agendado",
+      "agenteResponsavel": "Rotina TikTok",
+      "prioridade": "media",
+      "arquivos": [],
+      "agendadoPara": "2026-12-31T19:00:00-03:00",
       "publicadoEm": null,
       "tempoNaEtapa": "—",
       "emCurso": false,
@@ -242,6 +258,38 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
+      "id": "tt-29",
+      "canal": "tiktok_dentroem3d",
+      "tema": "(exemplo) #29 Fechadura eletrônica por dentro",
+      "formato": "Vídeo 9:16 (selo IA TikTok)",
+      "etapa": "agendado",
+      "agenteResponsavel": "Rotina TikTok",
+      "prioridade": "baixa",
+      "arquivos": [],
+      "agendadoPara": "2027-01-01T19:00:00-03:00",
+      "publicadoEm": null,
+      "tempoNaEtapa": "—",
+      "emCurso": false,
+      "fonte": "fixture:2026-12-28",
+      "atualizadoEm": "2026-12-28T09:40:00-03:00"
+    },
+    {
+      "id": "ig-ex-05",
+      "canal": "instagram_futureaihub1",
+      "tema": "(exemplo) Carrossel: visão semanal multi-canal",
+      "formato": "Carrossel",
+      "etapa": "agendado",
+      "agenteResponsavel": "Rotina Instagram",
+      "prioridade": "baixa",
+      "arquivos": [],
+      "agendadoPara": "2027-01-01T19:00:00-03:00",
+      "publicadoEm": null,
+      "tempoNaEtapa": "—",
+      "emCurso": false,
+      "fonte": "fixture:2026-12-28",
+      "atualizadoEm": "2026-12-28T09:40:00-03:00"
+    },
+    {
       "id": "tt-30",
       "canal": "tiktok_dentroem3d",
       "tema": "(exemplo) #30 Geladeira inverter por dentro",
@@ -258,9 +306,9 @@
       "atualizadoEm": "2026-12-28T09:40:00-03:00"
     },
     {
-      "id": "ig-ex-05",
+      "id": "ig-ex-06",
       "canal": "instagram_futureaihub1",
-      "tema": "(exemplo) Reel: visão semanal multi-canal",
+      "tema": "(exemplo) Reel: agente local sem nuvem",
       "formato": "Reel 9:16",
       "etapa": "agendado",
       "agenteResponsavel": "Rotina Instagram",
@@ -350,15 +398,15 @@
   ],
   "simulationSteps": [
     {
-      "itemId": "tt-29",
-      "itemLabel": "#29 Fechadura eletrônica",
+      "itemId": "tt-33",
+      "itemLabel": "#33 Câmera de celular",
       "paraEtapa": "revisao",
       "ator": "Rotina TikTok",
       "hora": "09:41",
       "emCurso": true
     },
     {
-      "itemId": "ig-ex-08",
+      "itemId": "ig-ex-09",
       "itemLabel": "Carrossel 5 fluxos de IA",
       "paraEtapa": "audio",
       "ator": "aguardando Codex",
@@ -366,8 +414,8 @@
       "emCurso": true
     },
     {
-      "itemId": "ig-ex-07",
-      "itemLabel": "Reel agente local",
+      "itemId": "ig-ex-08",
+      "itemLabel": "Reel triagem de tarefas",
       "paraEtapa": "aprovacao_lucas",
       "ator": "Rotina Instagram",
       "hora": "09:43",
@@ -375,14 +423,14 @@
       "novoAgente": "aguardando Lucas"
     },
     {
-      "itemId": "tt-28",
-      "itemLabel": "#28 Motor de indução",
+      "itemId": "tt-32",
+      "itemLabel": "#32 Ar-condicionado inverter",
       "paraEtapa": "agendado",
       "ator": "Simulação · Lucas",
       "hora": "09:44",
       "emCurso": false,
       "novoAgente": "Rotina TikTok",
-      "agendadoPara": "2027-01-01T19:00:00-03:00"
+      "agendadoPara": "2027-01-03T19:00:00-03:00"
     }
   ]
 }

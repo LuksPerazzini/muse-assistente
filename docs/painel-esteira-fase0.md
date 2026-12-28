@@ -12,7 +12,7 @@
 - **Estrutura atual:** O Muse Assistente opera com `main.js` + `renderer.html` (orb flutuante `264×264`) + `drawer.html` (gaveta lateral fixa de `452×592`).
 - **Onde a tela nova entra:** Como o painel exige leitura panorâmica em monitor largo (4 cartões de reserva lado a lado + Kanban de 8 colunas + agenda de 7 dias + faixa de atividade), ele foi isolado em uma **`BrowserWindow` dedicada (`pipeline.html` + `pipeline-preload.js`)**, protegida pelas mesmas travas do app (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, `hardenBrowserWindow`, CSP `connect-src 'none'` e validação estrita de canal `pipeline:*` em `isAuthorizedIpcSender`).
 - **Isolamento por flag:** A janela só é exposta quando o app é iniciado com `--pipeline-phase0` ou `MUSE_PIPELINE_PHASE0=1` (ou via `npm run pipeline:phase0`). O comportamento padrão de `npm start`, `drawer.html`, conectores OAuth e gate de segurança 8.3.2/8.4 permanece intacto.
-- **Adaptador somente-leitura:** Segue o mesmo padrão de interface trocável de `lib/hub-provider.js`. Em `lib/pipeline/read-adapter.js`, `PipelineReadAdapter` define apenas `getSnapshot()`. Na Fase 0, `FixturePipelineReadAdapter` lê exclusivamente `lib/pipeline/fixture-2026-12-28.json` (arquivo local versionado). Na Fase 1, basta plugar `SupabasePipelineReadAdapter` na mesma interface sem reescrever a UI.
+- **Adaptador somente-leitura:** Segue o mesmo padrão de interface trocável de `lib/hub-provider.js`. Em `lib/pipeline/read-adapter.js`, `PipelineReadAdapter` define `getSnapshot()` (Fase 0) e, para a Fase 1, prevê assinatura de movimentação ao vivo (`subscribe(onEvent)` / polling com cursor) executada exclusivamente no **processo `main` do Electron** — nunca no renderer, preservando a CSP `connect-src 'none'` da janela `pipeline.html`. Na Fase 0, `FixturePipelineReadAdapter` lê exclusivamente `lib/pipeline/fixture-2026-12-28.json` (arquivo local versionado). Na Fase 1, basta plugar `SupabasePipelineReadAdapter` na mesma interface sem reescrever a UI.
 
 ---
 
@@ -96,6 +96,7 @@ interface ChannelReserve {
   - `3 <= diasDeReserva <= 5` → **âmbar** (`warning`)
   - `diasDeReserva > 5` → **neutro** (`ok`)
   - `diasDeReserva === null` → **neutro/indisponível** (`unknown`, mostra `"—"`)
+- **Itens fora de `agendado` não contam como reserva:** cartões em `ideia`, `roteiro`, `audio`, `montagem`, `revisao` e `aprovacao_lucas` são itens de produção/movimentação e **nunca** entram na contagem de reserva. Para canais com agendamento item-a-item (TikTok e Instagram), se o número de cartões em `agendado` dentro da janela divergir de `postsAgendados`, a tela sinaliza explicitamente a divergência no cartão de reserva em vez de escondê-la. YouTube segue como pacote semanal (`observacaoAgenda`) sem datas inventadas.
 
 ### 2.4 `PipelineEvent` (Faixa de Atividade e Animação)
 
@@ -127,10 +128,13 @@ interface PipelineEvent {
 
 ### 3.1 `public.pipeline_items` (PROPOSTA — NÃO APLICAR)
 
+> **Chave primária composta `(user_id, id)`:** IDs legíveis como `"tt-25"` colidem entre usuários, e uma FK simples em `pipeline_events` não garante que o evento pertença ao mesmo dono do item.
+
 | Coluna | Tipo | Restrições / Padrão |
 |---|---|---|
-| `id` | `text` | `PRIMARY KEY` (identificador estável por item, ex.: `tt-25`) |
 | `user_id` | `uuid` | `NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE` |
+| `id` | `text` | `NOT NULL` (identificador estável por usuário, ex.: `tt-25`) |
+| `PRIMARY KEY` | | `(user_id, id)` |
 | `canal` | `text` | `NOT NULL CHECK (canal IN ('tiktok_dentroem3d', 'instagram_futureaihub1', 'youtube_horizonte_codigo'))` |
 | `tema` | `text` | `NOT NULL` |
 | `formato` | `text` | `NOT NULL` |
@@ -157,7 +161,8 @@ interface PipelineEvent {
 |---|---|---|
 | `id` | `uuid` | `PRIMARY KEY DEFAULT gen_random_uuid()` |
 | `user_id` | `uuid` | `NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE` |
-| `item_id` | `text` | `NOT NULL REFERENCES public.pipeline_items(id) ON DELETE CASCADE` |
+| `item_id` | `text` | `NOT NULL` |
+| `FOREIGN KEY` | | `(user_id, item_id) REFERENCES public.pipeline_items(user_id, id) ON DELETE CASCADE` |
 | `dedup_key` | `text` | `NOT NULL` |
 | `canal` | `text` | `NOT NULL` |
 | `de_etapa` | `text` | `NULL` |
@@ -184,21 +189,33 @@ interface PipelineEvent {
 | `atualizado_em` | `timestamptz` | `NOT NULL DEFAULT now()` |
 | `PRIMARY KEY` | | `(user_id, canal)` |
 
-### 3.4 O que cada rotina escreveria na Fase 1 (via RPC `service_role`, sem credencial de rede social no hub)
+### 3.4 Credencial escritora, fronteira de privilégio e o que cada rotina escreve na Fase 1
+
+> **Regra dura de privilégio:** a chave `service_role` **NUNCA** vai para o app Electron, para o PWA nem para qualquer cliente do usuário. O app Electron executa **apenas leitura** (`SELECT` via RLS usando a sessão autenticada do usuário, dentro do adaptador no processo `main`).
+
+- **Onde mora a credencial escritora:** exclusivamente no backend confiável — nos segredos de ambiente da **Edge Function do hub** (Supabase Secrets) ou no runner de **rotinas servidoras do Muse** (fora de qualquer bundle distribuído ao cliente).
+- **Quem chama as RPCs `SECURITY DEFINER` (`service_role`):** apenas as rotinas servidoras do Muse e/ou uma Edge Function dedicada do hub que valida a origem autenticada antes de gravar status. O coletor local do log de YouTube no PC do Lucas envia apenas o resumo estruturado para essa Edge Function com o token de sessão/dispositivo do usuário — nunca com `service_role` no PC.
 
 | Rotina / Origem | O que escreve na Fase 1 | O que NUNCA escreve / faz |
 |---|---|---|
 | Rotina TikTok (`@dentroem3d`) | `pipeline_upsert_item` (status da leva v3, etapa atual, `agendado_para`/`publicado_em`), `pipeline_record_event` na troca de etapa, `pipeline_upsert_reserve` (contagem + `garantido_ate`). | Não guarda credencial TikTok no hub; não altera publicação real. |
 | Rotina Instagram (`@futureaihub1`) | `pipeline_upsert_item` (reels e carrosséis na proporção 2:1), `pipeline_record_event`, `pipeline_upsert_reserve`. | Nunca aponta para `@lucasperazzini`; não publica nem agenda via hub. |
-| Coletor somente-leitura do log YouTube (`C:\Users\Lucas\Documents\CANAL`) | Lê o log local do programa no PC do Lucas e envia apenas o resumo estruturado (`posts_agendados`, `garantido_ate`, dias/horas reais quando existirem no log) via `pipeline_upsert_reserve` / `pipeline_upsert_item`. | Não modifica arquivos do programa de YouTube; não inclui `Chronik der Stille`. |
+| Coletor somente-leitura do log YouTube (`C:\Users\Lucas\Documents\CANAL`) | Lê o log local do programa no PC do Lucas e envia apenas o resumo estruturado (`posts_agendados`, `garantido_ate`, dias/horas reais quando existirem no log) para a Edge Function do hub, que invoca `pipeline_upsert_reserve` / `pipeline_upsert_item`. | Nunca recebe `service_role`; não modifica arquivos do programa de YouTube; não inclui `Chronik der Stille`. |
 
-### 3.5 Atualização ao vivo na tela na Fase 1 (decisão de arquitetura — custo zero)
+### 3.5 Contrato do adaptador e atualização ao vivo na Fase 1 (custo zero)
 
-- **Recomendação:** **Polling leve (intervalo de 30s com cursor `ocorreu_em > lastSeen` + `ETag`/timestamp)** como mecanismo base **custo zero**, combinado opcionalmente com **Supabase Realtime (`postgres_changes` em `pipeline_events` filtrado por `user_id`)** quando a sessão estiver online (já incluso no plano atual do Supabase, sem serviço novo).
-- **Por quê:**
-  1. Se o Realtime estiver conectado, um evento novo em `pipeline_events` move o cartão na tela em `< 1s` com a mesma transição CSS (`~400ms`) já pronta na Fase 0, sem recarregar a página.
-  2. Se o WebSocket cair ou ficar ocioso, o polling leve de 30s reconcilia o snapshot completo e aplica as transições pendentes sem perda de estado.
-  3. Zero dependência nova, zero servidor extra, custo zero.
+`getSnapshot()` sozinho não entrega movimentação contínua na tela. O contrato do `PipelineReadAdapter` para a Fase 1 inclui assinatura de eventos/polling com cursor:
+
+```ts
+interface PipelineReadAdapter {
+  getSnapshot(options?: { referenceNow?: string }): Promise<PipelineSnapshot>;
+  // Fase 1 (não implementado com rede na Fase 0):
+  subscribe?(onEvent: (event: PipelineEvent) => void, options?: { pollIntervalMs?: number }): () => void;
+}
+```
+
+- **Onde roda:** exclusivamente no **processo `main` do Electron** (nunca no renderer). A janela `pipeline.html` mantém `connect-src 'none'` na CSP e recebe eventos apenas por IPC validado (`pipeline:event`) enquanto estiver aberta.
+- **Decisão registrada pelo Muse (Fase 1):** usar **polling de 30s** do snapshot/eventos (`ocorreu_em > lastCursor`) pelo processo `main` somente enquanto a janela da esteira estiver aberta, disparando `applyPipelineTransition()` na UI sem recarregar a página. **Supabase Realtime** fica reservado apenas para uma etapa posterior, caso o polling de 30s se mostre insuficiente. Zero dependência nova, zero servidor extra, custo zero.
 
 ---
 
@@ -212,7 +229,7 @@ interface PipelineEvent {
 | **Outros projetos** | "Mas É Verdade" e "A Herança da Capivara" | — | — | **Fora da Fase 0** — nada publicado, agendado ou exibido como ativo. |
 
 ### 4.1 Tratamento de fonte desatualizada e campos ausentes
-- **SLA de frescor padrão (configurável):** `12 horas` (na Fase 0, a fixture permite simular/testar estado desatualizado alterando o relógio de referência ou `atualizadoEm`).
+- **SLA de frescor padrão (configurável):** **`30 horas`** (alterado de `12h` na Fase 0.1 porque as rotinas diárias rodam por volta das `19h`; às `9h` da manhã seguinte a fonte já tem `~14h`, e um SLA de `12h` geraria alarme falso todo dia). Na Fase 0, a fixture permite testar visualmente o estado desatualizado.
 - **Quando `referenceNow - sourceUpdatedAt > maxAgeMs`:** a tela exibe faixa âmbar explícita:  
   `Fonte desatualizada desde <DD/MM/AAAA HH:mm>` — nunca mascara dado velho como atual.
 - **Quando um campo não tem fonte (`null` / `undefined` / `""`):** a tela exibe **`—`**, nunca `0` fictício nem data inventada.
