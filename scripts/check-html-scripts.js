@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..');
-const FILES = ['drawer.html', 'renderer.html', 'pipeline.html'];
+const FILES = ['drawer.html', 'renderer.html', 'pipeline.html', 'casa.html'];
 
 for (const file of FILES) {
   const fullPath = path.join(ROOT, file);

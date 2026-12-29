@@ -1,0 +1,1161 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <title>Casa dos Canais — Muse Assistente</title>
+  <style>
+    :root {
+      --bg: #0a0f1a;
+      --panel: rgba(15, 22, 36, 0.94);
+      --panel-soft: rgba(255, 255, 255, 0.045);
+      --panel-hover: rgba(255, 255, 255, 0.085);
+      --recessed: rgba(6, 10, 18, 0.65);
+      --border: rgba(255, 255, 255, 0.11);
+      --border-strong: rgba(255, 255, 255, 0.22);
+      --text: #f8fafc;
+      --muted: rgba(203, 213, 225, 0.76);
+      --subtle: rgba(148, 163, 184, 0.62);
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --sky: #38bdf8;
+      --pink: #f472b6;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;
+      background: var(--bg); color: var(--text); font-size: 12px; line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell { display: flex; flex-direction: column; width: 100%; height: 100%; }
+
+    /* Top Header Bar */
+    .topbar {
+      height: 48px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .topbar-left, .topbar-mid, .topbar-right { display: flex; align-items: center; gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 7px; }
+    .brand-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
+    .brand h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.02em; }
+    .badge {
+      display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+      font-size: 10px; font-weight: 700; letter-spacing: 0.03em;
+      border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.14); color: #fde68a;
+    }
+    .badge.live { border-color: rgba(52, 211, 153, 0.5); background: rgba(52, 211, 153, 0.15); color: #a7f3d0; }
+    .badge.degraded { border-color: rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.18); color: #fecaca; }
+
+    .kpi-strip { display: flex; align-items: center; gap: 6px; }
+    .kpi {
+      display: flex; align-items: baseline; gap: 5px; padding: 3px 8px; border-radius: 8px;
+      background: var(--recessed); border: 1px solid var(--border);
+    }
+    .kpi strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+    .kpi span { font-size: 10px; color: var(--muted); }
+    .kpi.warn { border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.1); }
+    .kpi.warn strong { color: #fde68a; }
+    .kpi.work strong { color: #6ee7b7; }
+
+    .meta-age { font-size: 10.5px; color: var(--subtle); white-space: nowrap; }
+
+    .btn {
+      height: 27px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-soft); color: var(--text); font: inherit; font-size: 11px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .btn:hover { background: var(--panel-hover); border-color: var(--border-strong); }
+    .btn.active { border-color: rgba(52, 211, 153, 0.55); background: rgba(52, 211, 153, 0.16); color: #d1fae5; }
+    .btn.night-on { border-color: rgba(129, 140, 248, 0.55); background: rgba(99, 102, 241, 0.2); color: #e0e7ff; }
+    .btn.closed-on { border-color: rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.18); color: #fecaca; }
+
+    /* Status Banners */
+    .banner {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 12px; font-size: 11px; font-weight: 600; flex-shrink: 0;
+    }
+    .banner.visible { display: flex; }
+    .banner.degraded { background: rgba(248, 113, 113, 0.16); border-bottom: 1px solid rgba(248, 113, 113, 0.45); color: #fecaca; }
+    .banner.stale { background: rgba(251, 191, 36, 0.14); border-bottom: 1px solid rgba(251, 191, 36, 0.42); color: #fef3c7; }
+
+    /* Main Split: Left Sidebar + Canvas Stage */
+    .workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+    .sidebar {
+      width: 320px; flex-shrink: 0; display: flex; flex-direction: column;
+      background: var(--panel); border-right: 1px solid var(--border); overflow: hidden;
+    }
+    .side-section { padding: 8px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+    .side-title {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--subtle); margin-bottom: 6px;
+    }
+
+    /* Order Box (DEMO LOCAL) */
+    .order-box { display: flex; gap: 5px; }
+    .order-input {
+      flex: 1; height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--recessed); color: var(--text); font: inherit; font-size: 11px; outline: none;
+    }
+    .order-input:focus { border-color: rgba(52, 211, 153, 0.6); }
+    .demo-plan {
+      margin-top: 6px; padding: 6px 8px; border-radius: 8px;
+      background: rgba(56, 189, 248, 0.09); border: 1px solid rgba(56, 189, 248, 0.35);
+      font-size: 10.5px; display: none; flex-direction: column; gap: 4px;
+    }
+    .demo-plan.visible { display: flex; }
+    .demo-tag { font-size: 9px; font-weight: 700; color: #7dd3fc; letter-spacing: 0.04em; }
+    .demo-step { display: flex; justify-content: space-between; gap: 6px; color: var(--text); }
+    .demo-step span:last-child { color: var(--muted); text-align: right; }
+
+    /* Filters */
+    .filters { display: flex; flex-wrap: wrap; gap: 4px; }
+    .filter-pill {
+      height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--recessed); color: var(--muted); font: inherit; font-size: 10px; font-weight: 600;
+      cursor: pointer;
+    }
+    .filter-pill.active { background: rgba(52, 211, 153, 0.18); border-color: rgba(52, 211, 153, 0.55); color: #d1fae5; }
+
+    /* Needs Approval Cards */
+    .approval-list { display: flex; flex-direction: column; gap: 5px; max-height: 115px; overflow-y: auto; }
+    .approval-card {
+      padding: 6px 8px; border-radius: 8px; background: rgba(251, 191, 36, 0.11);
+      border: 1px solid rgba(251, 191, 36, 0.45); display: flex; flex-direction: column; gap: 2px;
+      cursor: pointer;
+    }
+    .approval-card:hover { background: rgba(251, 191, 36, 0.18); }
+    .approval-head { display: flex; justify-content: space-between; font-size: 10px; font-weight: 700; color: #fde68a; }
+    .approval-tema { font-size: 11px; color: #fff; font-weight: 600; }
+    .approval-foot { font-size: 9.5px; color: var(--muted); display: flex; justify-content: space-between; }
+
+    /* Team List */
+    .team-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .agent-row {
+      display: flex; align-items: center; gap: 8px; padding: 6px 7px; border-radius: 9px;
+      background: var(--panel-soft); border: 1px solid var(--border); cursor: pointer;
+    }
+    .agent-row:hover { background: var(--panel-hover); border-color: var(--border-strong); }
+    .agent-row.selected { border-color: rgba(52, 211, 153, 0.65); background: rgba(52, 211, 153, 0.10); }
+    .agent-avatar {
+      width: 24px; height: 24px; border-radius: 6px; flex-shrink: 0;
+      display: grid; place-items: center; font-size: 11px; font-weight: 800; color: #0a0f1a;
+      border: 1px solid rgba(0, 0, 0, 0.45);
+    }
+    .agent-info { flex: 1; min-width: 0; }
+    .agent-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+    .agent-name { font-size: 11.5px; font-weight: 700; color: #fff; }
+    .agent-role { font-size: 9.5px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agent-task { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .status-chip {
+      font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 999px; flex-shrink: 0;
+      border: 1px solid var(--border); color: var(--muted);
+    }
+    .status-chip.working { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.55); background: rgba(52, 211, 153, 0.16); }
+    .status-chip.awaiting-approval { color: #fde68a; border-color: rgba(251, 191, 36, 0.6); background: rgba(251, 191, 36, 0.18); }
+    .status-chip.done { color: #bae6fd; border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.16); }
+    .status-chip.off-duty { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.12); }
+
+    /* Inspector */
+    .inspector {
+      display: none; padding: 8px 10px; border-top: 1px solid var(--border-strong);
+      background: rgba(8, 13, 24, 0.96); flex-shrink: 0; flex-direction: column; gap: 4px;
+    }
+    .inspector.visible { display: flex; }
+    .inspector-head { display: flex; align-items: center; justify-content: space-between; }
+    .inspector-title { font-size: 12px; font-weight: 700; color: #fff; }
+    .inspector-kv { font-size: 10.5px; color: var(--muted); }
+    .inspector-kv strong { color: var(--text); }
+
+    /* Canvas Stage + Floating Bottom Activity Feed */
+    .stage-wrap { flex: 1; min-width: 0; position: relative; overflow: hidden; background: #0d1422; }
+    canvas#officeCanvas {
+      width: 100%; height: 100%; display: block; cursor: pointer;
+      image-rendering: pixelated;
+    }
+
+    .feed-float {
+      position: absolute; left: 14px; right: 14px; bottom: 10px;
+      border-radius: 10px; background: rgba(11, 17, 29, 0.92);
+      border: 1px solid var(--border-strong); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .feed-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--subtle);
+    }
+    .feed-body {
+      display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      overflow-x: auto; white-space: nowrap; scrollbar-width: thin;
+    }
+    .feed-float.collapsed .feed-body { display: none; }
+    .feed-chip {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 6px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 10.5px; color: var(--muted);
+    }
+    .feed-time { font-variant-numeric: tabular-nums; font-weight: 700; color: #fff; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1>Casa dos Canais</h1>
+        </div>
+        <span class="badge" id="modeBadge">FIXTURE · EXEMPLO</span>
+        <span class="meta-age" id="metaAge">Carregando…</span>
+      </div>
+      <div class="topbar-mid kpi-strip">
+        <div class="kpi"><strong id="kpiOnline">0</strong><span>online</span></div>
+        <div class="kpi work"><strong id="kpiWorking">0</strong><span>trabalhando</span></div>
+        <div class="kpi warn"><strong id="kpiApproval">0</strong><span>esperando ok</span></div>
+      </div>
+      <div class="topbar-right">
+        <button class="btn" id="btnDayNight" type="button">☀ Dia</button>
+        <button class="btn active" id="btnOffice" type="button">🏢 Expediente aberto</button>
+        <button class="btn" id="btnZoomOut" type="button" title="Reduzir zoom">−</button>
+        <button class="btn" id="btnZoomFit" type="button" title="Ajustar planta">Fit</button>
+        <button class="btn" id="btnZoomIn" type="button" title="Aumentar zoom">+</button>
+      </div>
+    </header>
+
+    <div class="banner degraded" id="degradedBanner" role="alert">
+      <span id="degradedText">Estado degradado</span>
+      <span class="badge degraded">DEGRADADO · SEM DADO FRESCO</span>
+    </div>
+    <div class="banner stale" id="staleBanner" role="status">
+      <span id="staleText">Fonte desatualizada</span>
+      <span class="badge">SLA 30H · VERIFICAR ROTINAS</span>
+    </div>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="side-section">
+          <div class="side-title">
+            <span>Pedido para a Muse</span>
+            <span style="color:#7dd3fc;">DEMO LOCAL</span>
+          </div>
+          <div class="order-box">
+            <input class="order-input" id="orderInput" type="text" placeholder="Ex.: preparar vídeo TikTok e reel IG…" />
+            <button class="btn" id="btnPlanOrder" type="button">Planejar</button>
+          </div>
+          <div class="demo-plan" id="demoPlan"></div>
+        </div>
+
+        <div class="side-section" id="approvalSection">
+          <div class="side-title">
+            <span>✋ Precisa de você</span>
+            <span id="approvalCount">0</span>
+          </div>
+          <div class="approval-list" id="approvalList"></div>
+        </div>
+
+        <div class="side-section">
+          <div class="side-title"><span>Equipe &amp; Filtros</span></div>
+          <div class="filters" id="filterBar">
+            <button class="filter-pill active" data-filter="all" type="button">Todos</button>
+            <button class="filter-pill" data-filter="working" type="button">Trabalhando</button>
+            <button class="filter-pill" data-filter="awaiting-approval" type="button">Esperando ok</button>
+            <button class="filter-pill" data-filter="idle" type="button">Idle</button>
+            <button class="filter-pill" data-filter="done" type="button">Concluído</button>
+          </div>
+        </div>
+
+        <div class="team-scroll" id="teamList"></div>
+
+        <div class="inspector" id="inspector">
+          <div class="inspector-head">
+            <span class="inspector-title" id="inspTitle">—</span>
+            <button class="btn" id="btnCloseInsp" type="button" style="height:20px;padding:0 6px;font-size:10px;">✕</button>
+          </div>
+          <div id="inspBody"></div>
+        </div>
+      </aside>
+
+      <main class="stage-wrap">
+        <canvas id="officeCanvas"></canvas>
+        <section class="feed-float" id="feedFloat">
+          <div class="feed-head">
+            <span>Feed de Atividade (eventos do snapshot)</span>
+            <button class="btn" id="btnToggleFeed" type="button" style="height:19px;padding:0 6px;font-size:9.5px;">Ocultar</button>
+          </div>
+          <div class="feed-body" id="feedBody"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    'use strict';
+
+    // Planta virtual em coordenadas inteiras (1040 x 620)
+    const WORLD_W = 1040;
+    const WORLD_H = 620;
+
+    const ROOM_RECTS = [
+      // Fileira superior (y: 72..272)
+      { id: 'recepcao',           name: 'Recepção',          x: 40,  y: 72,  w: 150, h: 200, floor: 'cream',   accent: '#94a3b8', door: [115, 272] },
+      { id: 'hub',                name: 'Hub Central',       x: 190, y: 72,  w: 165, h: 200, floor: 'cream',   accent: '#34d399', door: [272, 272] },
+      { id: 'estudio_tiktok',     name: 'Estúdio TikTok',    x: 355, y: 72,  w: 170, h: 200, floor: 'wood',    accent: '#2dd4bf', door: [440, 272] },
+      { id: 'biblioteca_youtube', name: 'Biblioteca YT',     x: 525, y: 72,  w: 170, h: 200, floor: 'parquet', accent: '#f87171', door: [610, 272] },
+      { id: 'quarto_instagram',   name: 'Quarto Instagram',  x: 695, y: 72,  w: 150, h: 200, floor: 'blush',   accent: '#f472b6', door: [770, 272] },
+      { id: 'escritorio_esteira', name: 'Escritório Esteira',x: 845, y: 72,  w: 155, h: 200, floor: 'grid',    accent: '#38bdf8', door: [922, 272] },
+      // Fileira inferior (y: 342..542)
+      { id: 'copa',               name: 'Copa',              x: 40,  y: 342, w: 190, h: 200, floor: 'checker', accent: '#60a5fa', door: [135, 342] },
+      { id: 'lounge',             name: 'Lounge',            x: 230, y: 342, w: 205, h: 200, floor: 'wood',    accent: '#a78bfa', door: [332, 342] },
+      { id: 'lago_capivara',      name: 'Jardim Capivara',   x: 435, y: 342, w: 190, h: 200, floor: 'grass',   accent: '#4ade80', door: [530, 342] },
+      { id: 'garagem_labs',       name: 'Garagem Labs',      x: 625, y: 342, w: 205, h: 200, floor: 'garage',  accent: '#fb923c', door: [727, 342] },
+      { id: 'cofre_financeiro',   name: 'Cofre',             x: 830, y: 342, w: 170, h: 200, floor: 'steel',   accent: '#fbbf24', door: [915, 342] }
+    ];
+
+    const ROOM_BY_ID = Object.fromEntries(ROOM_RECTS.map((r) => [r.id, r]));
+
+    // Posições de mesa/descanso por agente
+    const AGENT_DEFS = [
+      { id: 'muse',   name: 'Muse',   role: 'Gerente de Operações', roomId: 'hub',                channel: null,                       hair: '#0f172a', outfit: '#10b981', skin: '#f1c27d', restRoom: 'hub',              desk: [272, 168], rest: [272, 178] },
+      { id: 'nina',   name: 'Nina',   role: 'Roteirista 3D',        roomId: 'estudio_tiktok',     channel: 'tiktok_dentroem3d',        stages: ['ideia', 'roteiro'], hair: '#7c2d12', outfit: '#14b8a6', skin: '#f1c27d', restRoom: 'copa',   desk: [405, 176], rest: [95, 445] },
+      { id: 'bento',  name: 'Bento',  role: 'Editor & Montador',    roomId: 'estudio_tiktok',     channel: 'tiktok_dentroem3d',        stages: ['audio', 'montagem', 'revisao', 'aprovacao_lucas', 'publicado'], hair: '#1e293b', outfit: '#0d9488', skin: '#e0ac69', restRoom: 'lounge', desk: [478, 176], rest: [285, 430] },
+      { id: 'helena', name: 'Helena', role: 'Pesquisadora YT',      roomId: 'biblioteca_youtube', channel: 'youtube_horizonte_codigo', stages: ['ideia', 'roteiro'], hair: '#451a03', outfit: '#ef4444', skin: '#f1c27d', restRoom: 'copa',   desk: [565, 182], rest: [145, 445] },
+      { id: 'caio',   name: 'Caio',   role: 'Produtor YT',          roomId: 'biblioteca_youtube', channel: 'youtube_horizonte_codigo', stages: ['audio', 'montagem'], hair: '#1f2937', outfit: '#dc2626', skin: '#c68642', restRoom: 'lounge', desk: [615, 182], rest: [335, 430] },
+      { id: 'greta',  name: 'Greta',  role: 'Revisora YT',          roomId: 'biblioteca_youtube', channel: 'youtube_horizonte_codigo', stages: ['revisao', 'aprovacao_lucas', 'publicado'], hair: '#b45309', outfit: '#b91c1c', skin: '#ffdbac', restRoom: 'copa',   desk: [662, 182], rest: [188, 445] },
+      { id: 'sofia',  name: 'Sofia',  role: 'Diretora Criativa IG', roomId: 'quarto_instagram',   channel: 'instagram_futureaihub1',   stages: ['ideia', 'roteiro', 'audio', 'montagem', 'revisao', 'aprovacao_lucas', 'publicado'], hair: '#3b0764', outfit: '#ec4899', skin: '#f1c27d', restRoom: 'lounge', desk: [770, 176], rest: [380, 430] },
+      { id: 'ivo',    name: 'Ivo',    role: 'Arquiteto de Fluxo',   roomId: 'escritorio_esteira', channel: null,                       hair: '#334155', outfit: '#0284c7', skin: '#e0ac69', restRoom: 'copa',             desk: [890, 176], rest: [115, 495] },
+      { id: 'livia',  name: 'Lívia',  role: 'Qualidade & Revisão',  roomId: 'escritorio_esteira', channel: null,                       hair: '#713f12', outfit: '#0ea5e9', skin: '#ffdbac', restRoom: 'lounge',           desk: [956, 176], rest: [310, 488] },
+      { id: 'capitu', name: 'Capitu', role: 'Narradora Capivara',   roomId: 'lago_capivara',      channel: null,                       hair: '#78350f', outfit: '#22c55e', skin: '#d97706', restRoom: 'lago_capivara',    desk: [528, 428], rest: [528, 428] },
+      { id: 'enzo',   name: 'Enzo',   role: 'Engenheiro Labs',      roomId: 'garagem_labs',       channel: null,                       hair: '#111827', outfit: '#ea580c', skin: '#e0ac69', restRoom: 'garagem_labs',     desk: [672, 415], rest: [672, 415] },
+      { id: 'yuri',   name: 'Yuri',   role: 'Prototipador',         roomId: 'garagem_labs',       channel: null,                       hair: '#1e3a8a', outfit: '#f97316', skin: '#f1c27d', restRoom: 'lounge',           desk: [730, 415], rest: [365, 488] },
+      { id: 'teo',    name: 'Téo',    role: 'Testes & Bancada',     roomId: 'garagem_labs',       channel: null,                       hair: '#3f3f46', outfit: '#fb923c', skin: '#c68642', restRoom: 'copa',             desk: [785, 415], rest: [170, 495] },
+      { id: 'vera',   name: 'Vera',   role: 'Guardiã do Cofre',     roomId: 'cofre_financeiro',   channel: null,                       hair: '#475569', outfit: '#d97706', skin: '#f1c27d', restRoom: 'cofre_financeiro', desk: [915, 435], rest: [915, 435] }
+    ];
+
+    const PRODUCTION_STAGES = new Set(['ideia', 'roteiro', 'audio', 'montagem', 'revisao']);
+    const CHANNEL_COLORS = {
+      tiktok_dentroem3d: '#2dd4bf',
+      instagram_futureaihub1: '#f472b6',
+      youtube_horizonte_codigo: '#f87171'
+    };
+
+    const ui = {
+      snapshot: null,
+      derived: null,
+      nightMode: false,
+      officeOpen: true,
+      filter: 'all',
+      zoom: 1,
+      selected: null, // { type: 'agent'|'room', id }
+      animPos: {},    // agentId -> { x, y }
+      tick: 0
+    };
+
+    function parseMs(iso) {
+      const m = Date.parse(iso || '');
+      return Number.isFinite(m) ? m : null;
+    }
+
+    function formatRelAge(iso) {
+      const ms = parseMs(iso);
+      if (ms === null) return 'idade desconhecida';
+      const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      if (s < 60) return `há ${s}s`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `há ${m} min`;
+      return `há ${Math.floor(m / 60)}h`;
+    }
+
+    function deriveItemStatus(item, nowMs) {
+      if (!item) return 'idle';
+      if (item.etapa === 'aprovacao_lucas') return 'awaiting-approval';
+      if (PRODUCTION_STAGES.has(item.etapa)) return item.emCurso ? 'working' : 'idle';
+      if (item.etapa === 'agendado') return 'idle';
+      if (item.etapa === 'publicado') {
+        const pubMs = parseMs(item.publicadoEm || item.atualizadoEm);
+        if (pubMs !== null && (nowMs - pubMs) >= 0 && (nowMs - pubMs) <= 2 * 60 * 60 * 1000) return 'done';
+      }
+      return 'idle';
+    }
+
+    function statusPrio(s) {
+      return s === 'awaiting-approval' ? 4 : s === 'working' ? 3 : s === 'done' ? 2 : 1;
+    }
+
+    function deriveState(snapshot) {
+      const snap = snapshot || {};
+      const nowMs = Date.now();
+      const items = Array.isArray(snap.items) ? snap.items : [];
+      const reserves = Array.isArray(snap.reserves) ? snap.reserves : [];
+      const activity = Array.isArray(snap.activity) ? snap.activity : [];
+      const minReserve = snap.minimumReserve || { diasDeReserva: null };
+
+      const needsApproval = items.filter((it) => it && it.etapa === 'aprovacao_lucas');
+      const workingItems = items.filter((it) => it && PRODUCTION_STAGES.has(it.etapa) && Boolean(it.emCurso));
+      const reviewItems = items.filter((it) => it && it.etapa === 'revisao' && Boolean(it.emCurso));
+      const latestEvMs = activity.reduce((mx, ev) => {
+        const ms = parseMs(ev && (ev.ocorreuEm || ev.atualizadoEm));
+        return ms !== null && ms > mx ? ms : mx;
+      }, -Infinity);
+      const hasRecentEvent = Number.isFinite(latestEvMs) && (nowMs - latestEvMs) >= 0 && (nowMs - latestEvMs) <= 30 * 60 * 1000;
+
+      const agents = AGENT_DEFS.map((def) => {
+        if (!ui.officeOpen) {
+          return { ...def, status: 'off-duty', currentRoomId: null, taskLabel: 'Expediente fechado', itemId: null, raisedHand: false };
+        }
+        let status = 'idle';
+        let taskLabel = 'Descansando · sem item em curso';
+        let itemId = null;
+
+        if (def.id === 'muse') {
+          if (needsApproval.length > 0) {
+            status = 'awaiting-approval';
+            taskLabel = `${needsApproval.length} aguardando aprovação`;
+            itemId = needsApproval[0].id;
+          } else if (workingItems.length > 0) {
+            status = 'working';
+            taskLabel = `Coordenando ${workingItems.length} em curso`;
+            itemId = workingItems[0].id;
+          } else {
+            taskLabel = 'Hub tranquilo · aguardando demanda';
+          }
+        } else if (def.id === 'vera') {
+          if (typeof minReserve.diasDeReserva === 'number' && minReserve.diasDeReserva < 3) {
+            status = 'awaiting-approval';
+            taskLabel = `Reserva crítica: ${minReserve.diasDeReserva}d`;
+          } else if (typeof minReserve.diasDeReserva === 'number') {
+            taskLabel = `Reserva mínima: ${minReserve.diasDeReserva} dias`;
+          } else {
+            taskLabel = 'Reserva sem fonte';
+          }
+        } else if (def.id === 'ivo' || def.id === 'livia') {
+          if (def.id === 'livia' && reviewItems.length > 0) {
+            status = 'working';
+            taskLabel = `Revisando: ${reviewItems[0].tema}`;
+            itemId = reviewItems[0].id;
+          } else if (def.id === 'ivo' && hasRecentEvent) {
+            status = 'working';
+            taskLabel = 'Sincronizando eventos';
+          } else {
+            taskLabel = 'Aguardando movimentação';
+          }
+        } else if (def.channel) {
+          const chItems = items.filter((it) => it && it.canal === def.channel);
+          const pref = Array.isArray(def.stages) ? chItems.filter((it) => def.stages.includes(it.etapa)) : chItems;
+          let best = null;
+          let bestSt = 'idle';
+          for (const it of pref) {
+            const st = deriveItemStatus(it, nowMs);
+            if (!best || statusPrio(st) > statusPrio(bestSt)) { best = it; bestSt = st; }
+          }
+          if (best && bestSt !== 'idle') {
+            status = bestSt;
+            taskLabel = best.tema || best.id;
+            itemId = best.id;
+          } else if (best && PRODUCTION_STAGES.has(best.etapa)) {
+            taskLabel = `Aguardando (${best.etapa}): ${best.tema}`;
+            itemId = best.id;
+          }
+        } else {
+          taskLabel = 'Fora da esteira ativa';
+        }
+
+        const active = status === 'working' || status === 'awaiting-approval' || status === 'done';
+        const currentRoomId = active ? def.roomId : def.restRoom;
+        const target = active ? def.desk : def.rest;
+        return { ...def, status, currentRoomId, taskLabel, itemId, raisedHand: status === 'awaiting-approval', targetX: target[0], targetY: target[1] };
+      });
+
+      const activeRooms = new Set(agents.filter((a) => a.status === 'working' || a.status === 'awaiting-approval').map((a) => a.currentRoomId));
+      return {
+        agents,
+        needsApproval,
+        activity,
+        reserves,
+        items,
+        activeRooms,
+        counts: {
+          online: ui.officeOpen ? agents.length : 0,
+          working: agents.filter((a) => a.status === 'working').length,
+          awaitingApproval: agents.filter((a) => a.status === 'awaiting-approval').length
+        }
+      };
+    }
+
+    function planOrderDemo(text) {
+      const t = String(text || '').trim();
+      if (!t) return null;
+      const lower = t.toLowerCase();
+      const steps = [];
+      if (/tiktok|3d|dentro|chuveiro/.test(lower)) {
+        steps.push(['Nina (TikTok)', 'Roteiro 3D']);
+        steps.push(['Bento (TikTok)', 'Montagem 9:16']);
+      }
+      if (/insta|reel|carrossel/.test(lower)) steps.push(['Sofia (Instagram)', 'Peça 2:1']);
+      if (/youtube|yt|horizonte|c[oó]digo/.test(lower)) {
+        steps.push(['Helena (YouTube)', 'Pesquisa']);
+        steps.push(['Greta (YouTube)', 'Revisão log']);
+      }
+      if (/reserva|cofre|agenda/.test(lower)) steps.push(['Vera (Cofre)', 'Conferir reserva']);
+      if (steps.length === 0) {
+        steps.push(['Nina (TikTok)', 'Avaliar pauta 3D']);
+        steps.push(['Sofia (Instagram)', 'Avaliar Reel/Carrossel']);
+        steps.push(['Ivo (Esteira)', 'Priorizar fila']);
+      }
+      steps.push(['Muse (Hub)', 'Chamar Lucas p/ aprovar']);
+      return steps;
+    }
+
+    function statusLabel(st) {
+      if (st === 'working') return 'Trabalhando';
+      if (st === 'awaiting-approval') return 'Esperando ok';
+      if (st === 'done') return 'Concluído';
+      if (st === 'off-duty') return 'Off';
+      return 'Idle';
+    }
+
+    function renderChrome() {
+      const snap = ui.snapshot || {};
+      const der = ui.derived;
+      const isLive = snap.mode === 'live';
+
+      const badge = document.getElementById('modeBadge');
+      badge.textContent = isLive
+        ? (snap.degraded ? 'AO VIVO · DEGRADADO' : `AO VIVO (${String(snap.sourceEnv || 'staging').toUpperCase()})`)
+        : 'FIXTURE · EXEMPLO';
+      badge.className = `badge${isLive ? (snap.degraded ? ' degraded' : ' live') : ''}`;
+
+      document.getElementById('metaAge').textContent = isLive
+        ? (snap.generatedAt ? `Snapshot ${snap.generatedTime || '—'} (${formatRelAge(snap.generatedAt)}) · 30s` : 'Sem snapshot válido')
+        : `${snap.sourceLabel || 'Dados de exemplo'} · ${snap.sourceUpdatedTime || '—'}`;
+
+      const degB = document.getElementById('degradedBanner');
+      if (isLive && snap.degraded) {
+        document.getElementById('degradedText').textContent = `${snap.degradedReason || 'Erro ao ler snapshot'} — ${snap.generatedAt ? `mantendo último estado de ${snap.generatedTime} (${formatRelAge(snap.generatedAt)})` : 'sem estado anterior'}`;
+        degB.classList.add('visible');
+      } else {
+        degB.classList.remove('visible');
+      }
+
+      const staleB = document.getElementById('staleBanner');
+      if (snap.staleness && snap.staleness.stale && !(isLive && snap.degraded && !snap.generatedAt)) {
+        document.getElementById('staleText').textContent = `Fonte desatualizada (> 30h) desde ${snap.sourceUpdatedAt || '—'}`;
+        staleB.classList.add('visible');
+      } else {
+        staleB.classList.remove('visible');
+      }
+
+      if (!der) return;
+      document.getElementById('kpiOnline').textContent = der.counts.online;
+      document.getElementById('kpiWorking').textContent = der.counts.working;
+      document.getElementById('kpiApproval').textContent = der.counts.awaitingApproval;
+
+      // Precisa de você
+      const appList = document.getElementById('approvalList');
+      document.getElementById('approvalCount').textContent = der.needsApproval.length;
+      appList.innerHTML = '';
+      if (der.needsApproval.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:10.5px;color:var(--subtle);padding:3px 0;';
+        empty.textContent = 'Nenhum item aguardando aprovação.';
+        appList.appendChild(empty);
+      } else {
+        for (const it of der.needsApproval) {
+          const card = document.createElement('div');
+          card.className = 'approval-card';
+          card.innerHTML = `<div class="approval-head"><span>✋ ${it.canal}</span><span>Somente leitura</span></div><div class="approval-tema"></div><div class="approval-foot"><span>${it.formato || '—'}</span><span>${it.agenteResponsavel || 'aguardando Lucas'}</span></div>`;
+          card.querySelector('.approval-tema').textContent = it.tema || it.id;
+          card.addEventListener('click', () => {
+            const room = ROOM_RECTS.find((r) => (it.canal === 'tiktok_dentroem3d' && r.id === 'estudio_tiktok') || (it.canal === 'instagram_futureaihub1' && r.id === 'quarto_instagram') || (it.canal === 'youtube_horizonte_codigo' && r.id === 'biblioteca_youtube'));
+            ui.selected = room ? { type: 'room', id: room.id } : { type: 'agent', id: 'muse' };
+            renderInspector();
+          });
+          appList.appendChild(card);
+        }
+      }
+
+      // Team list
+      const teamEl = document.getElementById('teamList');
+      teamEl.innerHTML = '';
+      const filtered = der.agents.filter((a) => ui.filter === 'all' || a.status === ui.filter);
+      for (const ag of filtered) {
+        const row = document.createElement('div');
+        row.className = `agent-row${ui.selected && ui.selected.type === 'agent' && ui.selected.id === ag.id ? ' selected' : ''}`;
+        const av = document.createElement('div');
+        av.className = 'agent-avatar';
+        av.style.background = ag.outfit;
+        av.textContent = ag.name.slice(0, 2).toUpperCase();
+
+        const info = document.createElement('div');
+        info.className = 'agent-info';
+        const top = document.createElement('div');
+        top.className = 'agent-top';
+        const nm = document.createElement('span');
+        nm.className = 'agent-name';
+        nm.textContent = ag.raisedHand ? `✋ ${ag.name}` : ag.name;
+        const chip = document.createElement('span');
+        chip.className = `status-chip ${ag.status}`;
+        chip.textContent = statusLabel(ag.status);
+        top.appendChild(nm);
+        top.appendChild(chip);
+
+        const role = document.createElement('div');
+        role.className = 'agent-role';
+        role.textContent = `${ag.role} · ${ROOM_BY_ID[ag.currentRoomId]?.name || 'Fora'}`;
+        const task = document.createElement('div');
+        task.className = 'agent-task';
+        task.textContent = ag.taskLabel;
+
+        info.appendChild(top);
+        info.appendChild(role);
+        info.appendChild(task);
+        row.appendChild(av);
+        row.appendChild(info);
+        row.addEventListener('click', () => {
+          ui.selected = { type: 'agent', id: ag.id };
+          renderChrome();
+          renderInspector();
+        });
+        teamEl.appendChild(row);
+      }
+
+      // Feed de atividade
+      const feedBody = document.getElementById('feedBody');
+      feedBody.innerHTML = '';
+      const evs = (der.activity || []).slice().reverse().slice(0, 20);
+      if (evs.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'feed-chip';
+        empty.textContent = 'Nenhum evento recente no snapshot.';
+        feedBody.appendChild(empty);
+      } else {
+        for (const ev of evs) {
+          const chip = document.createElement('span');
+          chip.className = 'feed-chip';
+          const dot = document.createElement('span');
+          dot.className = 'dot';
+          dot.style.background = CHANNEL_COLORS[ev.canal] || '#94a3b8';
+          const tm = document.createElement('span');
+          tm.className = 'feed-time';
+          tm.textContent = ev.hora || '—';
+          chip.appendChild(dot);
+          chip.appendChild(tm);
+          const msg = ev.texto
+            ? ` ${ev.itemLabel}: ${ev.texto}`
+            : ` ${ev.itemLabel}: ${ev.deEtapa || '—'} → ${ev.paraEtapa} (${ev.ator || '—'})`;
+          chip.appendChild(document.createTextNode(msg));
+          feedBody.appendChild(chip);
+        }
+      }
+
+      renderInspector();
+    }
+
+    function renderInspector() {
+      const box = document.getElementById('inspector');
+      const title = document.getElementById('inspTitle');
+      const body = document.getElementById('inspBody');
+      if (!ui.selected || !ui.derived) {
+        box.classList.remove('visible');
+        return;
+      }
+      box.classList.add('visible');
+      body.innerHTML = '';
+
+      if (ui.selected.type === 'agent') {
+        const ag = ui.derived.agents.find((a) => a.id === ui.selected.id);
+        if (!ag) { box.classList.remove('visible'); return; }
+        title.textContent = `${ag.raisedHand ? '✋ ' : ''}${ag.name} — ${ag.role}`;
+        const lines = [
+          ['Status derivado', statusLabel(ag.status)],
+          ['Cômodo atual', ROOM_BY_ID[ag.currentRoomId]?.name || 'Expediente fechado'],
+          ['Tarefa atual', ag.taskLabel],
+          ['Canal vinculado', ag.channel || 'Operação / apoio']
+        ];
+        for (const [k, v] of lines) {
+          const d = document.createElement('div');
+          d.className = 'inspector-kv';
+          d.innerHTML = `<strong>${k}:</strong> `;
+          d.appendChild(document.createTextNode(String(v)));
+          body.appendChild(d);
+        }
+      } else {
+        const r = ROOM_BY_ID[ui.selected.id];
+        if (!r) { box.classList.remove('visible'); return; }
+        title.textContent = `Cômodo: ${r.name}`;
+        const occ = ui.derived.agents.filter((a) => a.currentRoomId === r.id);
+        const chMap = { estudio_tiktok: 'tiktok_dentroem3d', quarto_instagram: 'instagram_futureaihub1', biblioteca_youtube: 'youtube_horizonte_codigo' };
+        const ch = chMap[r.id];
+        const res = ch ? (ui.derived.reserves || []).find((x) => x.canal === ch) : null;
+        const lines = [
+          ['Ocupantes agora', occ.length ? occ.map((o) => `${o.name} (${statusLabel(o.status)})`).join(', ') : 'Sala vazia'],
+          ['Energia / Luz', ui.officeOpen && ui.derived.activeRooms.has(r.id) ? 'Ativa (trabalho em curso)' : (ui.officeOpen ? 'Stand-by' : 'Apagada (expediente fechado)')]
+        ];
+        if (res) {
+          lines.push(['Reserva', `${res.postsAgendados ?? '—'} posts · garantido até ${res.garantidoAteBr || '—'}`]);
+        }
+        for (const [k, v] of lines) {
+          const d = document.createElement('div');
+          d.className = 'inspector-kv';
+          d.innerHTML = `<strong>${k}:</strong> `;
+          d.appendChild(document.createTextNode(String(v)));
+          body.appendChild(d);
+        }
+      }
+    }
+
+    /* ================= PIXEL ART RPG TOP-DOWN RENDERER ================= */
+    const canvas = document.getElementById('officeCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function pxRect(x, y, w, h, fill, stroke) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
+      }
+    }
+
+    function drawTree(x, y, night) {
+      pxRect(x - 4, y + 8, 8, 10, night ? '#3b2416' : '#6b4226');
+      ctx.fillStyle = night ? '#1b3b2f' : '#3d7a3c';
+      ctx.fillRect(x - 14, y - 10, 28, 20);
+      ctx.fillStyle = night ? '#244d3e' : '#559c4c';
+      ctx.fillRect(x - 10, y - 14, 20, 14);
+      ctx.strokeStyle = '#0b1220';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x - 14.5, y - 10.5, 29, 21);
+    }
+
+    function drawLamp(x, y, night) {
+      pxRect(x - 2, y - 14, 4, 18, '#334155', '#0f172a');
+      pxRect(x - 4, y - 18, 8, 5, night ? '#fde68a' : '#cbd5e1', '#0f172a');
+      if (night) {
+        const g = ctx.createRadialGradient(x, y - 14, 2, x, y - 14, 46);
+        g.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
+        g.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y - 14, 46, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawRoomFloor(r) {
+      const { x, y, w, h, floor } = r;
+      if (floor === 'cream') {
+        pxRect(x, y, w, h, '#e8e2d2');
+        ctx.strokeStyle = 'rgba(120,110,90,0.16)';
+        ctx.lineWidth = 1;
+        for (let gx = x; gx < x + w; gx += 20) { ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); ctx.stroke(); }
+        for (let gy = y; gy < y + h; gy += 20) { ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + w, gy); ctx.stroke(); }
+      } else if (floor === 'wood' || floor === 'parquet') {
+        pxRect(x, y, w, h, floor === 'wood' ? '#c99765' : '#b88352');
+        ctx.strokeStyle = 'rgba(68,38,14,0.22)';
+        for (let gy = y; gy < y + h; gy += 12) { ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + w, gy); ctx.stroke(); }
+      } else if (floor === 'blush') {
+        pxRect(x, y, w, h, '#ebd9e3');
+        ctx.strokeStyle = 'rgba(180,120,150,0.18)';
+        for (let gx = x; gx < x + w; gx += 22) { ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); ctx.stroke(); }
+      } else if (floor === 'grid') {
+        pxRect(x, y, w, h, '#d7e2ec');
+        ctx.strokeStyle = 'rgba(71,85,105,0.18)';
+        for (let gx = x; gx < x + w; gx += 18) { ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); ctx.stroke(); }
+        for (let gy = y; gy < y + h; gy += 18) { ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + w, gy); ctx.stroke(); }
+      } else if (floor === 'checker') {
+        for (let gx = x; gx < x + w; gx += 16) {
+          for (let gy = y; gy < y + h; gy += 16) {
+            const alt = ((Math.floor((gx - x) / 16) + Math.floor((gy - y) / 16)) % 2) === 0;
+            ctx.fillStyle = alt ? '#dbeafe' : '#f1f5f9';
+            ctx.fillRect(gx, gy, Math.min(16, x + w - gx), Math.min(16, y + h - gy));
+          }
+        }
+      } else if (floor === 'grass') {
+        pxRect(x, y, w, h, '#6ca956');
+        // Lago azul pixelado
+        pxRect(x + 22, y + 66, 146, 98, '#38bdf8', '#0369a1');
+        pxRect(x + 32, y + 76, 126, 78, '#7dd3fc');
+        pxRect(x + 48, y + 92, 46, 10, '#bae6fd');
+        // Deck de madeira
+        pxRect(x + 68, y + 54, 54, 24, '#b47b48', '#451a03');
+      } else if (floor === 'garage') {
+        pxRect(x, y, w, h, '#94a3b8');
+        ctx.strokeStyle = 'rgba(30,41,59,0.22)';
+        for (let gx = x; gx < x + w; gx += 26) { ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); ctx.stroke(); }
+      } else if (floor === 'steel') {
+        pxRect(x, y, w, h, '#cbd5e1');
+        ctx.strokeStyle = 'rgba(51,65,85,0.25)';
+        for (let gx = x; gx < x + w; gx += 24) { ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); ctx.stroke(); }
+      }
+    }
+
+    function drawDesk(x, y, w, lit) {
+      pxRect(x, y, w, 24, '#8d5b34', '#26170b');
+      // Monitor
+      pxRect(x + w / 2 - 12, y + 3, 24, 12, '#1e293b', '#0f172a');
+      pxRect(x + w / 2 - 10, y + 5, 20, 8, lit ? '#38bdf8' : '#334155');
+      // Teclado
+      pxRect(x + w / 2 - 9, y + 17, 18, 4, '#cbd5e1');
+    }
+
+    function drawPlant(x, y) {
+      pxRect(x, y + 6, 12, 10, '#b45309', '#451a03');
+      pxRect(x - 3, y - 2, 18, 10, '#16a34a', '#052e16');
+      pxRect(x + 1, y - 6, 10, 6, '#22c55e');
+    }
+
+    function drawRoomFurniture(r, lit) {
+      const { id, x, y, w, h } = r;
+      // Parede interna superior (faixa 2.5D)
+      pxRect(x, y, w, 28, '#2b3549', '#0f172a');
+      // Placa do cômodo
+      pxRect(x + 8, y + 5, Math.min(w - 16, 118), 16, '#0f172a', r.accent);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 9.5px "Segoe UI", sans-serif';
+      ctx.fillText(r.name, x + 13, y + 16);
+
+      if (id === 'recepcao') {
+        pxRect(x + 26, y + 72, 98, 26, '#9a6337', '#26170b');
+        pxRect(x + 62, y + 76, 22, 12, lit ? '#38bdf8' : '#334155', '#0f172a');
+        pxRect(x + 22, y + 148, 36, 18, '#64748b', '#1e293b');
+        pxRect(x + 90, y + 148, 36, 18, '#64748b', '#1e293b');
+        drawPlant(x + 14, y + 40);
+        drawPlant(x + w - 26, y + 40);
+      } else if (id === 'hub') {
+        pxRect(x + 20, y + 60, w - 40, 115, 'rgba(52, 211, 153, 0.22)', 'rgba(16, 185, 129, 0.45)');
+        drawDesk(x + 42, y + 106, 80, lit);
+        pxRect(x + 124, y + 6, 28, 14, lit ? '#10b981' : '#334155', '#0f172a');
+        drawPlant(x + 14, y + 38);
+      } else if (id === 'estudio_tiktok') {
+        pxRect(x + 18, y + 64, w - 36, 110, 'rgba(45, 212, 191, 0.18)');
+        drawDesk(x + 24, y + 114, 54, lit);
+        drawDesk(x + 92, y + 114, 54, lit);
+        // Ring light + microfone + placa REC
+        ctx.strokeStyle = lit ? '#fde047' : '#64748b';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(x + 84, y + 62, 10, 0, Math.PI * 2); ctx.stroke();
+        pxRect(x + 132, y + 6, 28, 14, lit ? '#ef4444' : '#475569', '#0f172a');
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 8px sans-serif'; ctx.fillText('REC', x + 137, y + 16);
+      } else if (id === 'biblioteca_youtube') {
+        // Estantes cheias de livros
+        for (let sx = x + 12; sx < x + w - 24; sx += 38) {
+          pxRect(sx, y + 32, 32, 24, '#78350f', '#26170b');
+          pxRect(sx + 3, y + 36, 6, 14, '#ef4444');
+          pxRect(sx + 11, y + 36, 6, 14, '#38bdf8');
+          pxRect(sx + 19, y + 36, 6, 14, '#fbbf24');
+        }
+        pxRect(x + 24, y + 118, w - 48, 30, '#8d5b34', '#26170b');
+        pxRect(x + 42, y + 123, 18, 10, lit ? '#38bdf8' : '#334155', '#0f172a');
+        pxRect(x + 106, y + 123, 18, 10, lit ? '#38bdf8' : '#334155', '#0f172a');
+      } else if (id === 'quarto_instagram') {
+        pxRect(x + 20, y + 64, w - 40, 106, 'rgba(244, 114, 182, 0.2)');
+        drawDesk(x + 40, y + 114, 70, lit);
+        // Moodboard na parede
+        pxRect(x + 126, y + 6, 16, 14, '#f472b6', '#0f172a');
+        drawPlant(x + 14, y + 40);
+      } else if (id === 'escritorio_esteira') {
+        // Rack de servidor + quadro kanban
+        pxRect(x + 12, y + 36, 26, 46, '#1e293b', '#0f172a');
+        pxRect(x + 16, y + 42, 18, 4, lit ? '#34d399' : '#475569');
+        pxRect(x + 16, y + 50, 18, 4, lit ? '#38bdf8' : '#475569');
+        pxRect(x + 56, y + 36, 84, 24, '#f8fafc', '#334155');
+        pxRect(x + 62, y + 42, 14, 10, '#2dd4bf');
+        pxRect(x + 82, y + 42, 14, 10, '#fbbf24');
+        pxRect(x + 102, y + 42, 14, 10, '#f472b6');
+        drawDesk(x + 18, y + 114, 54, lit);
+        drawDesk(x + 86, y + 114, 54, lit);
+      } else if (id === 'copa') {
+        // Máquina de venda + balcão café + mesa longa
+        pxRect(x + 14, y + 34, 30, 44, '#ef4444', '#450a0a');
+        pxRect(x + 18, y + 40, 22, 20, '#93c5fd');
+        pxRect(x + 52, y + 34, 86, 22, '#64748b', '#1e293b');
+        pxRect(x + 30, y + 114, 126, 32, '#9a6337', '#26170b');
+        drawPlant(x + w - 26, y + 38);
+      } else if (id === 'lounge') {
+        pxRect(x + 22, y + 54, w - 44, 124, 'rgba(167, 139, 250, 0.22)');
+        // Sofá + mesa de centro + TV na parede
+        pxRect(x + 38, y + 66, 126, 26, '#6366f1', '#1e1b4b');
+        pxRect(x + 64, y + 108, 74, 22, '#78350f', '#26170b');
+        pxRect(x + 130, y + 6, 54, 14, lit ? '#38bdf8' : '#334155', '#0f172a');
+        drawPlant(x + 16, y + 38);
+      } else if (id === 'garagem_labs') {
+        // Carro pixelado + bancada vermelha
+        pxRect(x + 24, y + 112, 82, 46, '#ea580c', '#431407');
+        pxRect(x + 38, y + 118, 50, 34, '#fdba74', '#431407');
+        pxRect(x + 124, y + 44, 64, 28, '#dc2626', '#450a0a');
+        pxRect(x + 130, y + 118, 54, 28, '#475569', '#0f172a');
+      } else if (id === 'cofre_financeiro') {
+        // Porta de cofre + barras de ouro + monitor de reserva
+        pxRect(x + 16, y + 38, 48, 36, '#475569', '#0f172a');
+        ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x + 40, y + 56, 10, 0, Math.PI * 2); ctx.stroke();
+        pxRect(x + 84, y + 46, 58, 22, '#f59e0b', '#78350f');
+        pxRect(x + 92, y + 40, 42, 10, '#fde047', '#78350f');
+        drawDesk(x + 46, y + 122, 78, lit);
+      }
+    }
+
+    function drawAgent(ag) {
+      if (ag.status === 'off-duty') return;
+      if (!ui.animPos[ag.id]) ui.animPos[ag.id] = { x: ag.targetX, y: ag.targetY };
+      const pos = ui.animPos[ag.id];
+      pos.x += (ag.targetX - pos.x) * 0.14;
+      pos.y += (ag.targetY - pos.y) * 0.14;
+
+      const bob = ag.status === 'working' ? Math.sin(ui.tick * 0.18 + ag.id.length) * 1.5 : Math.sin(ui.tick * 0.06 + ag.id.length) * 0.8;
+      const cx = Math.round(pos.x);
+      const cy = Math.round(pos.y + bob);
+
+      // Sombra no chão
+      ctx.fillStyle = 'rgba(0,0,0,0.34)';
+      ctx.beginPath(); ctx.ellipse(cx, cy + 12, 10, 4, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Corpo chibi pixel-art
+      pxRect(cx - 7, cy - 2, 14, 13, ag.outfit, '#0f172a');
+      // Cabeça
+      pxRect(cx - 7, cy - 15, 14, 13, ag.skin, '#0f172a');
+      // Cabelo
+      pxRect(cx - 8, cy - 17, 16, 6, ag.hair, '#0f172a');
+      // Olhos
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(cx - 4, cy - 9, 2, 2);
+      ctx.fillRect(cx + 2, cy - 9, 2, 2);
+
+      // Mão levantada se aguardando aprovação
+      if (ag.raisedHand) {
+        const wave = Math.sin(ui.tick * 0.22) * 2;
+        pxRect(cx + 7, cy - 14 + wave, 4, 10, ag.skin, '#0f172a');
+      }
+
+      // Nameplate escura abaixo do personagem
+      ctx.font = 'bold 9px "Segoe UI", sans-serif';
+      const nw = ctx.measureText(ag.name).width + 14;
+      pxRect(cx - nw / 2, cy + 14, nw, 14, 'rgba(10, 15, 26, 0.88)', ag.status === 'awaiting-approval' ? '#fbbf24' : 'rgba(255,255,255,0.22)');
+      ctx.fillStyle = ag.outfit;
+      ctx.fillRect(cx - nw / 2 + 3, cy + 18, 5, 5);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(ag.name, cx - nw / 2 + 10, cy + 24);
+
+      // Balão de tarefa / aprovação
+      if (ag.status === 'working' || ag.status === 'awaiting-approval' || ag.status === 'done') {
+        const prefix = ag.status === 'awaiting-approval' ? '✋ ! ' : (ag.status === 'done' ? '✓ ' : '⚙ ');
+        const rawLabel = prefix + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
+        ctx.font = 'bold 8.5px "Segoe UI", sans-serif';
+        const bw = Math.min(148, ctx.measureText(rawLabel).width + 12);
+        const bx = Math.round(cx - bw / 2);
+        const by = cy - 36;
+        const bg = ag.status === 'awaiting-approval' ? '#fef3c7' : (ag.status === 'done' ? '#d1fae5' : '#ffffff');
+        const bd = ag.status === 'awaiting-approval' ? '#d97706' : '#0f172a';
+        pxRect(bx, by, bw, 15, bg, bd);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(rawLabel, bx + 6, by + 10.5);
+      }
+    }
+
+    function renderCanvas() {
+      ui.tick += 1;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // Fundo exterior (dia: grama musgo / noite: azul-ardósia profundo)
+      ctx.fillStyle = ui.nightMode ? '#0f1a2e' : '#5e8c47';
+      ctx.fillRect(0, 0, rect.width, rect.height);
+
+      const scaleX = rect.width / WORLD_W;
+      const scaleY = (rect.height - 46) / WORLD_H;
+      const fitScale = Math.min(scaleX, scaleY) * 0.96;
+      const s = fitScale * ui.zoom;
+      const ox = Math.round((rect.width - WORLD_W * s) / 2);
+      const oy = Math.round(((rect.height - 44) - WORLD_H * s) / 2);
+
+      ui._view = { ox, oy, s };
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.scale(s, s);
+
+      // Calçada e rua externa
+      pxRect(18, 52, WORLD_W - 36, WORLD_H - 96, ui.nightMode ? '#243044' : '#d9c5a0', '#0f172a');
+      pxRect(0, WORLD_H - 36, WORLD_W, 36, ui.nightMode ? '#111827' : '#334155');
+      ctx.strokeStyle = ui.nightMode ? '#64748b' : '#e2e8f0';
+      ctx.setLineDash([16, 14]);
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(0, WORLD_H - 18); ctx.lineTo(WORLD_W, WORLD_H - 18); ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Árvores e postes externos
+      for (const tx of [36, 220, 480, 740, 995]) drawTree(tx, 26, ui.nightMode);
+      for (const lx of [140, 520, 900]) drawLamp(lx, WORLD_H - 38, ui.nightMode);
+
+      // Corredor central horizontal
+      pxRect(40, 272, 960, 70, '#cbd5e1', '#0f172a');
+      pxRect(40, 296, 960, 22, '#94a3b8');
+
+      const der = ui.derived;
+
+      // Cômodos
+      for (const r of ROOM_RECTS) {
+        const isActive = Boolean(ui.officeOpen && der && der.activeRooms.has(r.id));
+        const lit = ui.officeOpen && (!ui.nightMode || isActive);
+        drawRoomFloor(r);
+        drawRoomFurniture(r, lit);
+
+        // Contorno da parede + porta
+        ctx.strokeStyle = ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id ? '#34d399' : '#0f172a';
+        ctx.lineWidth = ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id ? 3 : 2.5;
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+
+        // Tapete de porta
+        pxRect(r.door[0] - 14, r.door[1] - 4, 28, 8, '#475569');
+
+        // Escurecimento realista à noite (salas inativas) ou expediente fechado
+        if (!ui.officeOpen) {
+          ctx.fillStyle = 'rgba(7, 12, 26, 0.62)';
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+        } else if (ui.nightMode && !isActive) {
+          ctx.fillStyle = 'rgba(10, 18, 38, 0.52)';
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+        }
+      }
+
+      if (!ui.officeOpen) {
+        ctx.fillStyle = 'rgba(7, 12, 26, 0.45)';
+        ctx.fillRect(40, 272, 960, 70);
+      } else if (ui.nightMode) {
+        ctx.fillStyle = 'rgba(10, 18, 38, 0.35)';
+        ctx.fillRect(40, 272, 960, 70);
+      }
+
+      // Desenha agentes
+      if (der) {
+        for (const ag of der.agents) drawAgent(ag);
+      }
+
+      ctx.restore();
+    }
+
+    function animLoop() {
+      renderCanvas();
+      requestAnimationFrame(animLoop);
+    }
+
+    canvas.addEventListener('click', (e) => {
+      if (!ui._view || !ui.derived) return;
+      const rect = canvas.getBoundingClientRect();
+      const wx = (e.clientX - rect.left - ui._view.ox) / ui._view.s;
+      const wy = (e.clientY - rect.top - ui._view.oy) / ui._view.s;
+
+      // Primeiro verifica clique em agente
+      for (const ag of ui.derived.agents) {
+        if (ag.status === 'off-duty') continue;
+        const p = ui.animPos[ag.id] || { x: ag.targetX, y: ag.targetY };
+        if (Math.abs(wx - p.x) <= 18 && Math.abs(wy - p.y) <= 22) {
+          ui.selected = { type: 'agent', id: ag.id };
+          renderChrome();
+          renderInspector();
+          return;
+        }
+      }
+      // Depois verifica clique em cômodo
+      for (const r of ROOM_RECTS) {
+        if (wx >= r.x && wx <= r.x + r.w && wy >= r.y && wy <= r.y + r.h) {
+          ui.selected = { type: 'room', id: r.id };
+          renderChrome();
+          renderInspector();
+          return;
+        }
+      }
+    });
+
+    function applySnapshot(snap) {
+      ui.snapshot = snap;
+      ui.derived = deriveState(snap);
+      renderChrome();
+    }
+
+    async function boot() {
+      document.getElementById('btnDayNight').addEventListener('click', () => {
+        ui.nightMode = !ui.nightMode;
+        const b = document.getElementById('btnDayNight');
+        b.textContent = ui.nightMode ? '🌙 Noite' : '☀ Dia';
+        b.classList.toggle('night-on', ui.nightMode);
+        renderCanvas();
+      });
+      document.getElementById('btnOffice').addEventListener('click', () => {
+        ui.officeOpen = !ui.officeOpen;
+        const b = document.getElementById('btnOffice');
+        b.textContent = ui.officeOpen ? '🏢 Expediente aberto' : '🔒 Expediente fechado';
+        b.classList.toggle('active', ui.officeOpen);
+        b.classList.toggle('closed-on', !ui.officeOpen);
+        ui.derived = deriveState(ui.snapshot);
+        renderChrome();
+        renderCanvas();
+      });
+      document.getElementById('btnZoomIn').addEventListener('click', () => { ui.zoom = Math.min(1.6, +(ui.zoom + 0.15).toFixed(2)); });
+      document.getElementById('btnZoomOut').addEventListener('click', () => { ui.zoom = Math.max(0.7, +(ui.zoom - 0.15).toFixed(2)); });
+      document.getElementById('btnZoomFit').addEventListener('click', () => { ui.zoom = 1; });
+      document.getElementById('btnCloseInsp').addEventListener('click', () => { ui.selected = null; renderChrome(); renderInspector(); });
+      document.getElementById('btnToggleFeed').addEventListener('click', () => {
+        const f = document.getElementById('feedFloat');
+        f.classList.toggle('collapsed');
+        document.getElementById('btnToggleFeed').textContent = f.classList.contains('collapsed') ? 'Mostrar' : 'Ocultar';
+      });
+      document.getElementById('filterBar').addEventListener('click', (e) => {
+        const btn = e.target.closest('.filter-pill');
+        if (!btn) return;
+        ui.filter = btn.dataset.filter || 'all';
+        document.querySelectorAll('.filter-pill').forEach((n) => n.classList.toggle('active', n === btn));
+        renderChrome();
+      });
+
+      const runOrder = () => {
+        const val = document.getElementById('orderInput').value;
+        const steps = planOrderDemo(val);
+        const box = document.getElementById('demoPlan');
+        if (!steps) { box.classList.remove('visible'); return; }
+        box.innerHTML = '<div class="demo-tag">DEMO LOCAL · NÃO GRAVA / SEM API DE IA</div>';
+        for (const [who, what] of steps) {
+          const row = document.createElement('div');
+          row.className = 'demo-step';
+          row.innerHTML = `<span><strong>${who}</strong></span><span>${what}</span>`;
+          box.appendChild(row);
+        }
+        box.classList.add('visible');
+      };
+      document.getElementById('btnPlanOrder').addEventListener('click', runOrder);
+      document.getElementById('orderInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runOrder(); });
+
+      if (window.museCasa && typeof window.museCasa.getSnapshot === 'function') {
+        const initial = await window.museCasa.getSnapshot();
+        applySnapshot(initial);
+        if (typeof window.museCasa.subscribe === 'function') {
+          window.museCasa.subscribe((update) => {
+            if (update && update.snapshot) applySnapshot(update.snapshot);
+          });
+        }
+      }
+
+      requestAnimationFrame(animLoop);
+    }
+
+    boot();
+  </script>
+</body>
+</html>

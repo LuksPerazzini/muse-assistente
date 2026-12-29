@@ -379,3 +379,85 @@ test('Pipeline Fatia 1C (contrato snapshot + LivePipelineReadAdapter sem rede): 
   assert.equal(snapDeg.generatedAt, '2026-12-29T12:00:30.000Z');
   assert.equal(snapDeg.items[0].etapa, 'revisao');
 });
+
+test('Casa-1: adaptador compartilhado (Painel + Casa = 1 request/ciclo), derivação etapa->status e demo local da gerente', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { LivePipelineReadAdapter } = require('../lib/pipeline/live-adapter.js');
+  const { deriveCasaState, deriveItemStatus, planManagerOrderDemo } = require('../lib/casa/model.js');
+
+  // 1) Contrato de segurança da Casa
+  const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
+  const casaPreload = fs.readFileSync(path.join(__dirname, '..', 'casa-preload.js'), 'utf8');
+  assert.match(casaHtml, /connect-src 'none'/);
+  assert.equal(/PIPELINE_READ_TOKEN|SNAPSHOT_URL|fetch\(/i.test(casaPreload), false);
+
+  // 2) Dois assinantes (Painel + Casa) compartilham 1 único timer -> 1 request por ciclo
+  let fetches = 0;
+  const shared = new LivePipelineReadAdapter({
+    snapshotUrl: 'https://staging.example.invalid/functions/v1/pipeline-writer/pipeline/snapshot',
+    readToken: 'token-compartilhado-nunca-exposto-1234',
+    pollIntervalMs: 1000,
+    fetchImpl: async () => {
+      fetches += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, generated_at: '2026-12-29T12:00:00.000Z', source: 'staging', items: [], reserve: [], events: [] })
+      };
+    }
+  });
+  let panelUpdates = 0;
+  let casaUpdates = 0;
+  const unsubPanel = shared.subscribe(() => { panelUpdates += 1; }, { pollIntervalMs: 1000 });
+  const unsubCasa = shared.subscribe(() => { casaUpdates += 1; }, { pollIntervalMs: 1000 });
+  assert.equal(shared.getSubscriberCount(), 2);
+  await new Promise((r) => setTimeout(r, 1150));
+  assert.equal(fetches, 1, 'Painel + Casa juntos devem fazer exatamente 1 request por ciclo');
+  assert.equal(panelUpdates, 1);
+  assert.equal(casaUpdates, 1);
+  unsubPanel();
+  assert.equal(shared.isPolling(), true, 'Polling deve continuar enquanto a Casa ainda estiver aberta');
+  unsubCasa();
+  assert.equal(shared.isPolling(), false, 'Polling deve parar quando a última janela fechar');
+
+  // 3) Derivação etapa -> status (sem inventar trabalho ou bloqueio)
+  const now = new Date('2026-12-29T12:00:00.000Z');
+  assert.equal(deriveItemStatus({ etapa: 'montagem', emCurso: true }, now.getTime()), 'working');
+  assert.equal(deriveItemStatus({ etapa: 'montagem', emCurso: false }, now.getTime()), 'idle');
+  assert.equal(deriveItemStatus({ etapa: 'aprovacao_lucas', emCurso: false }, now.getTime()), 'awaiting-approval');
+  assert.equal(deriveItemStatus({ etapa: 'agendado', emCurso: false }, now.getTime()), 'idle');
+  assert.equal(deriveItemStatus({ etapa: 'publicado', publicadoEm: '2026-12-29T11:15:00.000Z' }, now.getTime()), 'done');
+  assert.equal(deriveItemStatus({ etapa: 'publicado', publicadoEm: '2026-12-28T09:00:00.000Z' }, now.getTime()), 'idle');
+
+  const casaState = deriveCasaState({
+    items: [
+      { id: 't1', canal: 'tiktok_dentroem3d', tema: '#25 Chuveiro', etapa: 'montagem', emCurso: true },
+      { id: 'i1', canal: 'instagram_futureaihub1', tema: 'Reel aprovacao', etapa: 'aprovacao_lucas', emCurso: false }
+    ],
+    reserves: [{ canal: 'tiktok_dentroem3d', postsAgendados: 6, garantidoAte: '2027-01-03' }],
+    minimumReserve: { diasDeReserva: 6, alertLevel: 'ok' },
+    activity: []
+  }, { nowDate: now, officeOpen: true });
+
+  const bento = casaState.agents.find((a) => a.id === 'bento');
+  const sofia = casaState.agents.find((a) => a.id === 'sofia');
+  const muse = casaState.agents.find((a) => a.id === 'muse');
+  const capitu = casaState.agents.find((a) => a.id === 'capitu');
+  assert.equal(bento.status, 'working');
+  assert.equal(bento.currentRoomId, 'estudio_tiktok');
+  assert.equal(sofia.status, 'awaiting-approval');
+  assert.equal(sofia.raisedHand, true);
+  assert.equal(muse.status, 'awaiting-approval');
+  assert.equal(capitu.status, 'idle');
+
+  const closed = deriveCasaState({ items: [], reserves: [], activity: [] }, { nowDate: now, officeOpen: false });
+  assert.equal(closed.counts.online, 0);
+
+  // 4) Caixa de pedido da gerente: demo local determinística
+  const plan = planManagerOrderDemo('Preparar vídeo TikTok e reel Instagram');
+  assert.equal(plan.demoOnly, true);
+  assert.ok(plan.tasks.some((t) => t.agentId === 'nina'));
+  assert.ok(plan.tasks.some((t) => t.agentId === 'sofia'));
+  assert.ok(plan.tasks.some((t) => t.agentId === 'muse'));
+});

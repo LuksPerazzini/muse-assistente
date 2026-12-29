@@ -45,8 +45,12 @@ const { LivePipelineReadAdapter, DEFAULT_POLL_INTERVAL_MS } = require('./lib/pip
 const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
 const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
 const PIPELINE_HTML_URL = pathToFileURL(path.resolve(__dirname, 'pipeline.html')).href.toLowerCase();
+const CASA_HTML_URL = pathToFileURL(path.resolve(__dirname, 'casa.html')).href.toLowerCase();
 const PIPELINE_LIVE_ENABLED = process.env.MUSE_PIPELINE_LIVE === '1' || process.argv.includes('--pipeline-live');
+const CASA_LIVE_ENABLED = process.env.MUSE_CASA_LIVE === '1' || process.argv.includes('--casa-live');
 const PIPELINE_PHASE0_ENABLED = process.env.MUSE_PIPELINE_PHASE0 === '1' || process.argv.includes('--pipeline-phase0') || PIPELINE_LIVE_ENABLED;
+const CASA_PHASE0_ENABLED = process.env.MUSE_CASA_PHASE0 === '1' || process.argv.includes('--casa-phase0') || CASA_LIVE_ENABLED;
+const SHARED_LIVE_ENABLED = PIPELINE_LIVE_ENABLED || CASA_LIVE_ENABLED;
 
 function isAuthorizedIpcSender(channel, event) {
   if (!event || !event.sender) return false;
@@ -62,6 +66,9 @@ function isAuthorizedIpcSender(channel, event) {
   }
   if (channel.startsWith('pipeline:')) {
     return Boolean(PIPELINE_PHASE0_ENABLED && pipelineWindow && !pipelineWindow.isDestroyed() && event.sender === pipelineWindow.webContents && frameUrl === PIPELINE_HTML_URL);
+  }
+  if (channel.startsWith('casa:')) {
+    return Boolean(CASA_PHASE0_ENABLED && casaWindow && !casaWindow.isDestroyed() && event.sender === casaWindow.webContents && frameUrl === CASA_HTML_URL);
   }
   return false;
 }
@@ -193,8 +200,11 @@ const AUTO_PHRASES = {
 let mainWindow = null;
 let drawerWindow = null;
 let pipelineWindow = null;
+let casaWindow = null;
 let pipelineUnsubscribe = null;
-const pipelineReadAdapter = PIPELINE_LIVE_ENABLED
+let casaUnsubscribe = null;
+// Adaptador único compartilhado no processo main entre Painel-esteira e Casa dos Canais (1 request/30s)
+const pipelineReadAdapter = SHARED_LIVE_ENABLED
   ? new LivePipelineReadAdapter({
       snapshotUrl: process.env.MUSE_PIPELINE_SNAPSHOT_URL || '',
       readToken: process.env.MUSE_PIPELINE_READ_TOKEN || '',
@@ -965,6 +975,12 @@ function rebuildTrayMenu(stateNow = currentState) {
         : '📺 Esteira dos canais (Fase 0 · Leitura)',
       click: () => openPipelineWindow()
     }] : []),
+    ...(CASA_PHASE0_ENABLED ? [{
+      label: CASA_LIVE_ENABLED
+        ? '🏠 Casa dos Canais (Ao vivo · Staging)'
+        : '🏠 Casa dos Canais (Fixture)',
+      click: () => openCasaWindow()
+    }] : []),
     {
       label: '☀️ Briefing do Dia',
       click: () => {
@@ -1430,6 +1446,78 @@ ipcMain.handle('pipeline:get-snapshot', async () => {
 ipcMain.handle('pipeline:close', () => {
   if (pipelineWindow && !pipelineWindow.isDestroyed()) {
     pipelineWindow.close();
+  }
+  return true;
+});
+
+function stopCasaPolling() {
+  if (typeof casaUnsubscribe === 'function') {
+    try { casaUnsubscribe(); } catch {}
+    casaUnsubscribe = null;
+  }
+}
+
+function openCasaWindow() {
+  if (!CASA_PHASE0_ENABLED) return null;
+  if (casaWindow && !casaWindow.isDestroyed()) {
+    if (casaWindow.isMinimized()) casaWindow.restore();
+    casaWindow.show();
+    casaWindow.focus();
+    return casaWindow;
+  }
+  casaWindow = new BrowserWindow({
+    title: CASA_LIVE_ENABLED
+      ? 'Casa dos Canais — Muse Assistente (Ao vivo · Staging)'
+      : 'Casa dos Canais — Muse Assistente (Fixture)',
+    icon: LOGO_PATH,
+    width: 1400,
+    height: 860,
+    minWidth: 1120,
+    minHeight: 700,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#0a0f1a',
+    webPreferences: {
+      preload: path.join(__dirname, 'casa-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  });
+
+  casaWindow.setMenu(null);
+  const casaHtmlPath = path.join(__dirname, 'casa.html');
+  hardenBrowserWindow(casaWindow, casaHtmlPath);
+  casaWindow.loadFile(casaHtmlPath);
+  casaWindow.once('ready-to-show', () => {
+    if (casaWindow && !casaWindow.isDestroyed()) {
+      casaWindow.show();
+      casaWindow.focus();
+    }
+  });
+  if (SHARED_LIVE_ENABLED && typeof pipelineReadAdapter.subscribe === 'function') {
+    stopCasaPolling();
+    casaUnsubscribe = pipelineReadAdapter.subscribe((update) => {
+      if (casaWindow && !casaWindow.isDestroyed()) {
+        casaWindow.webContents.send('casa:update', update);
+      }
+    });
+  }
+  casaWindow.on('closed', () => {
+    stopCasaPolling();
+    casaWindow = null;
+  });
+  return casaWindow;
+}
+
+ipcMain.handle('casa:get-snapshot', async () => {
+  return pipelineReadAdapter.getSnapshot();
+});
+
+ipcMain.handle('casa:close', () => {
+  if (casaWindow && !casaWindow.isDestroyed()) {
+    casaWindow.close();
   }
   return true;
 });
@@ -3045,6 +3133,9 @@ app.whenReady().then(() => {
   if (PIPELINE_PHASE0_ENABLED) {
     openPipelineWindow();
   }
+  if (CASA_PHASE0_ENABLED) {
+    openCasaWindow();
+  }
   startStateSync();
   startSystemMonitor();
   startActivityBrain();
@@ -3060,6 +3151,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   isQuitting = true;
   stopPipelinePolling();
+  stopCasaPolling();
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (agentPollTimer) clearInterval(agentPollTimer);
