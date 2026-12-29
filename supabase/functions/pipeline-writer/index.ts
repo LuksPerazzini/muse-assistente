@@ -8,13 +8,15 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const SERVICE_NAME = 'pipeline-writer';
-const SERVICE_VERSION = '1c.1';
+const SERVICE_VERSION = '1e.1';
 const SNAPSHOT_EVENTS_LIMIT = 50;
 
 const VALID_CHANNELS = new Set([
   'tiktok_dentroem3d',
   'instagram_futureaihub1',
-  'youtube_horizonte_codigo'
+  'youtube_horizonte_codigo',
+  'youtube_horizonte_secreto',
+  'youtube_codigo_mental'
 ]);
 
 const VALID_STAGES = new Set([

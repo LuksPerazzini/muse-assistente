@@ -545,3 +545,68 @@ test('Pipeline Fatia 1D (reporter + CLI sem rede): IDs determinísticos, dedup_k
   assert.equal(parsed.payload.dedup_key, 'tt-20261229-26:publicado:20261229');
   assert.equal(stdout.includes('token-cli-nao-pode-aparecer'), false);
 });
+
+test('Pipeline Fatia 1E (coletor YouTube, fixture 28/12-03/01, CLI dry-run, Casa e migration): 10/10 itens, 2 reservas, Chronik recusado', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const {
+    buildYouTubeItemId,
+    buildWeeklyPayloads,
+    collectYouTubeWeeklySummary
+  } = require('../lib/pipeline/youtube-collector.js');
+  const { deriveCasaState } = require('../lib/casa/model.js');
+
+  const weekFile = path.join(__dirname, '..', 'lib', 'pipeline', 'youtube-week-2026-12-28.json');
+  const weekEntries = JSON.parse(fs.readFileSync(weekFile, 'utf8'));
+  assert.equal(weekEntries.length, 10);
+
+  // 1) Payloads da semana real 28/12-03/01: 6 Horizonte Secreto + 4 Código Mental, ambos garantido_ate 2027-01-03
+  assert.equal(buildYouTubeItemId('youtube_horizonte_secreto', '2026-12-28T20:30:00-03:00', 'Short 28/12'), 'yt-hs-20261228-short-28-12');
+  assert.equal(buildYouTubeItemId('youtube_codigo_mental', '2026-12-29T19:30:00-03:00', 'Short 29/12'), 'yt-cm-20261229-short-29-12');
+
+  const built = buildWeeklyPayloads(weekEntries, { fonte: 'coletor:youtube' });
+  assert.equal(built.ok, true);
+  assert.equal(built.items.length, 10);
+  assert.equal(built.reserves.length, 2);
+  const hsRes = built.reserves.find((r) => r.canal === 'youtube_horizonte_secreto');
+  const cmRes = built.reserves.find((r) => r.canal === 'youtube_codigo_mental');
+  assert.equal(hsRes.posts_agendados, 6);
+  assert.equal(hsRes.garantido_ate, '2027-01-03');
+  assert.equal(cmRes.posts_agendados, 4);
+  assert.equal(cmRes.garantido_ate, '2027-01-03');
+
+  // 2) Chronik der Stille ou canal desconhecido é recusado sem enviar nada
+  const badRes = await collectYouTubeWeeklySummary([
+    { canal: 'chronik_der_stille', titulo: 'X', formato: 'longo', agendado_para: '2026-12-29T19:00:00-03:00', status: 'agendado' }
+  ], { dryRun: true });
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.erro, /Canal não permitido/);
+
+  // 3) CLI --dry-run imprime 10 itens e 2 reservas sem precisar de token
+  const cliPath = path.join(__dirname, '..', 'scripts', 'youtube-collect.js');
+  const out = execFileSync(process.execPath, [cliPath, '--file', weekFile, '--dry-run'], { encoding: 'utf8' });
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.counts.items, 10);
+  assert.equal(parsed.counts.reserves, 2);
+
+  // 4) Casa mapeia youtube_horizonte_secreto e youtube_codigo_mental para a Biblioteca YouTube (Helena/Caio/Greta)
+  const casa = deriveCasaState({
+    items: [
+      { id: 'yt-1', canal: 'youtube_horizonte_secreto', tema: 'Short 28/12', etapa: 'roteiro', emCurso: true },
+      { id: 'yt-2', canal: 'youtube_codigo_mental', tema: 'Longo 03/01', etapa: 'aprovacao_lucas', emCurso: false }
+    ],
+    reserves: [],
+    activity: []
+  }, { nowDate: new Date('2026-12-29T12:00:00.000Z'), officeOpen: true });
+  assert.equal(casa.agents.find((a) => a.id === 'helena').status, 'working');
+  assert.equal(casa.agents.find((a) => a.id === 'greta').status, 'awaiting-approval');
+
+  // 5) Contrato SQL da migration 1E
+  const migSql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', '20261229_pipeline_fase1e_youtube_channels.sql'), 'utf8');
+  assert.match(migSql, /youtube_horizonte_secreto/);
+  assert.match(migSql, /youtube_codigo_mental/);
+  assert.equal(migSql.includes('chronik'), false);
+});

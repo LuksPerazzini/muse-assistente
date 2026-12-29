@@ -347,8 +347,14 @@
     const CHANNEL_COLORS = {
       tiktok_dentroem3d: '#2dd4bf',
       instagram_futureaihub1: '#f472b6',
-      youtube_horizonte_codigo: '#f87171'
+      youtube_horizonte_codigo: '#f87171',
+      youtube_horizonte_secreto: '#f87171',
+      youtube_codigo_mental: '#fb923c'
     };
+    const YOUTUBE_SET = new Set(['youtube_horizonte_codigo', 'youtube_horizonte_secreto', 'youtube_codigo_mental']);
+    function matchChan(agentCh, itemCh) {
+      return Boolean(agentCh && itemCh && (agentCh === itemCh || (agentCh === 'youtube_horizonte_codigo' && YOUTUBE_SET.has(itemCh))));
+    }
 
     const ui = {
       snapshot: null,
@@ -451,7 +457,7 @@
             taskLabel = 'Aguardando movimentação';
           }
         } else if (def.channel) {
-          const chItems = items.filter((it) => it && it.canal === def.channel);
+          const chItems = items.filter((it) => it && matchChan(def.channel, it.canal));
           const pref = Array.isArray(def.stages) ? chItems.filter((it) => def.stages.includes(it.etapa)) : chItems;
           let best = null;
           let bestSt = 'idle';

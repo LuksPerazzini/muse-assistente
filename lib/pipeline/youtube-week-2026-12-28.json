@@ -1,0 +1,72 @@
+[
+  {
+    "canal": "youtube_horizonte_secreto",
+    "titulo": "Short 28/12",
+    "formato": "short",
+    "agendado_para": "2026-12-28T20:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_horizonte_secreto",
+    "titulo": "Longo 30/12",
+    "formato": "longo",
+    "agendado_para": "2026-12-30T19:00:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_horizonte_secreto",
+    "titulo": "Short 30/12",
+    "formato": "short",
+    "agendado_para": "2026-12-30T20:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_horizonte_secreto",
+    "titulo": "Short 01/01",
+    "formato": "short",
+    "agendado_para": "2027-01-01T20:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_horizonte_secreto",
+    "titulo": "Longo 02/01",
+    "formato": "longo",
+    "agendado_para": "2027-01-02T19:00:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_horizonte_secreto",
+    "titulo": "Short 03/01",
+    "formato": "short",
+    "agendado_para": "2027-01-03T20:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_codigo_mental",
+    "titulo": "Short 29/12",
+    "formato": "short",
+    "agendado_para": "2026-12-29T19:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_codigo_mental",
+    "titulo": "Short 31/12",
+    "formato": "short",
+    "agendado_para": "2026-12-31T19:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_codigo_mental",
+    "titulo": "Short 02/01",
+    "formato": "short",
+    "agendado_para": "2027-01-02T19:30:00-03:00",
+    "status": "agendado"
+  },
+  {
+    "canal": "youtube_codigo_mental",
+    "titulo": "Longo 03/01",
+    "formato": "longo",
+    "agendado_para": "2027-01-03T18:00:00-03:00",
+    "status": "agendado"
+  }
+]
