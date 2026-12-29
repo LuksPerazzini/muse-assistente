@@ -197,3 +197,29 @@ test('Pipeline Fase 0.1: coerência reserva × agenda 28/12–02/01 para TikTok 
   assert.equal(igReels, 4);
   assert.equal(igCarousels, 2);
 });
+
+test('Pipeline Fatia 1A (contrato SQL): PK/FK composta, RLS SELECT-only, RPCs service_role e índice de polling', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const migrationPath = path.join(__dirname, '..', 'supabase', 'migrations', '20261229_pipeline_fase1a_tables.sql');
+  const validationPath = path.join(__dirname, '..', 'supabase', 'tests', 'pipeline_fase1a_validation.sql');
+
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  const valSql = fs.readFileSync(validationPath, 'utf8');
+
+  assert.match(sql, /PRIMARY KEY \(user_id, id\)/);
+  assert.match(sql, /FOREIGN KEY \(user_id, item_id\)\s+REFERENCES public\.pipeline_items\(user_id, id\)\s+ON DELETE CASCADE/);
+  assert.match(sql, /PRIMARY KEY \(user_id, canal\)/);
+  assert.match(sql, /idx_pipeline_events_user_ocorreu\s+ON public\.pipeline_events \(user_id, ocorreu_em DESC\)/);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.pipeline_items FROM PUBLIC, anon, authenticated/);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.pipeline_events FROM PUBLIC, anon, authenticated/);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.channel_reserve FROM PUBLIC, anon, authenticated/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.pipeline_upsert_item\(/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.pipeline_transition\(/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.pipeline_upsert_reserve\(/);
+  assert.match(sql, /SET search_path = ''/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.pipeline_upsert_item[\s\S]*TO service_role/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.pipeline_transition[\s\S]*TO service_role/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.pipeline_upsert_reserve[\s\S]*TO service_role/);
+  assert.match(valSql, /ROLLBACK;/);
+});
