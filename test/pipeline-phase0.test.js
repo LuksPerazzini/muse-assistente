@@ -461,3 +461,87 @@ test('Casa-1: adaptador compartilhado (Painel + Casa = 1 request/ciclo), deriva�
   assert.ok(plan.tasks.some((t) => t.agentId === 'sofia'));
   assert.ok(plan.tasks.some((t) => t.agentId === 'muse'));
 });
+
+test('Pipeline Fatia 1D (reporter + CLI sem rede): IDs determinísticos, dedup_key, timeout, 4xx sem retry, 1 retry de rede e dry-run', async () => {
+  const { execFileSync } = require('node:child_process');
+  const path = require('node:path');
+  const {
+    PipelineReporter,
+    buildTikTokItemId,
+    buildInstagramItemId,
+    buildDedupKey
+  } = require('../lib/pipeline/reporter.js');
+
+  // 1) IDs determinísticos e dedup_key
+  assert.equal(buildTikTokItemId('2026-12-29', 26), 'tt-20261229-26');
+  assert.equal(buildInstagramItemId('2026-12-29', 'Agente Local sem Nuvem!'), 'ig-20261229-agente-local-sem-nuvem');
+  assert.equal(buildDedupKey('tt-20261229-26', 'publicado', '2026-12-29'), 'tt-20261229-26:publicado:20261229');
+
+  // 2) 4xx NUNCA faz retry e nunca lança exceção nem vaza token
+  let calls4xx = 0;
+  const rep4xx = new PipelineReporter({
+    baseUrl: 'https://staging.example.invalid/functions/v1/pipeline-writer',
+    writerToken: 'segredo-escrita-nao-pode-vazar-9999',
+    fetchImpl: async () => {
+      calls4xx += 1;
+      return { ok: false, status: 401, json: async () => ({ ok: false, error: 'Unauthorized.' }) };
+    }
+  });
+  const res4xx = await rep4xx.upsertReserve({ canal: 'tiktok_dentroem3d', posts_agendados: 6, garantido_ate: '2027-01-03', fonte: 'rotina:tiktok' });
+  assert.equal(res4xx.ok, false);
+  assert.equal(res4xx.status, 401);
+  assert.equal(calls4xx, 1, '4xx não pode fazer retry');
+  assert.equal(JSON.stringify(res4xx).includes('segredo-escrita-nao-pode-vazar-9999'), false);
+
+  // 3) Erro de rede faz no máximo 1 retry (total 2 tentativas) e retorna ok:false sem lançar
+  let netCalls = 0;
+  const repNet = new PipelineReporter({
+    baseUrl: 'https://staging.example.invalid/functions/v1/pipeline-writer',
+    writerToken: 'segredo-escrita-nao-pode-vazar-9999',
+    fetchImpl: async () => {
+      netCalls += 1;
+      throw new Error('ECONNRESET');
+    }
+  });
+  const resNet = await repNet.transition({ item_id: 'tt-20261229-26', dedup_key: 'tt-20261229-26:publicado:20261229', para_etapa: 'publicado', ator: 'Rotina TikTok', fonte: 'rotina:tiktok' });
+  assert.equal(resNet.ok, false);
+  assert.equal(netCalls, 2, 'Erro de rede deve tentar 1 + 1 retry');
+
+  // 4) Timeout curto aborta e retorna ok:false sem travar
+  const repTimeout = new PipelineReporter({
+    baseUrl: 'https://staging.example.invalid/functions/v1/pipeline-writer',
+    writerToken: 'segredo-escrita-nao-pode-vazar-9999',
+    timeoutMs: 220,
+    maxNetworkRetries: 0,
+    fetchImpl: (_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    })
+  });
+  const t0 = Date.now();
+  const resTimeout = await repTimeout.upsertItem({ id: 'tt-20261229-26', canal: 'tiktok_dentroem3d', tema: 'X', formato: 'V', etapa: 'agendado', agente_responsavel: 'Rotina TikTok', fonte: 'rotina:tiktok' });
+  const elapsed = Date.now() - t0;
+  assert.equal(resTimeout.ok, false);
+  assert.match(resTimeout.erro, /Timeout/);
+  assert.ok(elapsed < 1500, `Timeout demorou demais: ${elapsed}ms`);
+
+  // 5) CLI --dry-run imprime payload sem enviar e sem token
+  const cliPath = path.join(__dirname, '..', 'scripts', 'pipeline-report.js');
+  const stdout = execFileSync(process.execPath, [
+    cliPath, 'transition', '--dry-run',
+    '--item-id', 'tt-20261229-26',
+    '--para-etapa', 'publicado',
+    '--date', '2026-12-29',
+    '--ator', 'Rotina TikTok',
+    '--fonte', 'rotina:tiktok'
+  ], { encoding: 'utf8', env: { ...process.env, MUSE_PIPELINE_WRITER_TOKEN: 'token-cli-nao-pode-aparecer' } });
+  const parsed = JSON.parse(stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.route, 'POST /pipeline/transition');
+  assert.equal(parsed.payload.dedup_key, 'tt-20261229-26:publicado:20261229');
+  assert.equal(stdout.includes('token-cli-nao-pode-aparecer'), false);
+});
