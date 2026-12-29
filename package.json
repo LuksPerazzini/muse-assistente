@@ -46,6 +46,7 @@
       "lib/**/*",
       "monitor.ps1",
       "assets/base/**",
+      "assets/casa/**",
       "assets/music.mp4",
       "assets/dragged.mp4",
       "assets/inbox.mp4",

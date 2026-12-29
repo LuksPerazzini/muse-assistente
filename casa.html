@@ -144,9 +144,18 @@
     .agent-row:hover { background: var(--panel-hover); border-color: var(--border-strong); }
     .agent-row.selected { border-color: rgba(52, 211, 153, 0.65); background: rgba(52, 211, 153, 0.10); }
     .agent-avatar {
-      width: 24px; height: 24px; border-radius: 6px; flex-shrink: 0;
+      width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0;
       display: grid; place-items: center; font-size: 11px; font-weight: 800; color: #0a0f1a;
-      border: 1px solid rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background-color: rgba(15, 23, 42, 0.85);
+      overflow: hidden;
+      position: relative;
+    }
+    .agent-avatar-sprite {
+      width: 100%; height: 100%;
+      background-image: url('assets/casa/characters.png');
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
     }
     .agent-info { flex: 1; min-width: 0; }
     .agent-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
@@ -158,8 +167,9 @@
       border: 1px solid var(--border); color: var(--muted);
     }
     .status-chip.working { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.55); background: rgba(52, 211, 153, 0.16); }
+    .status-chip.queued { color: #bae6fd; border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.16); }
     .status-chip.awaiting-approval { color: #fde68a; border-color: rgba(251, 191, 36, 0.6); background: rgba(251, 191, 36, 0.18); }
-    .status-chip.done { color: #bae6fd; border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.16); }
+    .status-chip.done { color: #bbf7d0; border-color: rgba(74, 222, 128, 0.55); background: rgba(74, 222, 128, 0.16); }
     .status-chip.off-duty { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.12); }
 
     /* Inspector */
@@ -223,6 +233,7 @@
       <div class="topbar-mid kpi-strip">
         <div class="kpi"><strong id="kpiOnline">0</strong><span>online</span></div>
         <div class="kpi work"><strong id="kpiWorking">0</strong><span>trabalhando</span></div>
+        <div class="kpi"><strong id="kpiQueued" style="color:#7dd3fc;">0</strong><span>na fila</span></div>
         <div class="kpi warn"><strong id="kpiApproval">0</strong><span>esperando ok</span></div>
       </div>
       <div class="topbar-right">
@@ -270,6 +281,7 @@
           <div class="filters" id="filterBar">
             <button class="filter-pill active" data-filter="all" type="button">Todos</button>
             <button class="filter-pill" data-filter="working" type="button">Trabalhando</button>
+            <button class="filter-pill" data-filter="queued" type="button">Na fila</button>
             <button class="filter-pill" data-filter="awaiting-approval" type="button">Esperando ok</button>
             <button class="filter-pill" data-filter="idle" type="button">Idle</button>
             <button class="filter-pill" data-filter="done" type="button">Concluído</button>
@@ -356,6 +368,44 @@
       return Boolean(agentCh && itemCh && (agentCh === itemCh || (agentCh === 'youtube_horizonte_codigo' && YOUTUBE_SET.has(itemCh))));
     }
 
+    const TIMEZONE_BR = 'America/Sao_Paulo';
+
+    // Sprites originais gerados (assets/casa/manifest.json)
+    const CHAR_ROW_INDEX = {
+      muse: 0, nina: 1, bento: 2, helena: 3, caio: 4,
+      greta: 5, ivo: 6, livia: 7, sofia: 8, capitu: 9,
+      enzo: 10, yuri: 11, teo: 12, vera: 13
+    };
+    const CHAR_POSE_INDEX = { idle: 0, walk1: 1, walk2: 2, work: 3, raise: 4 };
+    const PROP_CELLS = {
+      desk:       { x: 0,   y: 0,   w: 128, h: 128 },
+      chair:      { x: 128, y: 0,   w: 128, h: 128 },
+      bookshelf:  { x: 256, y: 0,   w: 128, h: 128 },
+      sofa:       { x: 384, y: 0,   w: 128, h: 128 },
+      coffee:     { x: 512, y: 0,   w: 128, h: 128 },
+      fridge:     { x: 0,   y: 128, w: 128, h: 128 },
+      plant:      { x: 128, y: 128, w: 128, h: 128 },
+      kanban:     { x: 256, y: 128, w: 128, h: 128 },
+      server:     { x: 384, y: 128, w: 128, h: 128 },
+      studio_kit: { x: 512, y: 128, w: 128, h: 128 },
+      vault:      { x: 0,   y: 256, w: 128, h: 128 },
+      car:        { x: 128, y: 256, w: 128, h: 128 },
+      workbench:  { x: 256, y: 256, w: 128, h: 128 },
+      pond:       { x: 384, y: 256, w: 128, h: 128 },
+      reception:  { x: 512, y: 256, w: 128, h: 128 }
+    };
+
+    const sprites = {
+      chars: new Image(),
+      props: new Image(),
+      charsReady: false,
+      propsReady: false
+    };
+    sprites.chars.onload = () => { sprites.charsReady = true; renderCanvas(); };
+    sprites.props.onload = () => { sprites.propsReady = true; renderCanvas(); };
+    sprites.chars.src = 'assets/casa/characters.png';
+    sprites.props.src = 'assets/casa/props.png';
+
     const ui = {
       snapshot: null,
       derived: null,
@@ -365,12 +415,33 @@
       zoom: 1,
       selected: null, // { type: 'agent'|'room', id }
       animPos: {},    // agentId -> { x, y }
-      tick: 0
+      tick: 0,
+      rafId: null,
+      unsub: null
     };
 
     function parseMs(iso) {
       const m = Date.parse(iso || '');
       return Number.isFinite(m) ? m : null;
+    }
+
+    function formatDateTimeBrTz(iso) {
+      const ms = parseMs(iso);
+      if (ms === null) return '—';
+      try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: TIMEZONE_BR,
+          year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }).formatToParts(new Date(ms));
+        const y = parts.find((p) => p.type === 'year')?.value;
+        const mo = parts.find((p) => p.type === 'month')?.value;
+        const d = parts.find((p) => p.type === 'day')?.value;
+        const hh = parts.find((p) => p.type === 'hour')?.value;
+        const mm = parts.find((p) => p.type === 'minute')?.value;
+        if (y && mo && d && hh && mm) return `${d}/${mo}/${y} ${hh}:${mm}`;
+      } catch {}
+      return String(iso);
     }
 
     function formatRelAge(iso) {
@@ -386,7 +457,7 @@
     function deriveItemStatus(item, nowMs) {
       if (!item) return 'idle';
       if (item.etapa === 'aprovacao_lucas') return 'awaiting-approval';
-      if (PRODUCTION_STAGES.has(item.etapa)) return item.emCurso ? 'working' : 'idle';
+      if (PRODUCTION_STAGES.has(item.etapa)) return item.emCurso ? 'working' : 'queued';
       if (item.etapa === 'agendado') return 'idle';
       if (item.etapa === 'publicado') {
         const pubMs = parseMs(item.publicadoEm || item.atualizadoEm);
@@ -396,7 +467,7 @@
     }
 
     function statusPrio(s) {
-      return s === 'awaiting-approval' ? 4 : s === 'working' ? 3 : s === 'done' ? 2 : 1;
+      return s === 'awaiting-approval' ? 5 : s === 'working' ? 4 : s === 'queued' ? 3 : s === 'done' ? 2 : 1;
     }
 
     function deriveState(snapshot) {
@@ -465,21 +536,22 @@
             const st = deriveItemStatus(it, nowMs);
             if (!best || statusPrio(st) > statusPrio(bestSt)) { best = it; bestSt = st; }
           }
-          if (best && bestSt !== 'idle') {
+          if (best && bestSt === 'queued') {
+            status = 'queued';
+            taskLabel = `Na fila (${best.etapa}): ${best.tema || best.id}`;
+            itemId = best.id;
+          } else if (best && bestSt !== 'idle') {
             status = bestSt;
             taskLabel = best.tema || best.id;
-            itemId = best.id;
-          } else if (best && PRODUCTION_STAGES.has(best.etapa)) {
-            taskLabel = `Aguardando (${best.etapa}): ${best.tema}`;
             itemId = best.id;
           }
         } else {
           taskLabel = 'Fora da esteira ativa';
         }
 
-        const active = status === 'working' || status === 'awaiting-approval' || status === 'done';
-        const currentRoomId = active ? def.roomId : def.restRoom;
-        const target = active ? def.desk : def.rest;
+        const staysInWorkRoom = status === 'working' || status === 'awaiting-approval' || status === 'queued' || status === 'done';
+        const currentRoomId = staysInWorkRoom ? def.roomId : def.restRoom;
+        const target = staysInWorkRoom ? def.desk : def.rest;
         return { ...def, status, currentRoomId, taskLabel, itemId, raisedHand: status === 'awaiting-approval', targetX: target[0], targetY: target[1] };
       });
 
@@ -494,6 +566,7 @@
         counts: {
           online: ui.officeOpen ? agents.length : 0,
           working: agents.filter((a) => a.status === 'working').length,
+          queued: agents.filter((a) => a.status === 'queued').length,
           awaitingApproval: agents.filter((a) => a.status === 'awaiting-approval').length
         }
       };
@@ -525,6 +598,7 @@
 
     function statusLabel(st) {
       if (st === 'working') return 'Trabalhando';
+      if (st === 'queued') return 'Na fila';
       if (st === 'awaiting-approval') return 'Esperando ok';
       if (st === 'done') return 'Concluído';
       if (st === 'off-duty') return 'Off';
@@ -556,7 +630,7 @@
 
       const staleB = document.getElementById('staleBanner');
       if (snap.staleness && snap.staleness.stale && !(isLive && snap.degraded && !snap.generatedAt)) {
-        document.getElementById('staleText').textContent = `Fonte desatualizada (> 30h) desde ${snap.sourceUpdatedAt || '—'}`;
+        document.getElementById('staleText').textContent = `Fonte desatualizada (> 30h) desde ${formatDateTimeBrTz(snap.sourceUpdatedAt)}`;
         staleB.classList.add('visible');
       } else {
         staleB.classList.remove('visible');
@@ -565,6 +639,7 @@
       if (!der) return;
       document.getElementById('kpiOnline').textContent = der.counts.online;
       document.getElementById('kpiWorking').textContent = der.counts.working;
+      document.getElementById('kpiQueued').textContent = der.counts.queued;
       document.getElementById('kpiApproval').textContent = der.counts.awaitingApproval;
 
       // Precisa de você
@@ -600,8 +675,19 @@
         row.className = `agent-row${ui.selected && ui.selected.type === 'agent' && ui.selected.id === ag.id ? ' selected' : ''}`;
         const av = document.createElement('div');
         av.className = 'agent-avatar';
-        av.style.background = ag.outfit;
-        av.textContent = ag.name.slice(0, 2).toUpperCase();
+        av.style.borderColor = ag.outfit;
+        const rowIndex = CHAR_ROW_INDEX[ag.id];
+        if (typeof rowIndex === 'number') {
+          const sp = document.createElement('div');
+          sp.className = 'agent-avatar-sprite';
+          // Escala 28px de retrato recortado da célula 64x64 (folha 320x896 -> 140x392)
+          sp.style.backgroundSize = '140px 392px';
+          sp.style.backgroundPosition = `0px -${rowIndex * 28}px`;
+          av.appendChild(sp);
+        } else {
+          av.style.background = ag.outfit;
+          av.textContent = ag.name.slice(0, 2).toUpperCase();
+        }
 
         const info = document.createElement('div');
         info.className = 'agent-info';
@@ -791,12 +877,12 @@
         }
       } else if (floor === 'grass') {
         pxRect(x, y, w, h, '#6ca956');
-        // Lago azul pixelado
-        pxRect(x + 22, y + 66, 146, 98, '#38bdf8', '#0369a1');
-        pxRect(x + 32, y + 76, 126, 78, '#7dd3fc');
-        pxRect(x + 48, y + 92, 46, 10, '#bae6fd');
-        // Deck de madeira
-        pxRect(x + 68, y + 54, 54, 24, '#b47b48', '#451a03');
+        ctx.fillStyle = 'rgba(255,255,255,0.06)';
+        for (let gx = x + 12; gx < x + w - 12; gx += 28) {
+          for (let gy = y + 36; gy < y + h - 12; gy += 28) {
+            ctx.fillRect(gx, gy, 4, 4);
+          }
+        }
       } else if (floor === 'garage') {
         pxRect(x, y, w, h, '#94a3b8');
         ctx.strokeStyle = 'rgba(30,41,59,0.22)';
@@ -808,16 +894,33 @@
       }
     }
 
+    function drawProp(name, dx, dy, dw, dh) {
+      const cell = PROP_CELLS[name];
+      if (!cell || !sprites.propsReady) return false;
+      ctx.drawImage(
+        sprites.props,
+        cell.x, cell.y, cell.w, cell.h,
+        Math.round(dx), Math.round(dy), Math.round(dw), Math.round(dh)
+      );
+      return true;
+    }
+
     function drawDesk(x, y, w, lit) {
+      if (drawProp('desk', x, y - 16, Math.max(54, w), 54)) {
+        if (lit) {
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+          ctx.fillRect(Math.round(x + w * 0.25), Math.round(y - 10), Math.round(w * 0.42), 18);
+        }
+        return;
+      }
       pxRect(x, y, w, 24, '#8d5b34', '#26170b');
-      // Monitor
       pxRect(x + w / 2 - 12, y + 3, 24, 12, '#1e293b', '#0f172a');
       pxRect(x + w / 2 - 10, y + 5, 20, 8, lit ? '#38bdf8' : '#334155');
-      // Teclado
       pxRect(x + w / 2 - 9, y + 17, 18, 4, '#cbd5e1');
     }
 
     function drawPlant(x, y) {
+      if (drawProp('plant', x - 8, y - 12, 34, 34)) return;
       pxRect(x, y + 6, 12, 10, '#b45309', '#451a03');
       pxRect(x - 3, y - 2, 18, 10, '#16a34a', '#052e16');
       pxRect(x + 1, y - 6, 10, 6, '#22c55e');
@@ -834,83 +937,71 @@
       ctx.fillText(r.name, x + 13, y + 16);
 
       if (id === 'recepcao') {
-        pxRect(x + 26, y + 72, 98, 26, '#9a6337', '#26170b');
-        pxRect(x + 62, y + 76, 22, 12, lit ? '#38bdf8' : '#334155', '#0f172a');
-        pxRect(x + 22, y + 148, 36, 18, '#64748b', '#1e293b');
-        pxRect(x + 90, y + 148, 36, 18, '#64748b', '#1e293b');
-        drawPlant(x + 14, y + 40);
-        drawPlant(x + w - 26, y + 40);
+        if (!drawProp('reception', x + 22, y + 56, 106, 78)) {
+          pxRect(x + 26, y + 72, 98, 26, '#9a6337', '#26170b');
+        }
+        drawProp('chair', x + 22, y + 144, 34, 34);
+        drawProp('chair', x + 92, y + 144, 34, 34);
+        drawPlant(x + 14, y + 42);
+        drawPlant(x + w - 28, y + 42);
       } else if (id === 'hub') {
-        pxRect(x + 20, y + 60, w - 40, 115, 'rgba(52, 211, 153, 0.22)', 'rgba(16, 185, 129, 0.45)');
-        drawDesk(x + 42, y + 106, 80, lit);
-        pxRect(x + 124, y + 6, 28, 14, lit ? '#10b981' : '#334155', '#0f172a');
-        drawPlant(x + 14, y + 38);
+        pxRect(x + 18, y + 60, w - 36, 118, 'rgba(52, 211, 153, 0.16)', 'rgba(16, 185, 129, 0.42)');
+        drawProp('kanban', x + 46, y + 32, 74, 52);
+        drawProp('chair', x + 64, y + 138, 34, 34);
+        drawDesk(x + 44, y + 102, 76, lit);
+        pxRect(x + 128, y + 6, 28, 14, lit ? '#10b981' : '#334155', '#0f172a');
+        drawPlant(x + 14, y + 40);
       } else if (id === 'estudio_tiktok') {
-        pxRect(x + 18, y + 64, w - 36, 110, 'rgba(45, 212, 191, 0.18)');
-        drawDesk(x + 24, y + 114, 54, lit);
-        drawDesk(x + 92, y + 114, 54, lit);
-        // Ring light + microfone + placa REC
-        ctx.strokeStyle = lit ? '#fde047' : '#64748b';
-        ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(x + 84, y + 62, 10, 0, Math.PI * 2); ctx.stroke();
+        pxRect(x + 16, y + 64, w - 32, 112, 'rgba(45, 212, 191, 0.15)');
+        drawProp('studio_kit', x + 42, y + 34, 86, 66);
+        drawProp('chair', x + 32, y + 146, 32, 32);
+        drawProp('chair', x + 104, y + 146, 32, 32);
+        drawDesk(x + 20, y + 114, 58, lit);
+        drawDesk(x + 90, y + 114, 58, lit);
         pxRect(x + 132, y + 6, 28, 14, lit ? '#ef4444' : '#475569', '#0f172a');
         ctx.fillStyle = '#fff'; ctx.font = 'bold 8px sans-serif'; ctx.fillText('REC', x + 137, y + 16);
       } else if (id === 'biblioteca_youtube') {
-        // Estantes cheias de livros
-        for (let sx = x + 12; sx < x + w - 24; sx += 38) {
-          pxRect(sx, y + 32, 32, 24, '#78350f', '#26170b');
-          pxRect(sx + 3, y + 36, 6, 14, '#ef4444');
-          pxRect(sx + 11, y + 36, 6, 14, '#38bdf8');
-          pxRect(sx + 19, y + 36, 6, 14, '#fbbf24');
-        }
-        pxRect(x + 24, y + 118, w - 48, 30, '#8d5b34', '#26170b');
-        pxRect(x + 42, y + 123, 18, 10, lit ? '#38bdf8' : '#334155', '#0f172a');
-        pxRect(x + 106, y + 123, 18, 10, lit ? '#38bdf8' : '#334155', '#0f172a');
+        drawProp('bookshelf', x + 16, y + 30, 56, 60);
+        drawProp('bookshelf', x + 98, y + 30, 56, 60);
+        drawPlant(x + 76, y + 46);
+        drawDesk(x + 22, y + 116, 60, lit);
+        drawDesk(x + 88, y + 116, 60, lit);
       } else if (id === 'quarto_instagram') {
-        pxRect(x + 20, y + 64, w - 40, 106, 'rgba(244, 114, 182, 0.2)');
-        drawDesk(x + 40, y + 114, 70, lit);
-        // Moodboard na parede
+        pxRect(x + 18, y + 64, w - 36, 108, 'rgba(244, 114, 182, 0.17)');
+        drawProp('kanban', x + 44, y + 32, 68, 48);
+        drawProp('chair', x + 56, y + 146, 34, 34);
+        drawDesk(x + 40, y + 112, 70, lit);
         pxRect(x + 126, y + 6, 16, 14, '#f472b6', '#0f172a');
-        drawPlant(x + 14, y + 40);
+        drawPlant(x + 12, y + 42);
       } else if (id === 'escritorio_esteira') {
-        // Rack de servidor + quadro kanban
-        pxRect(x + 12, y + 36, 26, 46, '#1e293b', '#0f172a');
-        pxRect(x + 16, y + 42, 18, 4, lit ? '#34d399' : '#475569');
-        pxRect(x + 16, y + 50, 18, 4, lit ? '#38bdf8' : '#475569');
-        pxRect(x + 56, y + 36, 84, 24, '#f8fafc', '#334155');
-        pxRect(x + 62, y + 42, 14, 10, '#2dd4bf');
-        pxRect(x + 82, y + 42, 14, 10, '#fbbf24');
-        pxRect(x + 102, y + 42, 14, 10, '#f472b6');
-        drawDesk(x + 18, y + 114, 54, lit);
-        drawDesk(x + 86, y + 114, 54, lit);
+        drawProp('server', x + 10, y + 32, 48, 58);
+        drawProp('kanban', x + 64, y + 34, 78, 52);
+        drawDesk(x + 16, y + 114, 58, lit);
+        drawDesk(x + 82, y + 114, 58, lit);
       } else if (id === 'copa') {
-        // Máquina de venda + balcão café + mesa longa
-        pxRect(x + 14, y + 34, 30, 44, '#ef4444', '#450a0a');
-        pxRect(x + 18, y + 40, 22, 20, '#93c5fd');
-        pxRect(x + 52, y + 34, 86, 22, '#64748b', '#1e293b');
-        pxRect(x + 30, y + 114, 126, 32, '#9a6337', '#26170b');
-        drawPlant(x + w - 26, y + 38);
+        drawProp('fridge', x + 12, y + 32, 54, 58);
+        drawProp('coffee', x + 76, y + 34, 76, 60);
+        pxRect(x + 34, y + 118, 122, 30, '#9a6337', '#26170b');
+        drawPlant(x + w - 34, y + 42);
       } else if (id === 'lounge') {
-        pxRect(x + 22, y + 54, w - 44, 124, 'rgba(167, 139, 250, 0.22)');
-        // Sofá + mesa de centro + TV na parede
-        pxRect(x + 38, y + 66, 126, 26, '#6366f1', '#1e1b4b');
-        pxRect(x + 64, y + 108, 74, 22, '#78350f', '#26170b');
+        pxRect(x + 20, y + 54, w - 40, 124, 'rgba(167, 139, 250, 0.16)');
+        drawProp('sofa', x + 42, y + 54, 122, 70);
+        pxRect(x + 68, y + 126, 70, 20, '#78350f', '#26170b');
         pxRect(x + 130, y + 6, 54, 14, lit ? '#38bdf8' : '#334155', '#0f172a');
-        drawPlant(x + 16, y + 38);
+        drawPlant(x + 14, y + 40);
+        drawPlant(x + w - 34, y + 138);
+      } else if (id === 'lago_capivara') {
+        drawProp('pond', x + 18, y + 56, 154, 114);
+        drawPlant(x + 14, y + 40);
+        drawPlant(x + w - 34, y + 40);
       } else if (id === 'garagem_labs') {
-        // Carro pixelado + bancada vermelha
-        pxRect(x + 24, y + 112, 82, 46, '#ea580c', '#431407');
-        pxRect(x + 38, y + 118, 50, 34, '#fdba74', '#431407');
-        pxRect(x + 124, y + 44, 64, 28, '#dc2626', '#450a0a');
-        pxRect(x + 130, y + 118, 54, 28, '#475569', '#0f172a');
+        drawProp('workbench', x + 108, y + 32, 86, 68);
+        drawProp('car', x + 18, y + 96, 114, 84);
+        drawProp('chair', x + 146, y + 128, 34, 34);
       } else if (id === 'cofre_financeiro') {
-        // Porta de cofre + barras de ouro + monitor de reserva
-        pxRect(x + 16, y + 38, 48, 36, '#475569', '#0f172a');
-        ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(x + 40, y + 56, 10, 0, Math.PI * 2); ctx.stroke();
-        pxRect(x + 84, y + 46, 58, 22, '#f59e0b', '#78350f');
-        pxRect(x + 92, y + 40, 42, 10, '#fde047', '#78350f');
-        drawDesk(x + 46, y + 122, 78, lit);
+        drawProp('vault', x + 18, y + 32, 74, 72);
+        drawDesk(x + 68, y + 120, 74, lit);
+        drawProp('chair', x + 90, y + 150, 32, 32);
       }
     }
 
@@ -918,53 +1009,74 @@
       if (ag.status === 'off-duty') return;
       if (!ui.animPos[ag.id]) ui.animPos[ag.id] = { x: ag.targetX, y: ag.targetY };
       const pos = ui.animPos[ag.id];
-      pos.x += (ag.targetX - pos.x) * 0.14;
-      pos.y += (ag.targetY - pos.y) * 0.14;
+      const dx = ag.targetX - pos.x;
+      const dy = ag.targetY - pos.y;
+      const dist = Math.hypot(dx, dy);
+      const isMoving = dist > 2.5;
+      pos.x += dx * 0.14;
+      pos.y += dy * 0.14;
 
-      const bob = ag.status === 'working' ? Math.sin(ui.tick * 0.18 + ag.id.length) * 1.5 : Math.sin(ui.tick * 0.06 + ag.id.length) * 0.8;
+      let pose = 'idle';
+      if (isMoving) {
+        pose = (Math.floor(ui.tick / 10) % 2 === 0) ? 'walk1' : 'walk2';
+      } else if (ag.status === 'awaiting-approval') {
+        pose = 'raise';
+      } else if (ag.status === 'working') {
+        pose = 'work';
+      }
+
+      const bob = isMoving
+        ? Math.abs(Math.sin(ui.tick * 0.28)) * -2
+        : (ag.status === 'working' ? Math.sin(ui.tick * 0.18 + ag.id.length) * 1.1 : Math.sin(ui.tick * 0.05 + ag.id.length) * 0.5);
       const cx = Math.round(pos.x);
       const cy = Math.round(pos.y + bob);
 
       // Sombra no chão
       ctx.fillStyle = 'rgba(0,0,0,0.34)';
-      ctx.beginPath(); ctx.ellipse(cx, cy + 12, 10, 4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, cy + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
 
-      // Corpo chibi pixel-art
-      pxRect(cx - 7, cy - 2, 14, 13, ag.outfit, '#0f172a');
-      // Cabeça
-      pxRect(cx - 7, cy - 15, 14, 13, ag.skin, '#0f172a');
-      // Cabelo
-      pxRect(cx - 8, cy - 17, 16, 6, ag.hair, '#0f172a');
-      // Olhos
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(cx - 4, cy - 9, 2, 2);
-      ctx.fillRect(cx + 2, cy - 9, 2, 2);
-
-      // Mão levantada se aguardando aprovação
-      if (ag.raisedHand) {
-        const wave = Math.sin(ui.tick * 0.22) * 2;
-        pxRect(cx + 7, cy - 14 + wave, 4, 10, ag.skin, '#0f172a');
+      const rowIdx = CHAR_ROW_INDEX[ag.id];
+      const colIdx = CHAR_POSE_INDEX[pose] ?? 0;
+      if (sprites.charsReady && typeof rowIdx === 'number') {
+        const spriteSize = 46;
+        ctx.drawImage(
+          sprites.chars,
+          colIdx * 64, rowIdx * 64, 64, 64,
+          Math.round(cx - spriteSize / 2), Math.round(cy - spriteSize + 17), spriteSize, spriteSize
+        );
+      } else {
+        // Fallback geométrico caso a folha ainda esteja carregando
+        pxRect(cx - 7, cy - 2, 14, 13, ag.outfit, '#0f172a');
+        pxRect(cx - 7, cy - 15, 14, 13, ag.skin, '#0f172a');
+        pxRect(cx - 8, cy - 17, 16, 6, ag.hair, '#0f172a');
       }
 
       // Nameplate escura abaixo do personagem
       ctx.font = 'bold 9px "Segoe UI", sans-serif';
       const nw = ctx.measureText(ag.name).width + 14;
-      pxRect(cx - nw / 2, cy + 14, nw, 14, 'rgba(10, 15, 26, 0.88)', ag.status === 'awaiting-approval' ? '#fbbf24' : 'rgba(255,255,255,0.22)');
+      const nameBorder = ag.status === 'awaiting-approval' ? '#fbbf24' : (ag.status === 'queued' ? '#38bdf8' : 'rgba(255,255,255,0.22)');
+      pxRect(cx - nw / 2, cy + 16, nw, 14, 'rgba(10, 15, 26, 0.90)', nameBorder);
       ctx.fillStyle = ag.outfit;
-      ctx.fillRect(cx - nw / 2 + 3, cy + 18, 5, 5);
+      ctx.fillRect(cx - nw / 2 + 3, cy + 20, 5, 5);
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(ag.name, cx - nw / 2 + 10, cy + 24);
+      ctx.fillText(ag.name, cx - nw / 2 + 10, cy + 26);
 
-      // Balão de tarefa / aprovação
-      if (ag.status === 'working' || ag.status === 'awaiting-approval' || ag.status === 'done') {
-        const prefix = ag.status === 'awaiting-approval' ? '✋ ! ' : (ag.status === 'done' ? '✓ ' : '⚙ ');
-        const rawLabel = prefix + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
+      // Balão de tarefa / fila / aprovação
+      if (ag.status === 'working' || ag.status === 'awaiting-approval' || ag.status === 'queued' || ag.status === 'done') {
+        const prefix = ag.status === 'awaiting-approval'
+          ? '✋ ! '
+          : (ag.status === 'done' ? '✓ ' : (ag.status === 'queued' ? '⏳ ' : '⚙ '));
+        const rawLabel = ag.status === 'queued'
+          ? '⏳ Na fila'
+          : prefix + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
         ctx.font = 'bold 8.5px "Segoe UI", sans-serif';
-        const bw = Math.min(148, ctx.measureText(rawLabel).width + 12);
+        const bw = Math.min(152, ctx.measureText(rawLabel).width + 12);
         const bx = Math.round(cx - bw / 2);
-        const by = cy - 36;
-        const bg = ag.status === 'awaiting-approval' ? '#fef3c7' : (ag.status === 'done' ? '#d1fae5' : '#ffffff');
-        const bd = ag.status === 'awaiting-approval' ? '#d97706' : '#0f172a';
+        const by = ag.status === 'queued' ? cy - 36 : cy - 44;
+        const bg = ag.status === 'awaiting-approval'
+          ? '#fef3c7'
+          : (ag.status === 'queued' ? '#e0f2fe' : (ag.status === 'done' ? '#d1fae5' : '#ffffff'));
+        const bd = ag.status === 'awaiting-approval' ? '#d97706' : (ag.status === 'queued' ? '#0284c7' : '#0f172a');
         pxRect(bx, by, bw, 15, bg, bd);
         ctx.fillStyle = '#0f172a';
         ctx.fillText(rawLabel, bx + 6, by + 10.5);
@@ -980,6 +1092,7 @@
         canvas.height = Math.round(rect.height * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = false;
 
       // Fundo exterior (dia: grama musgo / noite: azul-ardósia profundo)
       ctx.fillStyle = ui.nightMode ? '#0f1a2e' : '#5e8c47';
@@ -1057,10 +1170,41 @@
       ctx.restore();
     }
 
-    function animLoop() {
-      renderCanvas();
-      requestAnimationFrame(animLoop);
+    function stopAnimLoop() {
+      if (ui.rafId !== null) {
+        cancelAnimationFrame(ui.rafId);
+        ui.rafId = null;
+      }
     }
+
+    function startAnimLoop() {
+      if (ui.rafId !== null || document.visibilityState === 'hidden') return;
+      const step = () => {
+        if (document.visibilityState === 'hidden') {
+          ui.rafId = null;
+          return;
+        }
+        renderCanvas();
+        ui.rafId = requestAnimationFrame(step);
+      };
+      ui.rafId = requestAnimationFrame(step);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        stopAnimLoop();
+      } else {
+        startAnimLoop();
+      }
+    });
+
+    window.addEventListener('beforeunload', () => {
+      stopAnimLoop();
+      if (typeof ui.unsub === 'function') {
+        try { ui.unsub(); } catch {}
+        ui.unsub = null;
+      }
+    });
 
     canvas.addEventListener('click', (e) => {
       if (!ui._view || !ui.derived) return;
@@ -1152,13 +1296,14 @@
         const initial = await window.museCasa.getSnapshot();
         applySnapshot(initial);
         if (typeof window.museCasa.subscribe === 'function') {
-          window.museCasa.subscribe((update) => {
+          ui.unsub = window.museCasa.subscribe((update) => {
             if (update && update.snapshot) applySnapshot(update.snapshot);
           });
         }
       }
 
-      requestAnimationFrame(animLoop);
+      renderCanvas();
+      startAnimLoop();
     }
 
     boot();

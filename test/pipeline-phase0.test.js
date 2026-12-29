@@ -424,7 +424,7 @@ test('Casa-1: adaptador compartilhado (Painel + Casa = 1 request/ciclo), deriva�
   // 3) Derivação etapa -> status (sem inventar trabalho ou bloqueio)
   const now = new Date('2026-12-29T12:00:00.000Z');
   assert.equal(deriveItemStatus({ etapa: 'montagem', emCurso: true }, now.getTime()), 'working');
-  assert.equal(deriveItemStatus({ etapa: 'montagem', emCurso: false }, now.getTime()), 'idle');
+  assert.equal(deriveItemStatus({ etapa: 'montagem', emCurso: false }, now.getTime()), 'queued');
   assert.equal(deriveItemStatus({ etapa: 'aprovacao_lucas', emCurso: false }, now.getTime()), 'awaiting-approval');
   assert.equal(deriveItemStatus({ etapa: 'agendado', emCurso: false }, now.getTime()), 'idle');
   assert.equal(deriveItemStatus({ etapa: 'publicado', publicadoEm: '2026-12-29T11:15:00.000Z' }, now.getTime()), 'done');
@@ -609,4 +609,89 @@ test('Pipeline Fatia 1E (coletor YouTube, fixture 28/12-03/01, CLI dry-run, Casa
   assert.match(migSql, /youtube_horizonte_secreto/);
   assert.match(migSql, /youtube_codigo_mental/);
   assert.equal(migSql.includes('chronik'), false);
+});
+
+test('Casa-2: estado queued, fuso America/Sao_Paulo, manifesto de sprites originais e ciclo de vida do canvas', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {
+    extractIsoLocalParts,
+    formatDateTimeBrInTz,
+    formatScheduledShortInTz,
+    buildSevenDayAgenda
+  } = require('../lib/pipeline/model.js');
+  const { CASA_AGENTS, deriveCasaState, deriveItemStatus } = require('../lib/casa/model.js');
+
+  // 1) Estado queued: item em produção com emCurso=false fica no cômodo do canal (não copa/lounge, não finge trabalho)
+  const now = new Date('2026-12-29T15:00:00.000Z');
+  assert.equal(deriveItemStatus({ etapa: 'roteiro', emCurso: false }, now.getTime()), 'queued');
+  const casaQueued = deriveCasaState({
+    items: [
+      { id: 'tt-q1', canal: 'tiktok_dentroem3d', tema: '#27 Na fila', etapa: 'montagem', emCurso: false }
+    ],
+    reserves: [],
+    activity: []
+  }, { nowDate: now, officeOpen: true });
+  const bento = casaQueued.agents.find((a) => a.id === 'bento');
+  const estudio = casaQueued.rooms.find((r) => r.id === 'estudio_tiktok');
+  assert.equal(bento.status, 'queued');
+  assert.equal(bento.currentRoomId, 'estudio_tiktok', 'Morador queued deve ficar no cômodo do canal, não na copa/lounge');
+  assert.equal(casaQueued.counts.queued, 1);
+  assert.equal(casaQueued.counts.working, 0);
+  assert.equal(estudio.active, false, 'Sala apenas com morador queued não deve fingir trabalho ativo');
+
+  // 2) Conversão de fuso America/Sao_Paulo (UTC +00:00 / Z não pode exibir +3h)
+  const utcEvening = extractIsoLocalParts('2026-12-29T22:00:00+00:00');
+  assert.equal(utcEvening.date, '2026-12-29');
+  assert.equal(utcEvening.time, '19:00');
+
+  // Virada de dia UTC -> ainda dia anterior em America/Sao_Paulo
+  const utcRollover = extractIsoLocalParts('2026-12-30T01:30:00Z');
+  assert.equal(utcRollover.date, '2026-12-29');
+  assert.equal(utcRollover.time, '22:30');
+
+  assert.equal(formatDateTimeBrInTz('2026-12-29T22:00:00+00:00'), '29/12/2026 19:00');
+  assert.equal(formatScheduledShortInTz('2026-12-29T22:00:00Z'), '29/12 19:00');
+  assert.equal(formatScheduledShortInTz('2026-12-29T19:00:00-03:00'), '29/12 19:00');
+
+  const agendaUtc = buildSevenDayAgenda([
+    { id: 'u1', canal: 'tiktok_dentroem3d', tema: 'Post UTC', etapa: 'agendado', agendadoPara: '2026-12-29T22:00:00+00:00' },
+    { id: 'u2', canal: 'instagram_futureaihub1', tema: 'Post Virada', etapa: 'agendado', agendadoPara: '2026-12-30T01:30:00Z' }
+  ], '2026-12-28');
+  const day29 = agendaUtc.find((b) => b.date === '2026-12-29');
+  assert.deepEqual(day29.entries.map((e) => `${e.hora}:${e.id}`), ['19:00:u1', '22:30:u2']);
+
+  // 3) Manifesto e folhas PNG em assets/casa/ (< 5 MB, 14 moradores x 5 poses, 15 props)
+  const casaAssetsDir = path.join(__dirname, '..', 'assets', 'casa');
+  const manifest = JSON.parse(fs.readFileSync(path.join(casaAssetsDir, 'manifest.json'), 'utf8'));
+  const charsBuf = fs.readFileSync(path.join(casaAssetsDir, 'characters.png'));
+  const propsBuf = fs.readFileSync(path.join(casaAssetsDir, 'props.png'));
+  assert.equal(manifest.originalArt, true);
+  assert.deepEqual([...charsBuf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.deepEqual([...propsBuf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.ok(charsBuf.length + propsBuf.length < 5 * 1024 * 1024, 'Folhas PNG devem somar menos de 5 MB');
+
+  for (const ag of CASA_AGENTS) {
+    const entry = manifest.characters[ag.id];
+    assert.ok(entry, `Morador ausente no manifesto: ${ag.id}`);
+    for (const pose of ['idle', 'walk1', 'walk2', 'work', 'raise']) {
+      const cell = entry[pose];
+      assert.ok(cell, `Pose ausente: ${ag.id}.${pose}`);
+      assert.equal(cell.w, 64);
+      assert.equal(cell.h, 64);
+      assert.ok(cell.x >= 0 && cell.x + cell.w <= manifest.sheets.characters.width);
+      assert.ok(cell.y >= 0 && cell.y + cell.h <= manifest.sheets.characters.height);
+    }
+  }
+  assert.ok(Object.keys(manifest.props).length >= 15);
+
+  // 4) Contrato híbrido + performance + CSP em casa.html
+  const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
+  assert.match(casaHtml, /connect-src 'none'/);
+  assert.match(casaHtml, /image-rendering:\s*pixelated/);
+  assert.match(casaHtml, /assets\/casa\/characters\.png/);
+  assert.match(casaHtml, /assets\/casa\/props\.png/);
+  assert.match(casaHtml, /visibilitychange/);
+  assert.match(casaHtml, /beforeunload/);
+  assert.match(casaHtml, /cancelAnimationFrame/);
 });

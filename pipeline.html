@@ -764,18 +764,48 @@
       return node;
     }
 
+    const TIMEZONE_BR = 'America/Sao_Paulo';
+
+    function extractBrParts(iso) {
+      if (!iso || typeof iso !== 'string') return null;
+      const trimmed = iso.trim();
+      const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})(?::\d{2})?(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?$/);
+      if (!m) return null;
+      const ms = Date.parse(trimmed);
+      if (Number.isFinite(ms) && m[5]) {
+        try {
+          const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: TIMEZONE_BR,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23'
+          }).formatToParts(new Date(ms));
+          const y = parts.find((p) => p.type === 'year')?.value;
+          const mo = parts.find((p) => p.type === 'month')?.value;
+          const d = parts.find((p) => p.type === 'day')?.value;
+          const hh = parts.find((p) => p.type === 'hour')?.value;
+          const mm = parts.find((p) => p.type === 'minute')?.value;
+          if (y && mo && d && hh && mm) {
+            return { y, mo, d, time: `${hh}:${mm}` };
+          }
+        } catch {}
+      }
+      return { y: m[1], mo: m[2], d: m[3], time: m[4] };
+    }
+
     function formatIsoToBrDateTime(iso) {
-      if (!iso || typeof iso !== 'string') return '—';
-      const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
-      if (!m) return '—';
-      return `${m[3]}/${m[2]}/${m[1]} ${m[4]}`;
+      const p = extractBrParts(iso);
+      if (!p) return '—';
+      return `${p.d}/${p.mo}/${p.y} ${p.time}`;
     }
 
     function formatScheduledShort(iso) {
-      if (!iso || typeof iso !== 'string') return null;
-      const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
-      if (!m) return null;
-      return `${m[3]}/${m[2]} ${m[4]}`;
+      const p = extractBrParts(iso);
+      if (!p) return null;
+      return `${p.d}/${p.mo} ${p.time}`;
     }
 
     function stageLabel(key) {
