@@ -1012,19 +1012,19 @@
       for (const eff of roomEffects) {
         if (eff.effect === 'kanban_point') {
           const [kx, ky] = eff.usePos;
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.75)';
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.78)';
           ctx.lineWidth = 1.5;
-          ctx.strokeRect(kx - 14, ky - 40, 28, 16);
+          ctx.strokeRect(kx - 16, ky - 56, 32, 18);
         } else if (eff.effect === 'pc_screen' && lit) {
           // Tela de PC acesa com linhas sutis de atividade SOMENTE na mesa ocupada
           const [dx, dy] = eff.usePos;
           const glowAlpha = (0.20 + 0.10 * Math.sin(t * 4.5 + dx)).toFixed(2);
           ctx.fillStyle = `rgba(56, 189, 248, ${glowAlpha})`;
-          ctx.fillRect(dx - 16, dy - 64, 32, 16);
-          ctx.fillStyle = 'rgba(224, 242, 254, 0.75)';
+          ctx.fillRect(dx - 16, dy - 56, 32, 16);
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
           const barW = 10 + Math.round((Math.sin(t * 5 + dx) + 1) * 6);
-          ctx.fillRect(dx - 12, dy - 60, barW, 2);
-          ctx.fillRect(dx - 12, dy - 55, 18, 2);
+          ctx.fillRect(dx - 12, dy - 52, barW, 2);
+          ctx.fillRect(dx - 12, dy - 47, 18, 2);
         }
       }
     }
@@ -1192,13 +1192,14 @@
       if (!ag || !ag.visible || ag.status === 'off-duty') return;
 
       const cx = Math.round(ag.x);
+      const baseY = ag.y + (ag.avoidOffsetY || 0);
       const seatY = ag.seatOffsetY || 0;
-      const cy = Math.round(ag.y + seatY + (ag.bobOffset || 0) + (ag.jumpOffset || 0));
+      const cy = Math.round(baseY + seatY + (ag.bobOffset || 0) + (ag.jumpOffset || 0));
 
       // Sombra no chão (fica fixa no chão mesmo durante o pulinho de comemoração; oculta dentro da água)
       if (ag.activeEffect !== 'pond_swim') {
         ctx.fillStyle = 'rgba(0,0,0,0.34)';
-        ctx.beginPath(); ctx.ellipse(cx, Math.round(ag.y) + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(cx, Math.round(baseY) + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
       }
 
       const rowIdx = CHAR_ROW_INDEX[ag.id];
@@ -1207,7 +1208,6 @@
         const spriteSize = 46;
         ctx.save();
         if (ag.activeEffect === 'pond_swim') {
-          // Recorta suavemente abaixo da linha d'água para Capitu nadando no lago
           ctx.beginPath();
           ctx.rect(cx - 26, cy - 36, 52, 44);
           ctx.clip();
@@ -1229,7 +1229,6 @@
         }
         ctx.restore();
       } else {
-        // Fallback geométrico caso a folha ainda esteja carregando
         pxRect(cx - 7, cy - 2, 14, 13, ag.outfit, '#0f172a');
         pxRect(cx - 7, cy - 15, 14, 13, ag.skin, '#0f172a');
         pxRect(cx - 8, cy - 17, 16, 6, ag.hair, '#0f172a');
@@ -1262,26 +1261,35 @@
       const nameBorder = ag.status === 'awaiting-approval'
         ? '#fbbf24'
         : (ag.status === 'blocked' ? '#f87171' : (ag.status === 'queued' ? '#38bdf8' : 'rgba(255,255,255,0.22)'));
-      pxRect(cx - nw / 2, Math.round(ag.y) + 16, nw, 14, 'rgba(10, 15, 26, 0.90)', nameBorder);
+      pxRect(cx - nw / 2, Math.round(baseY) + 16, nw, 14, 'rgba(10, 15, 26, 0.90)', nameBorder);
       ctx.fillStyle = ag.outfit;
-      ctx.fillRect(cx - nw / 2 + 3, Math.round(ag.y) + 20, 5, 5);
+      ctx.fillRect(cx - nw / 2 + 3, Math.round(baseY) + 20, 5, 5);
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(ag.name, cx - nw / 2 + 10, Math.round(ag.y) + 26);
+      ctx.fillText(ag.name, cx - nw / 2 + 10, Math.round(baseY) + 26);
+    }
 
-      // Balão honesto (dado real do snapshot ou ícone genérico de interação/pausa/social)
+    function drawAgentBubble(ag, allAgents) {
+      if (!ag || !ag.visible || ag.status === 'off-duty') return;
+      const cx = Math.round(ag.x);
+      const baseY = ag.y + (ag.avoidOffsetY || 0);
+      const cy = Math.round(baseY + (ag.seatOffsetY || 0) + (ag.bobOffset || 0) + (ag.jumpOffset || 0));
+
       let bubbleText = null;
       let bubbleBg = '#ffffff';
       let bubbleBd = '#0f172a';
-      let bubbleY = cy - 44;
+      let bubbleY = cy - 45;
+      let isCritical = false;
 
       if (ag.status === 'blocked') {
         bubbleText = '⚠ Bloqueado';
         bubbleBg = '#fee2e2';
         bubbleBd = '#dc2626';
+        isCritical = true;
       } else if (ag.status === 'awaiting-approval') {
         bubbleText = '✋ ! ' + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
         bubbleBg = '#fef3c7';
         bubbleBd = '#d97706';
+        isCritical = true;
       } else if (ag.status === 'working') {
         if (ag.substate === 'coffee_break' || ag.activeEffect === 'coffee_brew') {
           bubbleText = '☕';
@@ -1290,31 +1298,54 @@
           bubbleY = cy - 38;
         } else {
           bubbleText = '⚙ ' + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
+          isCritical = true;
         }
       } else if (ag.status === 'queued' && ag.socialBubble === '⏳') {
         bubbleText = '⏳ Na fila';
         bubbleBg = '#e0f2fe';
         bubbleBd = '#0284c7';
-        bubbleY = cy - 36;
+        bubbleY = cy - 37;
       } else if (ag.status === 'done' && ag.substate === 'celebrating') {
         bubbleText = '✓ ' + (ag.taskLabel.length > 18 ? ag.taskLabel.slice(0, 17) + '…' : ag.taskLabel);
         bubbleBg = '#d1fae5';
         bubbleBd = '#059669';
-      } else if (ag.status === 'idle' && (ag.activeIcon || ag.socialBubble)) {
-        bubbleText = ag.activeIcon || ag.socialBubble;
-        bubbleBg = 'rgba(248, 250, 252, 0.92)';
-        bubbleBd = '#64748b';
-        bubbleY = cy - 36;
+      } else if (ag.status === 'idle') {
+        // Frequência calibrada para ícones ambientes (nem spam, nem mudo)
+        const ambientPulse = ((Math.floor(ui.animTime / 3.5) + ag.id.length) % 3) === 0;
+        if (ag.socialBubble) {
+          bubbleText = ag.socialBubble;
+          bubbleBg = 'rgba(248, 250, 252, 0.92)';
+          bubbleBd = '#64748b';
+          bubbleY = cy - 37;
+        } else if (ag.activeIcon && ambientPulse) {
+          bubbleText = ag.activeIcon;
+          bubbleBg = 'rgba(248, 250, 252, 0.92)';
+          bubbleBd = '#64748b';
+          bubbleY = cy - 37;
+        }
       }
 
-      if (bubbleText) {
-        ctx.font = 'bold 8.5px "Segoe UI", sans-serif';
-        const bw = Math.min(152, ctx.measureText(bubbleText).width + 12);
-        const bx = Math.round(cx - bw / 2);
-        pxRect(bx, bubbleY, bw, 15, bubbleBg, bubbleBd);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillText(bubbleText, bx + 6, bubbleY + 10.5);
+      if (!bubbleText) return;
+
+      ctx.font = 'bold 8.5px "Segoe UI", sans-serif';
+      const bw = Math.min(152, ctx.measureText(bubbleText).width + 12);
+      const bx = Math.round(cx - bw / 2);
+
+      // Evita cobrir o rosto de outro morador atrás (oculta ícone ambiente se houver sobreposição)
+      if (!isCritical && Array.isArray(allAgents)) {
+        for (const other of allAgents) {
+          if (other.id === ag.id || !other.visible) continue;
+          const ox = other.x;
+          const oy = other.y - 16; // região da cabeça do morador atrás
+          if (ox >= bx - 10 && ox <= bx + bw + 10 && oy >= bubbleY - 8 && oy <= bubbleY + 20) {
+            return;
+          }
+        }
       }
+
+      pxRect(bx, bubbleY, bw, 15, bubbleBg, bubbleBd);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(bubbleText, bx + 6, bubbleY + 10.5);
     }
 
     function renderCanvas() {
@@ -1405,8 +1436,9 @@
         ctx.fillRect(40, 272, 960, 70);
       }
 
-      // Desenha agentes ordenados por Y (quem está embaixo desenha na frente)
+      // Pass 1: agentes ordenados por Y; Pass 2: balões calibrados sem cobrir rostos atrás
       for (const ag of renderAgents) drawAgent(ag);
+      for (const ag of renderAgents) drawAgentBubble(ag, renderAgents);
 
       ctx.restore();
     }

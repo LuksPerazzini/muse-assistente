@@ -915,3 +915,70 @@ test('Casa-4 (interação com objetos): reserva exclusiva, liberação em transi
   assert.match(casaHtml, /getActivePropEffects/);
   assert.match(casaHtml, /connect-src 'none'/);
 });
+
+test('Casa-4.1 (polimento): âncoras dentro dos cômodos sem sobrepor móveis, corredor sem parada, sit/stand suave, anti-loop e desvio lateral', () => {
+  const { INTERACTION_POINTS, POINTS_BY_ID, InteractionReservationManager } = require('../lib/casa/interactions.js');
+  const { ROOM_GEOMETRY, isInHallway, CasaBehaviorEngine } = require('../lib/casa/behavior.js');
+
+  // 1) Todos os 24 pontos têm approach e usePos estritamente dentro do cômodo e fora da parede superior/corredor
+  for (const pt of INTERACTION_POINTS) {
+    const geo = ROOM_GEOMETRY[pt.roomId];
+    assert.ok(geo, `Cômodo desconhecido em ${pt.id}`);
+    for (const [label, coord] of [['approach', pt.approach], ['usePos', pt.usePos]]) {
+      assert.ok(coord[0] >= geo.x + 12 && coord[0] <= geo.x + geo.w - 12, `${pt.id}.${label} X fora do cômodo`);
+      assert.ok(coord[1] >= geo.y + 34 && coord[1] <= geo.y + geo.h - 10, `${pt.id}.${label} Y fora do cômodo`);
+      assert.equal(isInHallway(coord[1]), false, `${pt.id}.${label} não pode ficar no corredor`);
+    }
+    if (pt.kind === 'kanban' || pt.kind === 'bookshelf' || pt.kind === 'vault' || pt.kind === 'workbench') {
+      assert.ok(pt.usePos[1] >= geo.y + 70, `${pt.id} deve ficar em frente ao móvel, não sobreposto à parede/móvel`);
+    }
+  }
+
+  // 2) Corredor sem parada: se um morador ficar sem waypoints no corredor central, o motor tira-o imediatamente
+  const sofiaDef = {
+    id: 'sofia', name: 'Sofia', role: 'IG', outfit: '#ec4899', skin: '#f1c27d', hair: '#3b0764',
+    roomId: 'quarto_instagram', restRoom: 'lounge', desk: [770, 224], rest: [380, 434],
+    status: 'idle', taskLabel: 'Idle', raisedHand: false
+  };
+  const eng = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  eng.syncFromDerived([sofiaDef], { degraded: false, officeOpen: true });
+  const sofia = eng.getActor('sofia');
+  sofia.x = 500;
+  sofia.y = 307; // meio do corredor central
+  sofia.waypoints = [];
+  eng.step(0.1);
+  assert.ok(sofia.waypoints.length > 0, 'Morador parado no corredor deve receber waypoints para sair imediatamente');
+
+  // 3) Interpolação suave de sentar/levantar + anti-loop de ponto repetido
+  const mgr = new InteractionReservationManager();
+  const nextSeat = mgr.findAvailableFor({ id: 'sofia', status: 'idle' }, {
+    roomId: 'lounge', kind: 'sofa', excludePointId: 'lounge_sofa_1'
+  });
+  assert.equal(nextSeat.id, 'lounge_sofa_2', 'Anti-loop deve evitar repetir o mesmo assento em seguida');
+
+  const engSit = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  engSit.syncFromDerived([sofiaDef], { degraded: false, officeOpen: true });
+  const sActor = engSit.getActor('sofia');
+  sActor.x = POINTS_BY_ID.lounge_sofa_1.usePos[0];
+  sActor.y = POINTS_BY_ID.lounge_sofa_1.usePos[1];
+  engSit._startInteraction(sActor, POINTS_BY_ID.lounge_sofa_1, { immediate: false });
+  sActor.waypoints = [];
+  sActor.interactionPhase = 'aligning';
+  engSit.step(0.05); // entra em using com targetSeatOffsetY=4
+  engSit.step(0.05); // interpola gradualmente
+  assert.ok(sActor.seatOffsetY > 0 && sActor.seatOffsetY < 4, `Sentar deve interpolar suavemente (seatOffsetY=${sActor.seatOffsetY})`);
+  for (let i = 0; i < 10; i += 1) engSit.step(0.05);
+  assert.equal(sActor.seatOffsetY, 4, 'Deve atingir o seatOffsetY final após transição curta');
+
+  // 4) Velocidade individual variada e desvio lateral suave ao cruzar
+  const helenaDef = { ...sofiaDef, id: 'helena', name: 'Helena' };
+  const engCross = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  engCross.syncFromDerived([sofiaDef, helenaDef], { degraded: false, officeOpen: true });
+  const a1 = engCross.getActor('sofia');
+  const a2 = engCross.getActor('helena');
+  assert.notEqual(a1.speedFactor, a2.speedFactor, 'Moradores devem ter velocidade individual variada');
+  a1.x = 400; a1.y = 307; a1.waypoints = [{ x: 600, y: 307 }];
+  a2.x = 412; a2.y = 307; a2.waypoints = [{ x: 200, y: 307 }];
+  engCross.step(0.1);
+  assert.ok(a1.avoidOffsetY * a2.avoidOffsetY < 0, 'Moradores cruzando perto devem aplicar desvio lateral oposto');
+});
