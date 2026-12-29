@@ -250,3 +250,132 @@ test('Pipeline Fatia 1B (contrato Edge Function): rotas, x-pipeline-token, dono 
   assert.equal(/console\.(log|info|warn|error)\([^)]*(token|secret|serviceRole|PIPELINE_WRITER_TOKEN)/i.test(src), false);
   assert.match(ci, /deno check supabase\/functions\/pipeline-writer\/index\.ts/);
 });
+
+test('Pipeline Fatia 1C (contrato snapshot + LivePipelineReadAdapter sem rede): polling, stop, degradado e isolamento de segredos', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { LivePipelineReadAdapter } = require('../lib/pipeline/live-adapter.js');
+
+  const fnSrc = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'pipeline-writer', 'index.ts'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'pipeline-preload.js'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'pipeline.html'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+
+  assert.match(fnSrc, /\/pipeline\/snapshot/);
+  assert.match(fnSrc, /x-pipeline-read-token/);
+  assert.match(fnSrc, /PIPELINE_READ_TOKEN/);
+  assert.match(fnSrc, /SNAPSHOT_EVENTS_LIMIT\s*=\s*50/);
+  assert.match(fnSrc, /\.eq\('user_id',\s*ownerUserId\)/);
+  assert.match(htmlSrc, /connect-src 'none'/);
+  assert.equal(/PIPELINE_READ_TOKEN|SNAPSHOT_URL|fetch\(/i.test(preloadSrc), false);
+  assert.match(mainSrc, /stopPipelinePolling\(\)/);
+
+  // 1) Sem config / HTTP inseguro -> degradado sem chamar fetch
+  let fetchCalled = 0;
+  const badCfg = new LivePipelineReadAdapter({
+    snapshotUrl: 'http://insecure.local/snapshot',
+    readToken: 'tok-nao-deve-vazar-123456',
+    fetchImpl: async () => { fetchCalled += 1; return { ok: true, status: 200, json: async () => ({}) }; }
+  });
+  const badSnap = await badCfg.getSnapshot();
+  assert.equal(fetchCalled, 0);
+  assert.equal(badSnap.degraded, true);
+  assert.equal(JSON.stringify(badSnap).includes('tok-nao-deve-vazar-123456'), false);
+
+  // 2) Snapshot válido -> transição nova no 2º poll -> erro 401 no 3º poll mantém último válido degradado
+  let callIdx = 0;
+  const fakeResponses = [
+    {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        generated_at: '2026-12-29T12:00:00.000Z',
+        source: 'staging',
+        items: [{
+          id: 'tt-25', canal: 'tiktok_dentroem3d', tema: '#25 Chuveiro', formato: 'Vídeo 9:16',
+          etapa: 'montagem', agente_responsavel: 'Rotina TikTok', prioridade: 'alta',
+          arquivos: [], agendado_para: null, publicado_em: null, em_curso: true,
+          fonte: 'staging:1c', etapa_atualizada_em: '2026-12-29T11:30:00.000Z', atualizado_em: '2026-12-29T11:30:00.000Z'
+        }],
+        reserve: [{
+          canal: 'tiktok_dentroem3d', posts_agendados: 6, garantido_ate: '2027-01-03',
+          observacao_agenda: null, fonte: 'staging:1c', atualizado_em: '2026-12-29T11:30:00.000Z'
+        }],
+        events: []
+      })
+    },
+    {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        generated_at: '2026-12-29T12:00:30.000Z',
+        source: 'staging',
+        items: [{
+          id: 'tt-25', canal: 'tiktok_dentroem3d', tema: '#25 Chuveiro', formato: 'Vídeo 9:16',
+          etapa: 'revisao', agente_responsavel: 'Rotina TikTok', prioridade: 'alta',
+          arquivos: [], agendado_para: null, publicado_em: null, em_curso: true,
+          fonte: 'staging:1c', etapa_atualizada_em: '2026-12-29T12:00:20.000Z', atualizado_em: '2026-12-29T12:00:20.000Z'
+        }],
+        reserve: [{
+          canal: 'tiktok_dentroem3d', posts_agendados: 6, garantido_ate: '2027-01-03',
+          observacao_agenda: null, fonte: 'staging:1c', atualizado_em: '2026-12-29T12:00:20.000Z'
+        }],
+        events: [{
+          id: 'ev-live-1', item_id: 'tt-25', dedup_key: 'k1', canal: 'tiktok_dentroem3d',
+          de_etapa: 'montagem', para_etapa: 'revisao', ator: 'Rotina TikTok',
+          fonte: 'staging:1c', detalhes: {}, ocorreu_em: '2026-12-29T12:00:20.000Z'
+        }]
+      })
+    },
+    {
+      ok: false,
+      status: 401,
+      json: async () => ({ ok: false, error: 'Unauthorized.' })
+    }
+  ];
+
+  const live = new LivePipelineReadAdapter({
+    snapshotUrl: 'https://staging.example.invalid/functions/v1/pipeline-writer/pipeline/snapshot',
+    readToken: 'segredo-leitura-nunca-exposto-9999',
+    pollIntervalMs: 1000,
+    now: () => new Date('2026-12-29T12:01:00.000Z'),
+    fetchImpl: async (_url, opts) => {
+      assert.equal(opts.headers['x-pipeline-read-token'], 'segredo-leitura-nunca-exposto-9999');
+      const r = fakeResponses[Math.min(callIdx, fakeResponses.length - 1)];
+      callIdx += 1;
+      return r;
+    }
+  });
+
+  const snap1 = await live.getSnapshot();
+  assert.equal(snap1.ok, true);
+  assert.equal(snap1.mode, 'live');
+  assert.equal(snap1.degraded, false);
+  assert.equal(snap1.items[0].etapa, 'montagem');
+  assert.equal(JSON.stringify(snap1).includes('segredo-leitura-nunca-exposto-9999'), false);
+
+  // Subscribe inicia polling e detecta evento novo; unsubscribe para o polling imediatamente
+  const updates = [];
+  const unsubscribe = live.subscribe((u) => updates.push(u), { pollIntervalMs: 1000 });
+  assert.equal(live.isPolling(), true);
+  await new Promise((r) => setTimeout(r, 1150));
+  unsubscribe();
+  assert.equal(live.isPolling(), false);
+  const countAfterStop = live.getPollCount();
+  await new Promise((r) => setTimeout(r, 1150));
+  assert.equal(live.getPollCount(), countAfterStop, 'Polling não parou após unsubscribe');
+
+  assert.ok(updates.length >= 1);
+  assert.equal(updates[0].newEvents.length, 1);
+  assert.equal(updates[0].newEvents[0].id, 'ev-live-1');
+  assert.equal(updates[0].snapshot.items[0].etapa, 'revisao');
+
+  // 3º fetch (401) devolve degradado mantendo o último snapshot válido e sua idade
+  const snapDeg = await live.getSnapshot();
+  assert.equal(snapDeg.degraded, true);
+  assert.match(snapDeg.degradedReason, /401/);
+  assert.equal(snapDeg.generatedAt, '2026-12-29T12:00:30.000Z');
+  assert.equal(snapDeg.items[0].etapa, 'revisao');
+});

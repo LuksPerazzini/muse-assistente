@@ -1,13 +1,15 @@
-// Supabase Edge Function: pipeline-writer (Fatia 1B — Escritor da Esteira dos Canais)
-// Autenticação por header x-pipeline-token (comparação em tempo constante).
-// Dono fixo por ambiente via PIPELINE_OWNER_USER_ID; payload com user_id divergente é recusado (403).
-// service_role usado exclusivamente aqui no servidor via RPCs SECURITY DEFINER da Fatia 1A.
-// Nenhum token ou segredo é impresso em logs ou respostas.
+// Supabase Edge Function: pipeline-writer (Fatias 1B + 1C — Escritor e Snapshot Somente-Leitura)
+// - Rotas de escrita (POST /pipeline/items|transition|reserve): exigem x-pipeline-token == PIPELINE_WRITER_TOKEN.
+// - Rota de leitura (GET /pipeline/snapshot): exige x-pipeline-read-token == PIPELINE_READ_TOKEN.
+// - Isolamento cruzado: token de leitura NÃO escreve e token de escrita NÃO lê.
+// - Dono fixo por ambiente via PIPELINE_OWNER_USER_ID; service_role usado exclusivamente aqui no servidor.
+// - Nenhum token ou segredo é impresso em logs ou respostas.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const SERVICE_NAME = 'pipeline-writer';
-const SERVICE_VERSION = '1b.1';
+const SERVICE_VERSION = '1c.1';
+const SNAPSHOT_EVENTS_LIMIT = 50;
 
 const VALID_CHANNELS = new Set([
   'tiktok_dentroem3d',
@@ -74,7 +76,7 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type, x-pipeline-token',
+  'Access-Control-Allow-Headers': 'content-type, x-pipeline-token, x-pipeline-read-token',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
 };
 
@@ -194,14 +196,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  const expectedToken = (Deno.env.get('PIPELINE_WRITER_TOKEN') || '').trim();
+  const expectedWriteToken = (Deno.env.get('PIPELINE_WRITER_TOKEN') || '').trim();
+  const expectedReadToken = (Deno.env.get('PIPELINE_READ_TOKEN') || '').trim();
   const ownerUserId = (Deno.env.get('PIPELINE_OWNER_USER_ID') || '').trim();
-  const isConfigured = Boolean(
-    supabaseUrl &&
-    serviceRoleKey &&
-    expectedToken.length >= 16 &&
-    UUID_RE.test(ownerUserId)
-  );
+  const sourceEnv = (Deno.env.get('PIPELINE_SOURCE_ENV') || 'staging').trim() || 'staging';
+
+  const baseReady = Boolean(supabaseUrl && serviceRoleKey && UUID_RE.test(ownerUserId));
+  const isWriteConfigured = baseReady && expectedWriteToken.length >= 16;
+  const isReadConfigured = baseReady && expectedReadToken.length >= 16;
 
   const route = normalizePath(req.url);
 
@@ -213,13 +215,69 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ok: true,
       service: SERVICE_NAME,
       version: SERVICE_VERSION,
-      configured: isConfigured,
+      configured: isWriteConfigured,
+      readConfigured: isReadConfigured,
       routes: [
         'GET /pipeline/health',
+        'GET /pipeline/snapshot',
         'POST /pipeline/items',
         'POST /pipeline/transition',
         'POST /pipeline/reserve'
       ]
+    }, 200);
+  }
+
+  // Rota somente-leitura: GET /pipeline/snapshot (autenticada por x-pipeline-read-token)
+  if (route === '/pipeline/snapshot') {
+    if (req.method !== 'GET') {
+      return jsonRes({ ok: false, error: 'Method not allowed.' }, 405);
+    }
+    const providedReadToken = (req.headers.get('x-pipeline-read-token') || '').trim();
+    if (!providedReadToken) {
+      return jsonRes({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+    if (!isReadConfigured) {
+      return jsonRes({ ok: false, error: 'Leitura não configurada no ambiente.' }, 503);
+    }
+    const readTokenOk = await timingSafeTokenEqual(providedReadToken, expectedReadToken);
+    if (!readTokenOk) {
+      return jsonRes({ ok: false, error: 'Unauthorized.' }, 401);
+    }
+
+    const admin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
+
+    const [itemsRes, reserveRes, eventsRes] = await Promise.all([
+      admin
+        .from('pipeline_items')
+        .select('id, canal, tema, formato, etapa, agente_responsavel, prioridade, arquivos, agendado_para, publicado_em, em_curso, fonte, etapa_atualizada_em, atualizado_em, criado_em')
+        .eq('user_id', ownerUserId)
+        .order('atualizado_em', { ascending: false }),
+      admin
+        .from('channel_reserve')
+        .select('canal, posts_agendados, garantido_ate, observacao_agenda, fonte, atualizado_em')
+        .eq('user_id', ownerUserId)
+        .order('canal', { ascending: true }),
+      admin
+        .from('pipeline_events')
+        .select('id, item_id, dedup_key, canal, de_etapa, para_etapa, ator, fonte, detalhes, ocorreu_em')
+        .eq('user_id', ownerUserId)
+        .order('ocorreu_em', { ascending: false })
+        .limit(SNAPSHOT_EVENTS_LIMIT)
+    ]);
+
+    if (itemsRes.error || reserveRes.error || eventsRes.error) {
+      return jsonRes({ ok: false, error: 'Falha ao consultar snapshot da esteira.' }, 500);
+    }
+
+    return jsonRes({
+      ok: true,
+      generated_at: new Date().toISOString(),
+      source: sourceEnv,
+      items: itemsRes.data || [],
+      reserve: reserveRes.data || [],
+      events: eventsRes.data || []
     }, 200);
   }
 
@@ -236,15 +294,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonRes({ ok: false, error: 'Method not allowed.' }, 405);
   }
 
-  // Fail-closed: exige token válido e ambiente configurado
+  // Fail-closed: exige x-pipeline-token válido (token de leitura não é aceito aqui)
   const providedToken = (req.headers.get('x-pipeline-token') || '').trim();
   if (!providedToken) {
     return jsonRes({ ok: false, error: 'Unauthorized.' }, 401);
   }
-  if (!isConfigured) {
+  if (!isWriteConfigured) {
     return jsonRes({ ok: false, error: 'Serviço não configurado no ambiente.' }, 503);
   }
-  const tokenOk = await timingSafeTokenEqual(providedToken, expectedToken);
+  const tokenOk = await timingSafeTokenEqual(providedToken, expectedWriteToken);
   if (!tokenOk) {
     return jsonRes({ ok: false, error: 'Unauthorized.' }, 401);
   }

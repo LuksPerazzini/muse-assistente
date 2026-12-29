@@ -98,6 +98,33 @@
       background: rgba(251, 191, 36, 0.16);
       border: 1px solid rgba(251, 191, 36, 0.42);
     }
+    .badge-live {
+      color: #a7f3d0;
+      background: rgba(52, 211, 153, 0.16);
+      border-color: rgba(52, 211, 153, 0.48);
+    }
+    .badge-degraded {
+      color: #fecaca;
+      background: rgba(248, 113, 113, 0.18);
+      border-color: rgba(248, 113, 113, 0.55);
+    }
+    .degraded-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      background: rgba(248, 113, 113, 0.14);
+      border: 1px solid rgba(248, 113, 113, 0.5);
+      color: #fecaca;
+      font-size: 11px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .degraded-banner.visible {
+      display: flex;
+    }
     .subtitle {
       font-size: 11px;
       color: var(--muted);
@@ -689,6 +716,11 @@
       </div>
     </header>
 
+    <div class="degraded-banner" id="degradedBanner" role="alert">
+      <span id="degradedText">Modo degradado</span>
+      <span class="badge-amber badge-degraded">DEGRADADO · SEM DADO FRESCO</span>
+    </div>
+
     <div class="stale-banner" id="staleBanner" role="status">
       <span id="staleText">Fonte desatualizada desde —</span>
       <span class="badge-amber">SOMENTE LEITURA · VERIFICAR ROTINAS</span>
@@ -759,18 +791,59 @@
       return 'Sem fonte';
     }
 
+    function formatRelativeAge(iso) {
+      const ms = Date.parse(iso || '');
+      if (!Number.isFinite(ms)) return 'idade desconhecida';
+      const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      if (diffSec < 60) return `há ${diffSec}s`;
+      const min = Math.floor(diffSec / 60);
+      if (min < 60) return `há ${min} min`;
+      const h = Math.floor(min / 60);
+      return `há ${h}h`;
+    }
+
     function renderHeader() {
       const snap = state.snapshot;
       if (!snap) return;
-      document.getElementById('phaseBadge').textContent = snap.phase || 'FASE 0 · LEITURA';
-      const timeTxt = snap.sourceUpdatedTime || '—';
-      document.getElementById('sourceSubtitle').textContent =
-        `${snap.sourceLabel || 'Dados de exemplo'} · fonte atualizada às ${timeTxt}`;
+      const isLive = snap.mode === 'live';
+      const badge = document.getElementById('phaseBadge');
+      badge.textContent = snap.phase || 'FASE 0 · LEITURA';
+      badge.classList.toggle('badge-live', isLive && !snap.degraded);
+      badge.classList.toggle('badge-degraded', isLive && Boolean(snap.degraded));
+
+      const actionsEl = document.querySelector('.header-actions');
+      if (actionsEl) {
+        actionsEl.style.display = isLive ? 'none' : 'flex';
+      }
+
+      if (isLive) {
+        const genStr = snap.generatedAt
+          ? `gerado às ${snap.generatedTime || '—'} (${formatRelativeAge(snap.generatedAt)})`
+          : 'sem snapshot válido';
+        document.getElementById('sourceSubtitle').textContent =
+          `Ao vivo (${snap.sourceEnv || 'staging'}) · ${genStr} · fonte atualizada às ${snap.sourceUpdatedTime || '—'} · polling 30s`;
+      } else {
+        const timeTxt = snap.sourceUpdatedTime || '—';
+        document.getElementById('sourceSubtitle').textContent =
+          `${snap.sourceLabel || 'Dados de exemplo'} · fonte atualizada às ${timeTxt}`;
+      }
+
+      const degBanner = document.getElementById('degradedBanner');
+      const degText = document.getElementById('degradedText');
+      if (isLive && snap.degraded) {
+        const ageInfo = snap.generatedAt
+          ? `mantendo último snapshot de ${formatIsoToBrDateTime(snap.generatedAt)} (${formatRelativeAge(snap.generatedAt)})`
+          : 'nenhum snapshot anterior disponível';
+        degText.textContent = `${snap.degradedReason || 'Falha na leitura'} — ${ageInfo}`;
+        degBanner.classList.add('visible');
+      } else {
+        degBanner.classList.remove('visible');
+      }
 
       const banner = document.getElementById('staleBanner');
       const staleText = document.getElementById('staleText');
       const isStale = state.forceStalePreview || Boolean(snap.staleness && snap.staleness.stale);
-      if (isStale) {
+      if (isStale && !(isLive && snap.degraded && !snap.generatedAt)) {
         const sinceStr = formatIsoToBrDateTime(snap.sourceUpdatedAt);
         staleText.textContent = state.forceStalePreview
           ? `Fonte desatualizada desde ${sinceStr} (prévia visual de simulação)`
@@ -1209,6 +1282,38 @@
           : 'Simular fonte velha';
         renderHeader();
       });
+
+      if (typeof window.musePipeline.subscribe === 'function') {
+        window.musePipeline.subscribe((update) => {
+          if (!update || !update.snapshot) return;
+          const nextSnap = update.snapshot;
+          const newEvents = Array.isArray(update.newEvents) ? update.newEvents : [];
+
+          if (newEvents.length > 0 && state.snapshot && !nextSnap.degraded) {
+            // Reproduz transição animada para cada evento novo antes de sincronizar o snapshot completo
+            for (const ev of newEvents) {
+              applyPipelineTransition({
+                itemId: ev.itemId,
+                itemLabel: ev.itemLabel,
+                paraEtapa: ev.paraEtapa,
+                ator: ev.ator,
+                hora: ev.hora,
+                simulado: false
+              });
+            }
+            const lastStage = newEvents[newEvents.length - 1].paraEtapa;
+            setTimeout(() => {
+              state.snapshot = JSON.parse(JSON.stringify(nextSnap));
+              state.arrivedItemId = newEvents[newEvents.length - 1].itemId || null;
+              renderAll(lastStage);
+            }, 430);
+          } else {
+            state.snapshot = JSON.parse(JSON.stringify(nextSnap));
+            state.arrivedItemId = null;
+            renderAll(null);
+          }
+        });
+      }
     }
 
     boot();

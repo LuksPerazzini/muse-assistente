@@ -40,11 +40,13 @@ const {
   VALID_AVATAR_STATES
 } = require('./lib/constants.js');
 const { FixturePipelineReadAdapter } = require('./lib/pipeline/read-adapter.js');
+const { LivePipelineReadAdapter, DEFAULT_POLL_INTERVAL_MS } = require('./lib/pipeline/live-adapter.js');
 
 const RENDERER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'renderer.html')).href.toLowerCase();
 const DRAWER_HTML_URL = pathToFileURL(path.resolve(__dirname, 'drawer.html')).href.toLowerCase();
 const PIPELINE_HTML_URL = pathToFileURL(path.resolve(__dirname, 'pipeline.html')).href.toLowerCase();
-const PIPELINE_PHASE0_ENABLED = process.env.MUSE_PIPELINE_PHASE0 === '1' || process.argv.includes('--pipeline-phase0');
+const PIPELINE_LIVE_ENABLED = process.env.MUSE_PIPELINE_LIVE === '1' || process.argv.includes('--pipeline-live');
+const PIPELINE_PHASE0_ENABLED = process.env.MUSE_PIPELINE_PHASE0 === '1' || process.argv.includes('--pipeline-phase0') || PIPELINE_LIVE_ENABLED;
 
 function isAuthorizedIpcSender(channel, event) {
   if (!event || !event.sender) return false;
@@ -191,7 +193,14 @@ const AUTO_PHRASES = {
 let mainWindow = null;
 let drawerWindow = null;
 let pipelineWindow = null;
-const pipelineReadAdapter = new FixturePipelineReadAdapter();
+let pipelineUnsubscribe = null;
+const pipelineReadAdapter = PIPELINE_LIVE_ENABLED
+  ? new LivePipelineReadAdapter({
+      snapshotUrl: process.env.MUSE_PIPELINE_SNAPSHOT_URL || '',
+      readToken: process.env.MUSE_PIPELINE_READ_TOKEN || '',
+      pollIntervalMs: Number(process.env.MUSE_PIPELINE_POLL_MS) || DEFAULT_POLL_INTERVAL_MS
+    })
+  : new FixturePipelineReadAdapter();
 let drawerIdleTimer = null;
 let storage = null;
 let cloudSync = null;
@@ -951,7 +960,9 @@ function rebuildTrayMenu(stateNow = currentState) {
       click: () => toggleDrawer()
     },
     ...(PIPELINE_PHASE0_ENABLED ? [{
-      label: '📺 Esteira dos canais (Fase 0 · Leitura)',
+      label: PIPELINE_LIVE_ENABLED
+        ? '📺 Esteira dos canais (Ao vivo · Staging)'
+        : '📺 Esteira dos canais (Fase 0 · Leitura)',
       click: () => openPipelineWindow()
     }] : []),
     {
@@ -1351,6 +1362,13 @@ function positionDrawerNearOrb() {
   drawerWindow.setBounds({ x, y, width: DRAWER_W, height: DRAWER_H }, false);
 }
 
+function stopPipelinePolling() {
+  if (typeof pipelineUnsubscribe === 'function') {
+    try { pipelineUnsubscribe(); } catch {}
+    pipelineUnsubscribe = null;
+  }
+}
+
 function openPipelineWindow() {
   if (!PIPELINE_PHASE0_ENABLED) return null;
   if (pipelineWindow && !pipelineWindow.isDestroyed()) {
@@ -1360,7 +1378,9 @@ function openPipelineWindow() {
     return pipelineWindow;
   }
   pipelineWindow = new BrowserWindow({
-    title: 'Esteira dos canais — Muse Assistente (Fase 0 · Leitura)',
+    title: PIPELINE_LIVE_ENABLED
+      ? 'Esteira dos canais — Muse Assistente (Ao vivo · Staging)'
+      : 'Esteira dos canais — Muse Assistente (Fase 0 · Leitura)',
     icon: LOGO_PATH,
     width: 1360,
     height: 860,
@@ -1388,7 +1408,16 @@ function openPipelineWindow() {
       pipelineWindow.focus();
     }
   });
+  if (PIPELINE_LIVE_ENABLED && typeof pipelineReadAdapter.subscribe === 'function') {
+    stopPipelinePolling();
+    pipelineUnsubscribe = pipelineReadAdapter.subscribe((update) => {
+      if (pipelineWindow && !pipelineWindow.isDestroyed()) {
+        pipelineWindow.webContents.send('pipeline:update', update);
+      }
+    });
+  }
   pipelineWindow.on('closed', () => {
+    stopPipelinePolling();
     pipelineWindow = null;
   });
   return pipelineWindow;
@@ -3030,6 +3059,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  stopPipelinePolling();
   if (sysMonitorRestartTimer) clearTimeout(sysMonitorRestartTimer);
   if (hubHeartbeatTimer) clearInterval(hubHeartbeatTimer);
   if (agentPollTimer) clearInterval(agentPollTimer);
