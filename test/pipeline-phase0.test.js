@@ -223,3 +223,30 @@ test('Pipeline Fatia 1A (contrato SQL): PK/FK composta, RLS SELECT-only, RPCs se
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.pipeline_upsert_reserve[\s\S]*TO service_role/);
   assert.match(valSql, /ROLLBACK;/);
 });
+
+test('Pipeline Fatia 1B (contrato Edge Function): rotas, x-pipeline-token, dono fixo, allowlists e CI deno check', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const fnPath = path.join(__dirname, '..', 'supabase', 'functions', 'pipeline-writer', 'index.ts');
+  const ciPath = path.join(__dirname, '..', '.github', 'workflows', 'ci.yml');
+
+  const src = fs.readFileSync(fnPath, 'utf8');
+  const ci = fs.readFileSync(ciPath, 'utf8');
+
+  assert.match(src, /\/pipeline\/health/);
+  assert.match(src, /\/pipeline\/items/);
+  assert.match(src, /\/pipeline\/transition/);
+  assert.match(src, /\/pipeline\/reserve/);
+  assert.match(src, /x-pipeline-token/);
+  assert.match(src, /PIPELINE_WRITER_TOKEN/);
+  assert.match(src, /PIPELINE_OWNER_USER_ID/);
+  assert.match(src, /timingSafeTokenEqual/);
+  assert.match(src, /checkOwnerUserId/);
+  assert.match(src, /findUnknownKeys/);
+  assert.match(src, /rpc\('pipeline_upsert_item'/);
+  assert.match(src, /rpc\('pipeline_transition'/);
+  assert.match(src, /rpc\('pipeline_upsert_reserve'/);
+  assert.match(src, /p_user_id:\s*ownerUserId/);
+  assert.equal(/console\.(log|info|warn|error)\([^)]*(token|secret|serviceRole|PIPELINE_WRITER_TOKEN)/i.test(src), false);
+  assert.match(ci, /deno check supabase\/functions\/pipeline-writer\/index\.ts/);
+});

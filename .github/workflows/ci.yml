@@ -34,6 +34,9 @@ jobs:
       - name: Type check Edge Function (Deno)
         run: deno check supabase/functions/oauth-broker/index.ts
 
+      - name: Type check pipeline-writer Edge Function (Deno)
+        run: deno check supabase/functions/pipeline-writer/index.ts
+
       - name: Validate renderer and drawer HTML scripts
         run: npm run check:html
 
