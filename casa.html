@@ -312,6 +312,7 @@
     </div>
   </div>
 
+  <script src="lib/casa/behavior.js"></script>
   <script>
     'use strict';
 
@@ -406,6 +407,20 @@
     sprites.chars.src = 'assets/casa/characters.png';
     sprites.props.src = 'assets/casa/props.png';
 
+    function getTodayBrKey() {
+      try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: TIMEZONE_BR,
+          year: 'numeric', month: '2-digit', day: '2-digit'
+        }).formatToParts(new Date());
+        const y = parts.find((p) => p.type === 'year')?.value;
+        const m = parts.find((p) => p.type === 'month')?.value;
+        const d = parts.find((p) => p.type === 'day')?.value;
+        if (y && m && d) return `${y}-${m}-${d}`;
+      } catch {}
+      return '2026-12-29';
+    }
+
     const ui = {
       snapshot: null,
       derived: null,
@@ -414,8 +429,10 @@
       filter: 'all',
       zoom: 1,
       selected: null, // { type: 'agent'|'room', id }
-      animPos: {},    // agentId -> { x, y }
+      behavior: new window.CasaBehavior.CasaBehaviorEngine({ dayKey: getTodayBrKey() }),
       tick: 0,
+      animTime: 0,
+      lastFrameMs: null,
       rafId: null,
       unsub: null
     };
@@ -832,17 +849,111 @@
       ctx.strokeRect(x - 14.5, y - 10.5, 29, 21);
     }
 
-    function drawLamp(x, y, night) {
+    function drawLamp(x, y, night, t) {
       pxRect(x - 2, y - 14, 4, 18, '#334155', '#0f172a');
       pxRect(x - 4, y - 18, 8, 5, night ? '#fde68a' : '#cbd5e1', '#0f172a');
       if (night) {
-        const g = ctx.createRadialGradient(x, y - 14, 2, x, y - 14, 46);
-        g.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
+        const pulse = 44 + Math.sin(t * 2.2 + x) * 4;
+        const g = ctx.createRadialGradient(x, y - 14, 2, x, y - 14, pulse);
+        g.addColorStop(0, 'rgba(251, 191, 36, 0.38)');
         g.addColorStop(1, 'rgba(251, 191, 36, 0)');
         ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(x, y - 14, 46, 0, Math.PI * 2);
+        ctx.arc(x, y - 14, pulse, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+
+    function drawWallClock(cx, cy) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5; ctx.stroke();
+      let h = 12; let m = 0;
+      try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: TIMEZONE_BR, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }).formatToParts(new Date());
+        h = Number(parts.find((p) => p.type === 'hour')?.value || 12);
+        m = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+      } catch {}
+      const hAng = ((h % 12) + m / 60) * (Math.PI / 6) - Math.PI / 2;
+      const mAng = (m / 60) * (Math.PI * 2) - Math.PI / 2;
+      ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(hAng) * 4.2, cy + Math.sin(hAng) * 4.2); ctx.stroke();
+      ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(mAng) * 6, cy + Math.sin(mAng) * 6); ctx.stroke();
+    }
+
+    function drawPropAnimations(r, lit, t, workingRooms) {
+      if (!ui.officeOpen) return;
+      const { id, x, y } = r;
+
+      // 1. Relógio na parede do Hub e Recepção (hora real America/Sao_Paulo)
+      if (id === 'hub' || id === 'recepcao') {
+        drawWallClock(x + r.w - 18, y + 14);
+      }
+
+      // 2. Vapor suave saindo da máquina de café na Copa
+      if (id === 'copa') {
+        for (let i = 0; i < 3; i += 1) {
+          const phase = ((t * 0.7 + i * 0.33) % 1);
+          const sx = x + 98 + Math.sin(t * 2.5 + i * 2) * 3;
+          const sy = y + 40 - phase * 18;
+          const alpha = (1 - phase) * 0.55;
+          ctx.fillStyle = `rgba(241, 245, 249, ${alpha.toFixed(2)})`;
+          ctx.fillRect(Math.round(sx), Math.round(sy), 3, 3);
+        }
+      }
+
+      // 3. LEDs piscando no rack do Escritório Esteira
+      if (id === 'escritorio_esteira') {
+        const leds = [
+          [x + 26, y + 52, '#34d399', 2.2],
+          [x + 31, y + 55, '#38bdf8', 3.4],
+          [x + 26, y + 61, '#fbbf24', 1.6],
+          [x + 31, y + 64, '#34d399', 4.1]
+        ];
+        for (const [lx, ly, col, freq] of leds) {
+          if (Math.sin(t * freq + lx) > -0.25) {
+            ctx.fillStyle = col;
+            ctx.fillRect(lx, ly, 2, 2);
+          }
+        }
+      }
+
+      // 4. REC e ring light pulsando SOMENTE quando Estúdio TikTok está com trabalho ativo (working)
+      if (id === 'estudio_tiktok' && workingRooms.has('estudio_tiktok')) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+        // Ponto REC piscando
+        ctx.fillStyle = `rgba(248, 113, 113, ${(0.35 + pulse * 0.65).toFixed(2)})`;
+        ctx.beginPath(); ctx.arc(x + 155, y + 13, 3, 0, Math.PI * 2); ctx.fill();
+        // Halo suave do ring light
+        const rg = ctx.createRadialGradient(x + 62, y + 52, 4, x + 62, y + 52, 24 + pulse * 5);
+        rg.addColorStop(0, `rgba(254, 240, 138, ${(0.28 + pulse * 0.16).toFixed(2)})`);
+        rg.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath(); ctx.arc(x + 62, y + 52, 29, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // 5. Ondulação / reflexo suave no lago da Capitu
+      if (id === 'lago_capivara') {
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.45)';
+        const w1 = Math.sin(t * 1.8) * 5;
+        const w2 = Math.cos(t * 1.4) * 6;
+        ctx.fillRect(Math.round(x + 42 + w1), y + 128, 14, 2);
+        ctx.fillRect(Math.round(x + 114 + w2), y + 144, 16, 2);
+        ctx.fillRect(Math.round(x + 82 - w1), y + 154, 10, 2);
+      }
+
+      // 6. Brilho sutil nos monitores quando a mesa está ocupada por morador trabalhando
+      if (lit && workingRooms.has(id)) {
+        const glowAlpha = (0.12 + 0.08 * Math.sin(t * 4 + x)).toFixed(2);
+        ctx.fillStyle = `rgba(56, 189, 248, ${glowAlpha})`;
+        if (id === 'hub') ctx.fillRect(x + 64, y + 92, 34, 16);
+        else if (id === 'estudio_tiktok') { ctx.fillRect(x + 34, y + 104, 28, 14); ctx.fillRect(x + 104, y + 104, 28, 14); }
+        else if (id === 'biblioteca_youtube') { ctx.fillRect(x + 36, y + 106, 28, 14); ctx.fillRect(x + 102, y + 106, 28, 14); }
+        else if (id === 'quarto_instagram') ctx.fillRect(x + 56, y + 102, 32, 16);
+        else if (id === 'escritorio_esteira') { ctx.fillRect(x + 30, y + 104, 28, 14); ctx.fillRect(x + 96, y + 104, 28, 14); }
       }
     }
 
@@ -1006,44 +1117,36 @@
     }
 
     function drawAgent(ag) {
-      if (ag.status === 'off-duty') return;
-      if (!ui.animPos[ag.id]) ui.animPos[ag.id] = { x: ag.targetX, y: ag.targetY };
-      const pos = ui.animPos[ag.id];
-      const dx = ag.targetX - pos.x;
-      const dy = ag.targetY - pos.y;
-      const dist = Math.hypot(dx, dy);
-      const isMoving = dist > 2.5;
-      pos.x += dx * 0.14;
-      pos.y += dy * 0.14;
+      if (!ag || !ag.visible || ag.status === 'off-duty') return;
 
-      let pose = 'idle';
-      if (isMoving) {
-        pose = (Math.floor(ui.tick / 10) % 2 === 0) ? 'walk1' : 'walk2';
-      } else if (ag.status === 'awaiting-approval') {
-        pose = 'raise';
-      } else if (ag.status === 'working') {
-        pose = 'work';
-      }
+      const cx = Math.round(ag.x);
+      const cy = Math.round(ag.y + (ag.bobOffset || 0) + (ag.jumpOffset || 0));
 
-      const bob = isMoving
-        ? Math.abs(Math.sin(ui.tick * 0.28)) * -2
-        : (ag.status === 'working' ? Math.sin(ui.tick * 0.18 + ag.id.length) * 1.1 : Math.sin(ui.tick * 0.05 + ag.id.length) * 0.5);
-      const cx = Math.round(pos.x);
-      const cy = Math.round(pos.y + bob);
-
-      // Sombra no chão
+      // Sombra no chão (fica fixa no chão mesmo durante o pulinho de comemoração)
       ctx.fillStyle = 'rgba(0,0,0,0.34)';
-      ctx.beginPath(); ctx.ellipse(cx, cy + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, Math.round(ag.y) + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
 
       const rowIdx = CHAR_ROW_INDEX[ag.id];
-      const colIdx = CHAR_POSE_INDEX[pose] ?? 0;
+      const colIdx = CHAR_POSE_INDEX[ag.pose || 'idle'] ?? 0;
       if (sprites.charsReady && typeof rowIdx === 'number') {
         const spriteSize = 46;
-        ctx.drawImage(
-          sprites.chars,
-          colIdx * 64, rowIdx * 64, 64, 64,
-          Math.round(cx - spriteSize / 2), Math.round(cy - spriteSize + 17), spriteSize, spriteSize
-        );
+        ctx.save();
+        if (ag.facingLeft) {
+          ctx.translate(cx, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(
+            sprites.chars,
+            colIdx * 64, rowIdx * 64, 64, 64,
+            Math.round(-spriteSize / 2), Math.round(cy - spriteSize + 17), spriteSize, spriteSize
+          );
+        } else {
+          ctx.drawImage(
+            sprites.chars,
+            colIdx * 64, rowIdx * 64, 64, 64,
+            Math.round(cx - spriteSize / 2), Math.round(cy - spriteSize + 17), spriteSize, spriteSize
+          );
+        }
+        ctx.restore();
       } else {
         // Fallback geométrico caso a folha ainda esteja carregando
         pxRect(cx - 7, cy - 2, 14, 13, ag.outfit, '#0f172a');
@@ -1054,32 +1157,61 @@
       // Nameplate escura abaixo do personagem
       ctx.font = 'bold 9px "Segoe UI", sans-serif';
       const nw = ctx.measureText(ag.name).width + 14;
-      const nameBorder = ag.status === 'awaiting-approval' ? '#fbbf24' : (ag.status === 'queued' ? '#38bdf8' : 'rgba(255,255,255,0.22)');
-      pxRect(cx - nw / 2, cy + 16, nw, 14, 'rgba(10, 15, 26, 0.90)', nameBorder);
+      const nameBorder = ag.status === 'awaiting-approval'
+        ? '#fbbf24'
+        : (ag.status === 'blocked' ? '#f87171' : (ag.status === 'queued' ? '#38bdf8' : 'rgba(255,255,255,0.22)'));
+      pxRect(cx - nw / 2, Math.round(ag.y) + 16, nw, 14, 'rgba(10, 15, 26, 0.90)', nameBorder);
       ctx.fillStyle = ag.outfit;
-      ctx.fillRect(cx - nw / 2 + 3, cy + 20, 5, 5);
+      ctx.fillRect(cx - nw / 2 + 3, Math.round(ag.y) + 20, 5, 5);
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(ag.name, cx - nw / 2 + 10, cy + 26);
+      ctx.fillText(ag.name, cx - nw / 2 + 10, Math.round(ag.y) + 26);
 
-      // Balão de tarefa / fila / aprovação
-      if (ag.status === 'working' || ag.status === 'awaiting-approval' || ag.status === 'queued' || ag.status === 'done') {
-        const prefix = ag.status === 'awaiting-approval'
-          ? '✋ ! '
-          : (ag.status === 'done' ? '✓ ' : (ag.status === 'queued' ? '⏳ ' : '⚙ '));
-        const rawLabel = ag.status === 'queued'
-          ? '⏳ Na fila'
-          : prefix + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
+      // Balão honesto (dado real do snapshot ou ícone genérico de pausa/social)
+      let bubbleText = null;
+      let bubbleBg = '#ffffff';
+      let bubbleBd = '#0f172a';
+      let bubbleY = cy - 44;
+
+      if (ag.status === 'blocked') {
+        bubbleText = '⚠ Bloqueado';
+        bubbleBg = '#fee2e2';
+        bubbleBd = '#dc2626';
+      } else if (ag.status === 'awaiting-approval') {
+        bubbleText = '✋ ! ' + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
+        bubbleBg = '#fef3c7';
+        bubbleBd = '#d97706';
+      } else if (ag.status === 'working') {
+        if (ag.substate === 'coffee_break') {
+          bubbleText = '☕';
+          bubbleBg = '#f1f5f9';
+          bubbleBd = '#475569';
+          bubbleY = cy - 38;
+        } else {
+          bubbleText = '⚙ ' + (ag.taskLabel.length > 20 ? ag.taskLabel.slice(0, 19) + '…' : ag.taskLabel);
+        }
+      } else if (ag.status === 'queued' && ag.socialBubble === '⏳') {
+        bubbleText = '⏳ Na fila';
+        bubbleBg = '#e0f2fe';
+        bubbleBd = '#0284c7';
+        bubbleY = cy - 36;
+      } else if (ag.status === 'done' && ag.substate === 'celebrating') {
+        bubbleText = '✓ ' + (ag.taskLabel.length > 18 ? ag.taskLabel.slice(0, 17) + '…' : ag.taskLabel);
+        bubbleBg = '#d1fae5';
+        bubbleBd = '#059669';
+      } else if (ag.status === 'idle' && ag.socialBubble) {
+        bubbleText = ag.socialBubble;
+        bubbleBg = 'rgba(248, 250, 252, 0.92)';
+        bubbleBd = '#64748b';
+        bubbleY = cy - 36;
+      }
+
+      if (bubbleText) {
         ctx.font = 'bold 8.5px "Segoe UI", sans-serif';
-        const bw = Math.min(152, ctx.measureText(rawLabel).width + 12);
+        const bw = Math.min(152, ctx.measureText(bubbleText).width + 12);
         const bx = Math.round(cx - bw / 2);
-        const by = ag.status === 'queued' ? cy - 36 : cy - 44;
-        const bg = ag.status === 'awaiting-approval'
-          ? '#fef3c7'
-          : (ag.status === 'queued' ? '#e0f2fe' : (ag.status === 'done' ? '#d1fae5' : '#ffffff'));
-        const bd = ag.status === 'awaiting-approval' ? '#d97706' : (ag.status === 'queued' ? '#0284c7' : '#0f172a');
-        pxRect(bx, by, bw, 15, bg, bd);
+        pxRect(bx, bubbleY, bw, 15, bubbleBg, bubbleBd);
         ctx.fillStyle = '#0f172a';
-        ctx.fillText(rawLabel, bx + 6, by + 10.5);
+        ctx.fillText(bubbleText, bx + 6, bubbleY + 10.5);
       }
     }
 
@@ -1120,14 +1252,21 @@
       ctx.setLineDash([]);
 
       // Árvores e postes externos
+      const t = ui.animTime;
       for (const tx of [36, 220, 480, 740, 995]) drawTree(tx, 26, ui.nightMode);
-      for (const lx of [140, 520, 900]) drawLamp(lx, WORLD_H - 38, ui.nightMode);
+      for (const lx of [140, 520, 900]) drawLamp(lx, WORLD_H - 38, ui.nightMode, t);
 
       // Corredor central horizontal
       pxRect(40, 272, 960, 70, '#cbd5e1', '#0f172a');
       pxRect(40, 296, 960, 22, '#94a3b8');
 
       const der = ui.derived;
+      const renderAgents = ui.behavior.getRenderList();
+      const workingRooms = new Set(
+        renderAgents
+          .filter((a) => a.status === 'working' && a.substate === 'primary' && a.waypoints.length === 0)
+          .map((a) => a.currentRoomId)
+      );
 
       // Cômodos
       for (const r of ROOM_RECTS) {
@@ -1135,6 +1274,7 @@
         const lit = ui.officeOpen && (!ui.nightMode || isActive);
         drawRoomFloor(r);
         drawRoomFurniture(r, lit);
+        drawPropAnimations(r, lit, t, workingRooms);
 
         // Contorno da parede + porta
         ctx.strokeStyle = ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id ? '#34d399' : '#0f172a';
@@ -1162,10 +1302,8 @@
         ctx.fillRect(40, 272, 960, 70);
       }
 
-      // Desenha agentes
-      if (der) {
-        for (const ag of der.agents) drawAgent(ag);
-      }
+      // Desenha agentes ordenados por Y (quem está embaixo desenha na frente)
+      for (const ag of renderAgents) drawAgent(ag);
 
       ctx.restore();
     }
@@ -1175,15 +1313,22 @@
         cancelAnimationFrame(ui.rafId);
         ui.rafId = null;
       }
+      ui.lastFrameMs = null;
     }
 
     function startAnimLoop() {
       if (ui.rafId !== null || document.visibilityState === 'hidden') return;
-      const step = () => {
+      ui.lastFrameMs = performance.now();
+      const step = (nowMs) => {
         if (document.visibilityState === 'hidden') {
           ui.rafId = null;
+          ui.lastFrameMs = null;
           return;
         }
+        const dtSec = ui.lastFrameMs ? Math.min(0.1, Math.max(0, (nowMs - ui.lastFrameMs) / 1000)) : 0.016;
+        ui.lastFrameMs = nowMs;
+        ui.animTime += dtSec;
+        ui.behavior.step(dtSec);
         renderCanvas();
         ui.rafId = requestAnimationFrame(step);
       };
@@ -1212,11 +1357,11 @@
       const wx = (e.clientX - rect.left - ui._view.ox) / ui._view.s;
       const wy = (e.clientY - rect.top - ui._view.oy) / ui._view.s;
 
-      // Primeiro verifica clique em agente
-      for (const ag of ui.derived.agents) {
-        if (ag.status === 'off-duty') continue;
-        const p = ui.animPos[ag.id] || { x: ag.targetX, y: ag.targetY };
-        if (Math.abs(wx - p.x) <= 18 && Math.abs(wy - p.y) <= 22) {
+      // Primeiro verifica clique em agente (de frente para trás, respeitando Y-sort)
+      const list = ui.behavior.getRenderList();
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const ag = list[i];
+        if (Math.abs(wx - ag.x) <= 20 && Math.abs(wy - ag.y) <= 24) {
           ui.selected = { type: 'agent', id: ag.id };
           renderChrome();
           renderInspector();
@@ -1237,6 +1382,10 @@
     function applySnapshot(snap) {
       ui.snapshot = snap;
       ui.derived = deriveState(snap);
+      ui.behavior.syncFromDerived(ui.derived.agents, {
+        degraded: Boolean(snap && snap.mode === 'live' && snap.degraded),
+        officeOpen: ui.officeOpen
+      });
       renderChrome();
     }
 
@@ -1255,6 +1404,10 @@
         b.classList.toggle('active', ui.officeOpen);
         b.classList.toggle('closed-on', !ui.officeOpen);
         ui.derived = deriveState(ui.snapshot);
+        ui.behavior.syncFromDerived(ui.derived.agents, {
+          degraded: Boolean(ui.snapshot && ui.snapshot.mode === 'live' && ui.snapshot.degraded),
+          officeOpen: ui.officeOpen
+        });
         renderChrome();
         renderCanvas();
       });

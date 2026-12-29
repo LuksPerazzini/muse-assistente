@@ -695,3 +695,131 @@ test('Casa-2: estado queued, fuso America/Sao_Paulo, manifesto de sprites origin
   assert.match(casaHtml, /beforeunload/);
   assert.match(casaHtml, /cancelAnimationFrame/);
 });
+
+test('Casa-3 (motor de comportamento): waypoints sem atravessar parede, seed determinística, transições sem teleporte, honestidade e Y-sort', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {
+    HALLWAY_Y,
+    ROOM_GEOMETRY,
+    COMMON_AMBIENT_ROOMS,
+    buildRoomPath,
+    CasaBehaviorEngine
+  } = require('../lib/casa/behavior.js');
+
+  // 1) Waypoints entre cômodos sempre passam pelas portas e corredor central (nunca atravessam parede)
+  const pairs = [
+    ['estudio_tiktok', 'copa'],
+    ['copa', 'quarto_instagram'],
+    ['hub', 'garagem_labs'],
+    ['lounge', 'biblioteca_youtube']
+  ];
+  for (const [fromId, toId] of pairs) {
+    const fromGeo = ROOM_GEOMETRY[fromId];
+    const toGeo = ROOM_GEOMETRY[toId];
+    const pts = buildRoomPath(fromId, { x: fromGeo.spots[0][0], y: fromGeo.spots[0][1] }, toId, toGeo.spots[0]);
+    assert.ok(pts.length >= 4, `Caminho ${fromId}->${toId} deve ter waypoints de porta e corredor`);
+    // Verifica que existe segmento horizontal exatamente no corredor central
+    const hallPts = pts.filter((p) => p.y === HALLWAY_Y);
+    assert.equal(hallPts.length, 2, `Caminho ${fromId}->${toId} deve entrar e sair pelo corredor central y=${HALLWAY_Y}`);
+    assert.equal(hallPts[0].x, fromGeo.door[0]);
+    assert.equal(hallPts[1].x, toGeo.door[0]);
+  }
+
+  // 2) Seed determinística por morador/dia
+  const sampleAgents = [
+    { id: 'bento', name: 'Bento', role: 'Editor', outfit: '#0d9488', skin: '#e0ac69', hair: '#1e293b', roomId: 'estudio_tiktok', restRoom: 'lounge', desk: [478, 176], rest: [285, 430], status: 'idle', taskLabel: 'Idle', raisedHand: false },
+    { id: 'nina', name: 'Nina', role: 'Roteirista', outfit: '#14b8a6', skin: '#f1c27d', hair: '#7c2d12', roomId: 'estudio_tiktok', restRoom: 'copa', desk: [405, 176], rest: [95, 445], status: 'queued', taskLabel: 'Na fila', raisedHand: false },
+    { id: 'livia', name: 'Lívia', role: 'QA', outfit: '#0ea5e9', skin: '#ffdbac', hair: '#713f12', roomId: 'escritorio_esteira', restRoom: 'lounge', desk: [956, 176], rest: [310, 488], status: 'working', taskLabel: 'Revisando', raisedHand: false }
+  ];
+  const engA = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  const engB = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  engA.syncFromDerived(sampleAgents, { degraded: false, officeOpen: true });
+  engB.syncFromDerived(sampleAgents, { degraded: false, officeOpen: true });
+  for (let i = 0; i < 200; i += 1) {
+    engA.step(0.1);
+    engB.step(0.1);
+  }
+  assert.deepEqual(
+    engA.getRenderList().map((a) => [a.id, Math.round(a.x), Math.round(a.y), a.pose]),
+    engB.getRenderList().map((a) => [a.id, Math.round(a.x), Math.round(a.y), a.pose])
+  );
+
+  // 3) Transição de snapshot (idle -> working) desloca andando pelo corredor (nunca teleporte)
+  const engMove = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  engMove.syncFromDerived([sampleAgents[0]], { degraded: false, officeOpen: true });
+  const startX = engMove.getActor('bento').x;
+  const startY = engMove.getActor('bento').y;
+  engMove.syncFromDerived([{ ...sampleAgents[0], status: 'working', taskLabel: '#25 Montagem' }], { degraded: false, officeOpen: true });
+  const bentoMid = engMove.getActor('bento');
+  assert.equal(bentoMid.x, startX, 'Não deve teleportar no instante da transição');
+  assert.equal(bentoMid.y, startY, 'Não deve teleportar no instante da transição');
+  assert.ok(bentoMid.waypoints.length >= 4, 'Deve gerar caminho por waypoints até o Estúdio TikTok');
+
+  let sawWalk1 = false;
+  let sawWalk2 = false;
+  for (let i = 0; i < 220; i += 1) {
+    engMove.step(0.1);
+    if (bentoMid.pose === 'walk1') sawWalk1 = true;
+    if (bentoMid.pose === 'walk2') sawWalk2 = true;
+  }
+  assert.ok(sawWalk1 && sawWalk2, 'Deve alternar walk1/walk2 durante o deslocamento');
+  assert.equal(bentoMid.currentRoomId, 'estudio_tiktok');
+  assert.equal(bentoMid.pose, 'work');
+
+  // 4) Honestidade: idle nunca entra em pose 'work' nem vai a mesa de canal; working faz pausa curta na copa e volta
+  const engIdle = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  engIdle.syncFromDerived([
+    sampleAgents[0], // idle
+    sampleAgents[1], // queued
+    sampleAgents[2], // working
+    { id: 'sofia', name: 'Sofia', role: 'IG', outfit: '#ec4899', skin: '#f1c27d', hair: '#3b0764', roomId: 'quarto_instagram', restRoom: 'lounge', desk: [770, 176], rest: [380, 430], status: 'done', taskLabel: 'Reel publicado', raisedHand: false },
+    { id: 'caio', name: 'Caio', role: 'YT', outfit: '#dc2626', skin: '#c68642', hair: '#1f2937', roomId: 'biblioteca_youtube', restRoom: 'lounge', desk: [615, 182], rest: [335, 430], status: 'blocked', taskLabel: 'Bloqueado', raisedHand: false }
+  ], { degraded: false, officeOpen: true });
+
+  const caioStart = [engIdle.getActor('caio').x, engIdle.getActor('caio').y];
+  let sawDoneJump = false;
+  let sawCoffeeBreak = false;
+  const channelWorkRooms = new Set(['estudio_tiktok', 'biblioteca_youtube', 'quarto_instagram', 'escritorio_esteira']);
+
+  for (let i = 0; i < 450; i += 1) {
+    engIdle.step(0.1);
+    const b = engIdle.getActor('bento');
+    const n = engIdle.getActor('nina');
+    const l = engIdle.getActor('livia');
+    const s = engIdle.getActor('sofia');
+    const c = engIdle.getActor('caio');
+
+    assert.notEqual(b.pose, 'work', 'Agente idle nunca pode assumir pose work');
+    if (b.waypoints.length === 0) {
+      assert.ok(COMMON_AMBIENT_ROOMS.includes(b.currentRoomId) || b.currentRoomId === b.restRoom, 'Agente idle só descansa em salas comuns');
+      assert.equal(channelWorkRooms.has(b.currentRoomId), false, 'Agente idle nunca senta em sala de produção de canal');
+    }
+    assert.notEqual(n.pose, 'work', 'Agente queued nunca finge trabalhar');
+    if (l.substate === 'coffee_break') sawCoffeeBreak = true;
+    if (s.jumpOffset < -1) sawDoneJump = true;
+    assert.equal(c.x, caioStart[0], 'Agente blocked permanece parado');
+    assert.equal(c.y, caioStart[1], 'Agente blocked permanece parado');
+  }
+  assert.ok(sawDoneJump, 'Agente done deve comemorar com pulinho');
+  assert.ok(sawCoffeeBreak, 'Agente working deve fazer pausa curta na copa sem perder status working');
+  assert.equal(engIdle.getActor('livia').status, 'working');
+
+  // 5) Y-sort estrito no getRenderList()
+  const rendered = engIdle.getRenderList();
+  for (let i = 1; i < rendered.length; i += 1) {
+    assert.ok(rendered[i].y >= rendered[i - 1].y, 'RenderList deve estar ordenada por Y crescente');
+  }
+
+  // 6) Modo degradado congela novas transições comportamentais
+  const engDeg = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  engDeg.syncFromDerived([sampleAgents[0]], { degraded: false, officeOpen: true });
+  engDeg.syncFromDerived([{ ...sampleAgents[0], status: 'working' }], { degraded: true, officeOpen: true });
+  assert.equal(engDeg.getActor('bento').waypoints.length, 0, 'Modo degradado deve congelar novos deslocamentos');
+
+  // 7) Contrato de integração em casa.html
+  const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
+  assert.match(casaHtml, /lib\/casa\/behavior\.js/);
+  assert.match(casaHtml, /drawPropAnimations/);
+  assert.match(casaHtml, /connect-src 'none'/);
+});
