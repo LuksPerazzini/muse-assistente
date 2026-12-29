@@ -790,7 +790,7 @@ test('Casa-3 (motor de comportamento): waypoints sem atravessar parede, seed det
     const s = engIdle.getActor('sofia');
     const c = engIdle.getActor('caio');
 
-    assert.notEqual(b.pose, 'work', 'Agente idle nunca pode assumir pose work');
+    assert.notEqual(b.activeEffect, 'pc_screen', 'Agente idle nunca pode usar PC de canal');
     if (b.waypoints.length === 0) {
       assert.ok(COMMON_AMBIENT_ROOMS.includes(b.currentRoomId) || b.currentRoomId === b.restRoom, 'Agente idle só descansa em salas comuns');
       assert.equal(channelWorkRooms.has(b.currentRoomId), false, 'Agente idle nunca senta em sala de produção de canal');
@@ -821,5 +821,97 @@ test('Casa-3 (motor de comportamento): waypoints sem atravessar parede, seed det
   const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
   assert.match(casaHtml, /lib\/casa\/behavior\.js/);
   assert.match(casaHtml, /drawPropAnimations/);
+  assert.match(casaHtml, /connect-src 'none'/);
+});
+
+test('Casa-4 (interação com objetos): reserva exclusiva, liberação em transição, idle nunca mesa de canal e sequência aproximação->uso', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {
+    INTERACTION_POINTS,
+    POINTS_BY_ID,
+    canAgentUsePoint,
+    InteractionReservationManager
+  } = require('../lib/casa/interactions.js');
+  const { CasaBehaviorEngine } = require('../lib/casa/behavior.js');
+
+  // 1) Cobertura declarativa de props obrigatórios em dados
+  const kinds = new Set(INTERACTION_POINTS.map((p) => p.kind));
+  for (const reqKind of ['desk', 'sofa', 'coffee', 'fridge', 'table', 'bookshelf', 'kanban', 'reception', 'vault', 'workbench', 'car', 'bridge', 'pond']) {
+    assert.ok(kinds.has(reqKind), `Prop obrigatório ausente nos pontos declarativos: ${reqKind}`);
+  }
+  assert.equal(INTERACTION_POINTS.filter((p) => p.kind === 'sofa').length, 2, 'Sofá do lounge deve ter 2 lugares');
+
+  // 2) Honestidade: agente idle NUNCA pode reservar nenhuma mesa de produção de canal
+  const idleBento = { id: 'bento', status: 'idle' };
+  for (const pt of INTERACTION_POINTS.filter((p) => p.isChannelDesk)) {
+    assert.equal(canAgentUsePoint(pt, idleBento), false, `idle não pode usar mesa de canal ${pt.id}`);
+  }
+
+  // 3) Reserva exclusiva (1 por ponto) e prioridade absoluta para working
+  const mgr = new InteractionReservationManager();
+  const idleA = { id: 'helena', status: 'idle' };
+  const idleB = { id: 'greta', status: 'idle' };
+  assert.equal(mgr.reserve('copa_coffee', idleA).ok, true);
+  assert.equal(mgr.reserve('copa_coffee', idleB).ok, false);
+  assert.equal(mgr.reserve('copa_coffee', idleB).reason, 'occupied');
+
+  // Priority (working) desaloja ocupante não-prioritário na copa_coffee se necessário
+  const workLivia = { id: 'livia', status: 'working' };
+  const prioRes = mgr.reserve('copa_coffee', workLivia, { priority: true });
+  assert.equal(prioRes.ok, true);
+  assert.equal(prioRes.evictedAgentId, 'helena');
+  assert.equal(mgr.getOccupant('copa_coffee'), 'livia');
+
+  // 4) Sequência completa no motor: aproximação -> alinhamento -> uso (efeito ativo) -> liberação em transição de status
+  const bentoDef = {
+    id: 'bento', name: 'Bento', role: 'Editor', outfit: '#0d9488', skin: '#e0ac69', hair: '#1e293b',
+    roomId: 'estudio_tiktok', restRoom: 'lounge', desk: [478, 176], rest: [285, 430],
+    status: 'idle', taskLabel: 'Idle', raisedHand: false
+  };
+  const eng = new CasaBehaviorEngine({ dayKey: '2026-12-29' });
+  eng.syncFromDerived([bentoDef], { degraded: false, officeOpen: true });
+
+  // Força bento a sentar no sofá do lounge
+  const sofaPt = POINTS_BY_ID.lounge_sofa_1;
+  assert.equal(eng._startInteraction(eng.getActor('bento'), sofaPt), true);
+  assert.equal(eng.getActor('bento').interactionPhase, 'approaching');
+  // Último waypoint antes do alinhamento deve ser o ponto de aproximação (nunca direto em usePos)
+  const lastApproachWp = eng.getActor('bento').waypoints[eng.getActor('bento').waypoints.length - 1];
+  assert.deepEqual([lastApproachWp.x, lastApproachWp.y], sofaPt.approach);
+
+  let sawAligning = false;
+  let sawSofaUsing = false;
+  for (let i = 0; i < 60; i += 1) {
+    eng.step(0.1);
+    if (eng.getActor('bento').interactionPhase === 'aligning') sawAligning = true;
+    if (eng.getActor('bento').interactionPhase === 'using') {
+      sawSofaUsing = true;
+      break;
+    }
+  }
+  assert.ok(sawAligning, 'Deve passar pela fase aligning antes de sentar');
+  assert.ok(sawSofaUsing, 'Deve atingir fase using no sofá');
+  assert.equal(eng.getActivePropEffects().lounge_sofa_1.effect, 'sofa_sit');
+
+  // Transição de status idle -> working libera o sofá imediatamente e reserva mesa do Estúdio TikTok
+  eng.syncFromDerived([{ ...bentoDef, status: 'working', taskLabel: '#25 Montagem' }], { degraded: false, officeOpen: true });
+  assert.equal(eng.reservations.isOccupied('lounge_sofa_1'), false, 'Sofá deve ser liberado imediatamente na transição');
+  const deskId = eng.getActor('bento').interactionPointId;
+  assert.ok(deskId === 'tiktok_desk_1' || deskId === 'tiktok_desk_2', 'Working deve reservar mesa do Estúdio TikTok');
+  assert.equal(eng.getActor('bento').interactionPhase, 'approaching');
+
+  // Anda até a mesa, alinha e acende a tela do PC
+  for (let i = 0; i < 200; i += 1) {
+    eng.step(0.1);
+    if (eng.getActor('bento').interactionPhase === 'using') break;
+  }
+  assert.equal(eng.getActor('bento').interactionPhase, 'using');
+  assert.equal(eng.getActivePropEffects()[deskId].effect, 'pc_screen');
+
+  // 5) Contrato de integração em casa.html
+  const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
+  assert.match(casaHtml, /lib\/casa\/interactions\.js/);
+  assert.match(casaHtml, /getActivePropEffects/);
   assert.match(casaHtml, /connect-src 'none'/);
 });

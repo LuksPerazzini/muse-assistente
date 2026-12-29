@@ -312,6 +312,7 @@
     </div>
   </div>
 
+  <script src="lib/casa/interactions.js"></script>
   <script src="lib/casa/behavior.js"></script>
   <script>
     'use strict';
@@ -884,24 +885,54 @@
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(mAng) * 6, cy + Math.sin(mAng) * 6); ctx.stroke();
     }
 
-    function drawPropAnimations(r, lit, t, workingRooms) {
+    function drawPropAnimations(r, lit, t, workingRooms, activeEffects) {
       if (!ui.officeOpen) return;
       const { id, x, y } = r;
+      const effects = activeEffects || {};
+      const roomEffects = Object.values(effects).filter((e) => e.roomId === id);
 
       // 1. Relógio na parede do Hub e Recepção (hora real America/Sao_Paulo)
       if (id === 'hub' || id === 'recepcao') {
         drawWallClock(x + r.w - 18, y + 14);
       }
 
-      // 2. Vapor suave saindo da máquina de café na Copa
+      // 2. Vapor da máquina de café na Copa (intensifica quando alguém está tirando café)
       if (id === 'copa') {
-        for (let i = 0; i < 3; i += 1) {
-          const phase = ((t * 0.7 + i * 0.33) % 1);
-          const sx = x + 98 + Math.sin(t * 2.5 + i * 2) * 3;
-          const sy = y + 40 - phase * 18;
-          const alpha = (1 - phase) * 0.55;
+        const brewing = Boolean(effects.copa_coffee);
+        const puffs = brewing ? 5 : 3;
+        for (let i = 0; i < puffs; i += 1) {
+          const phase = ((t * (brewing ? 1.15 : 0.7) + i / puffs) % 1);
+          const sx = x + 98 + Math.sin(t * 2.8 + i * 2) * 3.5;
+          const sy = y + 42 - phase * (brewing ? 24 : 18);
+          const alpha = (1 - phase) * (brewing ? 0.78 : 0.5);
           ctx.fillStyle = `rgba(241, 245, 249, ${alpha.toFixed(2)})`;
-          ctx.fillRect(Math.round(sx), Math.round(sy), 3, 3);
+          ctx.fillRect(Math.round(sx), Math.round(sy), brewing ? 4 : 3, 3);
+        }
+        if (brewing) {
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(x + 96, y + 54, 4, 3);
+        }
+        // Geladeira aberta (efeito de porta aberta + luz fria no piso)
+        if (effects.copa_fridge) {
+          ctx.fillStyle = 'rgba(125, 211, 252, 0.34)';
+          ctx.beginPath();
+          ctx.moveTo(x + 48, y + 44);
+          ctx.lineTo(x + 76, y + 66);
+          ctx.lineTo(x + 68, y + 92);
+          ctx.lineTo(x + 42, y + 78);
+          ctx.closePath();
+          ctx.fill();
+          pxRect(x + 56, y + 38, 12, 42, '#dc2626', '#450a0a');
+          pxRect(x + 58, y + 44, 6, 26, '#e0f2fe');
+        }
+        // Xícaras na mesa da Copa quando moradores sentam com café
+        if (effects.copa_table_1) {
+          pxRect(x + 64, y + 124, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 65, y + 125, 4, 2);
+        }
+        if (effects.copa_table_2) {
+          pxRect(x + 124, y + 124, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 125, y + 125, 4, 2);
         }
       }
 
@@ -924,10 +955,8 @@
       // 4. REC e ring light pulsando SOMENTE quando Estúdio TikTok está com trabalho ativo (working)
       if (id === 'estudio_tiktok' && workingRooms.has('estudio_tiktok')) {
         const pulse = 0.5 + 0.5 * Math.sin(t * 5);
-        // Ponto REC piscando
         ctx.fillStyle = `rgba(248, 113, 113, ${(0.35 + pulse * 0.65).toFixed(2)})`;
         ctx.beginPath(); ctx.arc(x + 155, y + 13, 3, 0, Math.PI * 2); ctx.fill();
-        // Halo suave do ring light
         const rg = ctx.createRadialGradient(x + 62, y + 52, 4, x + 62, y + 52, 24 + pulse * 5);
         rg.addColorStop(0, `rgba(254, 240, 138, ${(0.28 + pulse * 0.16).toFixed(2)})`);
         rg.addColorStop(1, 'rgba(254, 240, 138, 0)');
@@ -935,7 +964,7 @@
         ctx.beginPath(); ctx.arc(x + 62, y + 52, 29, 0, Math.PI * 2); ctx.fill();
       }
 
-      // 5. Ondulação / reflexo suave no lago da Capitu
+      // 5. Ondulação / reflexo no lago da Capitu (+ ondas concêntricas quando Capitu nada)
       if (id === 'lago_capivara') {
         ctx.fillStyle = 'rgba(224, 242, 254, 0.45)';
         const w1 = Math.sin(t * 1.8) * 5;
@@ -943,17 +972,60 @@
         ctx.fillRect(Math.round(x + 42 + w1), y + 128, 14, 2);
         ctx.fillRect(Math.round(x + 114 + w2), y + 144, 16, 2);
         ctx.fillRect(Math.round(x + 82 - w1), y + 154, 10, 2);
+        if (effects.capivara_pond) {
+          const [px, py] = effects.capivara_pond.usePos;
+          const r1 = 10 + ((t * 14) % 16);
+          ctx.strokeStyle = `rgba(224, 242, 254, ${(0.75 - ((r1 - 10) / 16) * 0.65).toFixed(2)})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.ellipse(px, py + 8, r1, r1 * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
+        }
       }
 
-      // 6. Brilho sutil nos monitores quando a mesa está ocupada por morador trabalhando
-      if (lit && workingRooms.has(id)) {
-        const glowAlpha = (0.12 + 0.08 * Math.sin(t * 4 + x)).toFixed(2);
-        ctx.fillStyle = `rgba(56, 189, 248, ${glowAlpha})`;
-        if (id === 'hub') ctx.fillRect(x + 64, y + 92, 34, 16);
-        else if (id === 'estudio_tiktok') { ctx.fillRect(x + 34, y + 104, 28, 14); ctx.fillRect(x + 104, y + 104, 28, 14); }
-        else if (id === 'biblioteca_youtube') { ctx.fillRect(x + 36, y + 106, 28, 14); ctx.fillRect(x + 102, y + 106, 28, 14); }
-        else if (id === 'quarto_instagram') ctx.fillRect(x + 56, y + 102, 32, 16);
-        else if (id === 'escritorio_esteira') { ctx.fillRect(x + 30, y + 104, 28, 14); ctx.fillRect(x + 96, y + 104, 28, 14); }
+      // 6. Efeito de cofre aberto pela Vera (brilho dourado + faíscas)
+      if (id === 'cofre_financeiro' && effects.cofre_vault) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 4.5);
+        const vg = ctx.createRadialGradient(x + 54, y + 66, 4, x + 54, y + 66, 36 + pulse * 6);
+        vg.addColorStop(0, `rgba(253, 224, 71, ${(0.45 + pulse * 0.25).toFixed(2)})`);
+        vg.addColorStop(1, 'rgba(253, 224, 71, 0)');
+        ctx.fillStyle = vg;
+        ctx.beginPath(); ctx.arc(x + 54, y + 66, 42, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(Math.round(x + 44 + Math.sin(t * 6) * 10), Math.round(y + 58 + Math.cos(t * 5) * 6), 3, 3);
+      }
+
+      // 7. Garagem Labs: faíscas na bancada ou capô aberto no carro
+      if (id === 'garagem_labs') {
+        if (effects.garagem_workbench) {
+          const sp = Math.sin(t * 12) > 0;
+          ctx.fillStyle = sp ? '#fde047' : '#fb923c';
+          ctx.fillRect(Math.round(x + 144 + Math.sin(t * 9) * 8), Math.round(y + 62 + Math.cos(t * 11) * 4), 3, 3);
+        }
+        if (effects.garagem_car) {
+          // Capô levantado + brilho diagnóstico
+          pxRect(x + 40, y + 114, 24, 10, '#7c2d12', '#0f172a');
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+          ctx.fillRect(x + 44, y + 118, 16, 4);
+        }
+      }
+
+      // 8. Kanban / Estante: destaque discreto quando alguém consulta
+      for (const eff of roomEffects) {
+        if (eff.effect === 'kanban_point') {
+          const [kx, ky] = eff.usePos;
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.75)';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(kx - 14, ky - 40, 28, 16);
+        } else if (eff.effect === 'pc_screen' && lit) {
+          // Tela de PC acesa com linhas sutis de atividade SOMENTE na mesa ocupada
+          const [dx, dy] = eff.usePos;
+          const glowAlpha = (0.20 + 0.10 * Math.sin(t * 4.5 + dx)).toFixed(2);
+          ctx.fillStyle = `rgba(56, 189, 248, ${glowAlpha})`;
+          ctx.fillRect(dx - 16, dy - 64, 32, 16);
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.75)';
+          const barW = 10 + Math.round((Math.sin(t * 5 + dx) + 1) * 6);
+          ctx.fillRect(dx - 12, dy - 60, barW, 2);
+          ctx.fillRect(dx - 12, dy - 55, 18, 2);
+        }
       }
     }
 
@@ -1120,17 +1192,26 @@
       if (!ag || !ag.visible || ag.status === 'off-duty') return;
 
       const cx = Math.round(ag.x);
-      const cy = Math.round(ag.y + (ag.bobOffset || 0) + (ag.jumpOffset || 0));
+      const seatY = ag.seatOffsetY || 0;
+      const cy = Math.round(ag.y + seatY + (ag.bobOffset || 0) + (ag.jumpOffset || 0));
 
-      // Sombra no chão (fica fixa no chão mesmo durante o pulinho de comemoração)
-      ctx.fillStyle = 'rgba(0,0,0,0.34)';
-      ctx.beginPath(); ctx.ellipse(cx, Math.round(ag.y) + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+      // Sombra no chão (fica fixa no chão mesmo durante o pulinho de comemoração; oculta dentro da água)
+      if (ag.activeEffect !== 'pond_swim') {
+        ctx.fillStyle = 'rgba(0,0,0,0.34)';
+        ctx.beginPath(); ctx.ellipse(cx, Math.round(ag.y) + 15, 12, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+      }
 
       const rowIdx = CHAR_ROW_INDEX[ag.id];
       const colIdx = CHAR_POSE_INDEX[ag.pose || 'idle'] ?? 0;
       if (sprites.charsReady && typeof rowIdx === 'number') {
         const spriteSize = 46;
         ctx.save();
+        if (ag.activeEffect === 'pond_swim') {
+          // Recorta suavemente abaixo da linha d'água para Capitu nadando no lago
+          ctx.beginPath();
+          ctx.rect(cx - 26, cy - 36, 52, 44);
+          ctx.clip();
+        }
         if (ag.facingLeft) {
           ctx.translate(cx, 0);
           ctx.scale(-1, 1);
@@ -1154,6 +1235,27 @@
         pxRect(cx - 8, cy - 17, 16, 6, ag.hair, '#0f172a');
       }
 
+      // Linha d'água suave quando Capitu está nadando no lago
+      if (ag.activeEffect === 'pond_swim') {
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.75)';
+        ctx.fillRect(cx - 14, cy + 6, 28, 3);
+      }
+
+      // Xícara de café na mão quando carregando café
+      if (ag.carryingCup && ag.activeEffect !== 'pond_swim') {
+        const cupX = ag.facingLeft ? cx - 15 : cx + 10;
+        pxRect(cupX, cy - 2, 5, 5, '#f8fafc', '#334155');
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(cupX + 1, cy - 1, 3, 2);
+      }
+
+      // Livro aberto discreto quando lendo na estante
+      if (ag.activeEffect === 'book_read') {
+        pxRect(cx - 6, cy - 2, 12, 7, '#fef3c7', '#78350f');
+        ctx.fillStyle = '#92400e';
+        ctx.fillRect(cx, cy - 1, 1, 5);
+      }
+
       // Nameplate escura abaixo do personagem
       ctx.font = 'bold 9px "Segoe UI", sans-serif';
       const nw = ctx.measureText(ag.name).width + 14;
@@ -1166,7 +1268,7 @@
       ctx.fillStyle = '#f8fafc';
       ctx.fillText(ag.name, cx - nw / 2 + 10, Math.round(ag.y) + 26);
 
-      // Balão honesto (dado real do snapshot ou ícone genérico de pausa/social)
+      // Balão honesto (dado real do snapshot ou ícone genérico de interação/pausa/social)
       let bubbleText = null;
       let bubbleBg = '#ffffff';
       let bubbleBd = '#0f172a';
@@ -1181,7 +1283,7 @@
         bubbleBg = '#fef3c7';
         bubbleBd = '#d97706';
       } else if (ag.status === 'working') {
-        if (ag.substate === 'coffee_break') {
+        if (ag.substate === 'coffee_break' || ag.activeEffect === 'coffee_brew') {
           bubbleText = '☕';
           bubbleBg = '#f1f5f9';
           bubbleBd = '#475569';
@@ -1198,8 +1300,8 @@
         bubbleText = '✓ ' + (ag.taskLabel.length > 18 ? ag.taskLabel.slice(0, 17) + '…' : ag.taskLabel);
         bubbleBg = '#d1fae5';
         bubbleBd = '#059669';
-      } else if (ag.status === 'idle' && ag.socialBubble) {
-        bubbleText = ag.socialBubble;
+      } else if (ag.status === 'idle' && (ag.activeIcon || ag.socialBubble)) {
+        bubbleText = ag.activeIcon || ag.socialBubble;
         bubbleBg = 'rgba(248, 250, 252, 0.92)';
         bubbleBd = '#64748b';
         bubbleY = cy - 36;
@@ -1262,6 +1364,7 @@
 
       const der = ui.derived;
       const renderAgents = ui.behavior.getRenderList();
+      const activeEffects = ui.behavior.getActivePropEffects();
       const workingRooms = new Set(
         renderAgents
           .filter((a) => a.status === 'working' && a.substate === 'primary' && a.waypoints.length === 0)
@@ -1274,7 +1377,7 @@
         const lit = ui.officeOpen && (!ui.nightMode || isActive);
         drawRoomFloor(r);
         drawRoomFurniture(r, lit);
-        drawPropAnimations(r, lit, t, workingRooms);
+        drawPropAnimations(r, lit, t, workingRooms, activeEffects);
 
         // Contorno da parede + porta
         ctx.strokeStyle = ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id ? '#34d399' : '#0f172a';
