@@ -1081,33 +1081,45 @@
     }
 
     function drawChairSouth(x, y, w, h) {
-      // Cadeira ergonômica frontal alta e legível (encosto + apoio de cabeça visíveis acima do tampo!)
-      pxRect(x + 7, y, w - 14, 6, '#475569', '#0f172a');          // apoio de cabeça
-      pxRect(x + 4, y + 5, w - 8, 13, '#334155', '#0f172a');      // encosto principal
-      pxRect(x + 6, y + 7, w - 12, 8, '#64748b');                 // brilho do estofado
-      // Assento + braços laterais
-      pxRect(x + 3, y + 17, w - 6, 9, '#1e293b', '#0f172a');
-      pxRect(x + 1, y + 15, 4, 9, '#475569', '#0f172a');
-      pxRect(x + w - 5, y + 15, 4, 9, '#475569', '#0f172a');
+      // Cadeira ergonômica frontal alta e INCONFUNDÍVEL (estofado azul-ardósia contrastado + contorno forte)
+      pxRect(x + 7, y, w - 14, 7, '#60a5fa', '#0f172a');          // apoio de cabeça bem visível
+      pxRect(x + 4, y + 6, w - 8, 15, '#2563eb', '#0f172a');      // encosto principal contrastado
+      pxRect(x + 7, y + 8, w - 14, 9, '#3b82f6');                 // almofada central iluminada
+      pxRect(x + 9, y + 10, w - 18, 3, '#93c5fd');                // brilho superior do encosto
+      // Assento + braços laterais metálicos
+      pxRect(x + 3, y + 20, w - 6, 9, '#1e293b', '#0f172a');
+      pxRect(x + 1, y + 16, 4, 11, '#94a3b8', '#0f172a');
+      pxRect(x + w - 5, y + 16, 4, 11, '#94a3b8', '#0f172a');
       // Base com rodinhas
-      pxRect(x + Math.round(w / 2) - 2, y + 26, 4, 4, '#475569');
-      pxRect(x + 5, y + 29, w - 10, 3, '#1e293b');
+      pxRect(x + Math.round(w / 2) - 2, y + 29, 4, 5, '#64748b');
+      pxRect(x + 5, y + 33, w - 10, 4, '#0f172a');
     }
 
     function drawChairNorth(x, y, w, h) {
-      // Cadeira virada para o norte (lado sul da mesa da copa — costas voltadas para a câmera)
-      pxRect(x + 3, y + 2, w - 6, 12, '#334155', '#0f172a');
-      pxRect(x + 5, y + 4, w - 10, 7, '#64748b');
-      pxRect(x + 5, y + 14, 3, 5, '#1e293b');
-      pxRect(x + w - 8, y + 14, 3, 5, '#1e293b');
+      // Cadeira da copa virada para o norte (lado sul da mesa — encosto azul-ardósia bem visível)
+      pxRect(x + 2, y + 2, w - 4, 14, '#2563eb', '#0f172a');
+      pxRect(x + 5, y + 4, w - 10, 8, '#60a5fa');
+      pxRect(x + 5, y + 16, 4, 5, '#0f172a');
+      pxRect(x + w - 9, y + 16, 4, 5, '#0f172a');
     }
 
     function drawWaitChairEast(x, y, w, h) {
-      // Poltrona de espera encostada na parede esquerda virada para o leste
-      pxRect(x + 1, y + 2, 7, h - 4, '#475569', '#0f172a');       // encosto na parede
-      pxRect(x + 7, y + 4, w - 9, h - 8, '#334155', '#0f172a');   // assento
-      pxRect(x + 6, y + 2, w - 8, 4, '#64748b', '#0f172a');       // braço superior
-      pxRect(x + 6, y + h - 6, w - 8, 4, '#64748b', '#0f172a');   // braço inferior
+      // Poltrona de espera estofada encostada na parede esquerda virada para o leste
+      pxRect(x + 1, y + 2, 8, h - 4, '#0284c7', '#0f172a');       // encosto alto na parede
+      pxRect(x + 3, y + 4, 4, h - 8, '#38bdf8');                  // brilho do encosto
+      pxRect(x + 8, y + 5, w - 10, h - 10, '#0369a1', '#0f172a'); // assento estofado
+      pxRect(x + 7, y + 2, w - 8, 4, '#64748b', '#0f172a');       // braço superior
+      pxRect(x + 7, y + h - 6, w - 8, 4, '#64748b', '#0f172a');   // braço inferior
+    }
+
+    function drawSideCabinet(x, y, w, h) {
+      // Gaveteiro / armário baixo de escritório ou oficina
+      pxRect(x, y, w, h, '#64748b', '#0f172a');
+      pxRect(x + 2, y + 2, w - 4, 6, '#94a3b8');
+      pxRect(x + 3, y + 10, w - 6, 9, '#475569', '#0f172a');
+      pxRect(x + Math.round(w / 2) - 3, y + 14, 6, 2, '#e2e8f0');
+      pxRect(x + 3, y + 21, w - 6, 10, '#475569', '#0f172a');
+      pxRect(x + Math.round(w / 2) - 3, y + 25, 6, 2, '#e2e8f0');
     }
 
     function drawFloorLamp(x, y, w, h, lit) {
@@ -1179,6 +1191,10 @@
         drawSideShelf(p.x, p.y, p.w, p.h);
         return;
       }
+      if (p.prop === 'side_cabinet') {
+        drawSideCabinet(p.x, p.y, p.w, p.h);
+        return;
+      }
       if (p.prop === 'desk_south') {
         drawDeskSouth(p.x, p.y, p.w, p.h);
         return;
@@ -1202,14 +1218,22 @@
       const { id, x, y, w, h, row } = r;
 
       // Tapetes, vaga demarcada da garagem e áreas funcionais (no piso)
-      if (id === 'hub') {
+      if (id === 'recepcao') {
+        pxRect(x + 28, y + 142, w - 56, 44, 'rgba(148, 163, 184, 0.22)', 'rgba(100, 116, 139, 0.35)');
+      } else if (id === 'hub') {
         pxRect(x + 18, y + 60, w - 36, 120, 'rgba(52, 211, 153, 0.14)', 'rgba(16, 185, 129, 0.36)');
       } else if (id === 'estudio_tiktok') {
         pxRect(x + 14, y + 62, w - 28, 120, 'rgba(45, 212, 191, 0.12)');
+      } else if (id === 'biblioteca_youtube') {
+        pxRect(x + 20, y + 86, w - 40, 86, 'rgba(248, 113, 113, 0.12)', 'rgba(239, 68, 68, 0.24)');
       } else if (id === 'quarto_instagram') {
         pxRect(x + 16, y + 62, w - 32, 118, 'rgba(244, 114, 182, 0.14)');
+      } else if (id === 'escritorio_esteira') {
+        pxRect(x + 16, y + 86, w - 32, 86, 'rgba(56, 189, 248, 0.12)', 'rgba(14, 165, 233, 0.25)');
       } else if (id === 'lounge') {
         pxRect(x + 24, y + 66, w - 48, 108, 'rgba(167, 139, 250, 0.18)', 'rgba(139, 92, 246, 0.35)');
+      } else if (id === 'cofre_financeiro') {
+        pxRect(x + 22, y + 92, w - 44, 72, 'rgba(251, 191, 36, 0.12)', 'rgba(245, 158, 11, 0.26)');
       } else if (id === 'garagem_labs') {
         // Vaga demarcada amarela no piso da garagem para o carro
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';

@@ -1213,3 +1213,105 @@ test('Casa-5.3 (estação legível, Copa 4 lugares, salas equipadas, corredor se
   assert.match(casaHtml, /drawWaitChairEast/);
   assert.match(casaHtml, /drawChairNorth/);
 });
+
+test('Casa-5.4 (cadeira inconfundível, sentar real, fila na porta e simulação ao vivo 60s): fecha brecha fixture × ao vivo', () => {
+  const {
+    ROOM_RECTS,
+    ROOM_PROPS,
+    DOOR_OPENINGS,
+    WALL_COLLIDERS,
+    PROP_COLLIDERS
+  } = require('../lib/casa/layout.js');
+  const { INTERACTION_POINTS } = require('../lib/casa/interactions.js');
+  const { deriveCasaState } = require('../lib/casa/model.js');
+  const { CasaBehaviorEngine, ROOM_GEOMETRY } = require('../lib/casa/behavior.js');
+
+  // 1) Geometria de visibilidade das cadeiras: área visível acima do tampo >= 680 px² em TODA estação
+  const desks = ROOM_PROPS.filter((p) => p.prop === 'desk_south' || p.prop === 'reception');
+  assert.ok(desks.length >= 9);
+  for (const desk of desks) {
+    const chair = ROOM_PROPS.find((p) => p.deskSet && p.deskSet.setId === desk.deskSet.setId && p.deskSet.role === 'chair');
+    assert.ok(chair, `Estação ${desk.id} precisa de cadeira pareada`);
+    const visibleAbove = desk.y - chair.y;
+    const visibleArea = chair.w * visibleAbove;
+    assert.ok(visibleAbove >= 22, `Encosto de ${chair.id} deve sobressair >=22px acima de ${desk.id} (atual ${visibleAbove}px)`);
+    assert.ok(visibleArea >= 680, `Área visível de ${chair.id} acima de ${desk.id} deve ser >=680px² (atual ${visibleArea}px²)`);
+  }
+
+  // 2) Todos os ROOM_GEOMETRY.spots estão livres de paredes e móveis sólidos
+  for (const geo of Object.values(ROOM_GEOMETRY)) {
+    for (const [sx, sy] of geo.spots) {
+      for (const c of [...WALL_COLLIDERS, ...PROP_COLLIDERS]) {
+        const inside = sx >= c.x && sx <= c.x + c.w && sy >= c.y && sy <= c.y + c.h;
+        assert.equal(inside, false, `Spot (${sx},${sy}) de ${geo.id} não pode cair sobre ${c.id}`);
+      }
+    }
+  }
+
+  // 3) Reprodução do snapshot AO VIVO do print do Lucas (quase todos idle, Vera em alerta crítico 0d, 0 itens em_curso)
+  const liveReproSnapshot = {
+    source: 'staging',
+    generatedAt: '2026-12-30T15:00:00.000Z',
+    items: [
+      { id: 'tt-live-1', canal: 'tiktok_dentroem3d', tema: 'Chuveiro elétrico', etapa: 'agendado', emCurso: false, agendadoPara: '2026-12-30T22:00:00Z' },
+      { id: 'ig-live-1', canal: 'instagram_futureaihub1', tema: 'Reels IA', etapa: 'agendado', emCurso: false, agendadoPara: '2026-12-30T22:00:00Z' }
+    ],
+    reserves: [
+      { canal: 'tiktok_dentroem3d', postsAgendados: 0, garantidoAte: '2026-12-29' },
+      { canal: 'instagram_futureaihub1', postsAgendados: 0, garantidoAte: '2026-12-29' }
+    ],
+    activity: []
+  };
+  const derived = deriveCasaState(liveReproSnapshot, {
+    nowDate: new Date('2026-12-30T15:00:00.000Z'),
+    officeOpen: true
+  });
+
+  const eng = new CasaBehaviorEngine({ dayKey: '2026-12-30' });
+  eng.syncFromDerived(
+    derived.agents.map((a) => ({
+      ...a,
+      desk: [ROOM_RECTS.find((r) => r.id === a.roomId).door[0], ROOM_RECTS.find((r) => r.id === a.roomId).row === 'top' ? 240 : 372],
+      rest: [ROOM_RECTS.find((r) => r.id === a.restRoom).door[0], ROOM_RECTS.find((r) => r.id === a.restRoom).row === 'top' ? 240 : 372]
+    })),
+    { degraded: false, officeOpen: true }
+  );
+
+  // Muse gerente começa sentada na mesa do Hub mesmo quando idle/aguardando
+  const muse = eng.getActor('muse');
+  assert.equal(muse.interactionPointId, 'hub_desk', 'Muse gerente deve sentar na mesa do Hub quando idle/aguardando');
+  assert.equal(muse.interactionPhase, 'using');
+
+  // Conjunto de assentos/pontos declarados (única exceção permitida para estar dentro de AABB de prop, ex. sofá)
+  const declaredSeatPts = INTERACTION_POINTS.map((p) => p.usePos);
+  const nearDeclaredSeat = (x, y) => declaredSeatPts.some(([ux, uy]) => Math.hypot(x - ux, y - uy) <= 22);
+
+  // 4) Simulação autônoma 60s (600 ticks) SEM place() forçado:
+  //    - ZERO frames dentro de WALL_COLLIDERS
+  //    - ZERO frames dentro de PROP_COLLIDERS fora de assento declarado em uso/encaixe
+  //    - ZERO sobreposição simultânea (<=12px) dentro de vão de porta
+  for (let tick = 0; tick < 600; tick += 1) {
+    eng.step(0.1);
+    const actors = eng.getRenderList();
+    for (const actor of actors) {
+      const rx = actor.x;
+      const ry = actor.y + (actor.avoidOffsetY || 0);
+      for (const w of WALL_COLLIDERS) {
+        const inWall = rx >= w.x && rx <= w.x + w.w && ry >= w.y && ry <= w.y + w.h;
+        assert.equal(inWall, false, `LiveRepro tick ${tick}: ${actor.id} (${Math.round(rx)},${Math.round(ry)}) sobre parede ${w.id}`);
+      }
+      const inInteraction = actor.interactionPhase === 'using' || actor.interactionPhase === 'aligning' || actor.interactionPhase === 'leaving';
+      if (!inInteraction || !nearDeclaredSeat(rx, ry)) {
+        for (const pc of PROP_COLLIDERS) {
+          const inProp = rx >= pc.x && rx <= pc.x + pc.w && ry >= pc.y && ry <= pc.y + pc.h;
+          assert.equal(inProp, false, `LiveRepro tick ${tick}: ${actor.id} (${Math.round(rx)},${Math.round(ry)}) sobre prop ${pc.id} (phase=${actor.interactionPhase})`);
+        }
+      }
+    }
+    // Sem congestionamento/empilhamento no vão da porta
+    for (const d of DOOR_OPENINGS) {
+      const inDoor = actors.filter((a) => Math.abs(a.x - d.cx) <= 18 && Math.abs(a.y - d.y) <= 12);
+      assert.ok(inDoor.length <= 1, `LiveRepro tick ${tick}: ${inDoor.length} moradores empilhados na porta de ${d.roomId} (${inDoor.map((a) => a.id).join(',')})`);
+    }
+  }
+});
