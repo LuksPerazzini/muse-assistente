@@ -324,6 +324,8 @@
     const ROOM_RECTS = window.CasaLayout.ROOM_RECTS;
     const ROOM_BY_ID = window.CasaLayout.ROOM_BY_ID;
     const ROOM_PROPS = window.CasaLayout.ROOM_PROPS;
+    const WALL_COLLIDERS = window.CasaLayout.WALL_COLLIDERS;
+    const DOOR_OPENINGS = window.CasaLayout.DOOR_OPENINGS;
 
     // Posições de mesa/descanso por agente
     const AGENT_DEFS = [
@@ -888,37 +890,37 @@
         const puffs = brewing ? 5 : 3;
         for (let i = 0; i < puffs; i += 1) {
           const phase = ((t * (brewing ? 1.15 : 0.7) + i / puffs) % 1);
-          const sx = x + 98 + Math.sin(t * 2.8 + i * 2) * 3.5;
-          const sy = y + 42 - phase * (brewing ? 24 : 18);
+          const sx = x + 136 + Math.sin(t * 2.8 + i * 2) * 3.5;
+          const sy = y + 50 - phase * (brewing ? 24 : 18);
           const alpha = (1 - phase) * (brewing ? 0.78 : 0.5);
           ctx.fillStyle = `rgba(241, 245, 249, ${alpha.toFixed(2)})`;
           ctx.fillRect(Math.round(sx), Math.round(sy), brewing ? 4 : 3, 3);
         }
         if (brewing) {
           ctx.fillStyle = '#fbbf24';
-          ctx.fillRect(x + 96, y + 54, 4, 3);
+          ctx.fillRect(x + 134, y + 62, 4, 3);
         }
         // Geladeira aberta (efeito de porta aberta + luz fria no piso)
         if (effects.copa_fridge) {
           ctx.fillStyle = 'rgba(125, 211, 252, 0.34)';
           ctx.beginPath();
-          ctx.moveTo(x + 48, y + 44);
-          ctx.lineTo(x + 76, y + 66);
-          ctx.lineTo(x + 68, y + 92);
-          ctx.lineTo(x + 42, y + 78);
+          ctx.moveTo(x + 48, y + 54);
+          ctx.lineTo(x + 76, y + 76);
+          ctx.lineTo(x + 68, y + 102);
+          ctx.lineTo(x + 42, y + 88);
           ctx.closePath();
           ctx.fill();
-          pxRect(x + 56, y + 38, 12, 42, '#dc2626', '#450a0a');
-          pxRect(x + 58, y + 44, 6, 26, '#e0f2fe');
+          pxRect(x + 56, y + 48, 12, 42, '#dc2626', '#450a0a');
+          pxRect(x + 58, y + 54, 6, 26, '#e0f2fe');
         }
         // Xícaras na mesa da Copa quando moradores sentam com café
         if (effects.copa_table_1) {
-          pxRect(x + 64, y + 124, 6, 6, '#f8fafc', '#475569');
-          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 65, y + 125, 4, 2);
+          pxRect(x + 58, y + 148, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 59, y + 149, 4, 2);
         }
         if (effects.copa_table_2) {
-          pxRect(x + 124, y + 124, 6, 6, '#f8fafc', '#475569');
-          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 125, y + 125, 4, 2);
+          pxRect(x + 124, y + 148, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 125, y + 149, 4, 2);
         }
       }
 
@@ -1092,29 +1094,63 @@
     }
 
     function drawRoomShell(r, lit) {
-      const { id, x, y, w } = r;
-      // Parede interna superior (faixa 2.5D)
-      pxRect(x, y, w, 28, '#2b3549', '#0f172a');
-      // Placa do cômodo
-      pxRect(x + 8, y + 5, Math.min(w - 16, 118), 16, '#0f172a', r.accent);
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 9.5px "Segoe UI", sans-serif';
-      ctx.fillText(r.name, x + 13, y + 16);
+      const { id, x, y, w, h, row } = r;
 
-      // Tapetes/áreas de piso e sinais de parede (sem móveis soltos)
+      // Tapetes, vaga demarcada da garagem e áreas funcionais (no piso)
       if (id === 'hub') {
         pxRect(x + 18, y + 60, w - 36, 120, 'rgba(52, 211, 153, 0.14)', 'rgba(16, 185, 129, 0.36)');
+      } else if (id === 'estudio_tiktok') {
+        pxRect(x + 14, y + 62, w - 28, 120, 'rgba(45, 212, 191, 0.12)');
+      } else if (id === 'quarto_instagram') {
+        pxRect(x + 16, y + 62, w - 32, 118, 'rgba(244, 114, 182, 0.14)');
+      } else if (id === 'lounge') {
+        pxRect(x + 24, y + 66, w - 48, 108, 'rgba(167, 139, 250, 0.18)', 'rgba(139, 92, 246, 0.35)');
+      } else if (id === 'garagem_labs') {
+        // Vaga demarcada amarela no piso da garagem para o carro
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x + 10, y + 102, 118, 76);
+        ctx.setLineDash([]);
+      }
+
+      // Placa do cômodo: na faixa superior (fileira de cima) ou na faixa inferior (fileira de baixo) — NUNCA bloqueando a porta!
+      const badgeY = row === 'top' ? y + 5 : y + h - 19;
+      pxRect(x + 8, badgeY, Math.min(w - 16, 118), 16, '#0f172a', r.accent);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 9.5px "Segoe UI", sans-serif';
+      ctx.fillText(r.name, x + 13, badgeY + 11);
+
+      if (id === 'hub') {
         pxRect(x + 128, y + 6, 22, 14, lit ? '#10b981' : '#334155', '#0f172a');
       } else if (id === 'estudio_tiktok') {
-        pxRect(x + 14, y + 62, w - 28, 120, 'rgba(45, 212, 191, 0.13)');
         pxRect(x + 132, y + 6, 28, 14, lit ? '#ef4444' : '#475569', '#0f172a');
         ctx.fillStyle = '#fff'; ctx.font = 'bold 8px sans-serif'; ctx.fillText('REC', x + 137, y + 16);
       } else if (id === 'quarto_instagram') {
-        pxRect(x + 18, y + 62, w - 36, 116, 'rgba(244, 114, 182, 0.15)');
         pxRect(x + 126, y + 6, 16, 14, '#f472b6', '#0f172a');
       } else if (id === 'lounge') {
-        pxRect(x + 20, y + 52, w - 40, 126, 'rgba(167, 139, 250, 0.15)');
-        pxRect(x + 130, y + 6, 54, 14, lit ? '#38bdf8' : '#334155', '#0f172a');
+        pxRect(x + 132, badgeY + 1, 52, 14, lit ? '#38bdf8' : '#334155', '#0f172a');
+      }
+    }
+
+    function drawWallsAndDoors() {
+      // Desenha exatamente os segmentos de WALL_COLLIDERS (parede desenhada === colisor físico)
+      for (const w of WALL_COLLIDERS) {
+        if (w.isHeader || w.isFooter) {
+          pxRect(w.x, w.y, w.w, w.h, '#243044', '#0f172a');
+        } else {
+          pxRect(w.x, w.y, w.w, w.h, '#1e293b', '#0f172a');
+        }
+      }
+      // Desenha vãos reais das portas com soleira clara e batentes de madeira
+      for (const d of DOOR_OPENINGS) {
+        pxRect(d.x1, d.y - 4, d.width, 8, '#e2e8f0');
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(d.x1 + 0.5, d.y - 3.5, d.width - 1, 7);
+        // Batentes esquerdo e direito
+        pxRect(d.x1 - 3, d.y - 5, 5, 10, '#92400e', '#451a03');
+        pxRect(d.x2 - 2, d.y - 5, 5, 10, '#92400e', '#451a03');
       }
     }
 
@@ -1332,20 +1368,20 @@
           .map((a) => a.currentRoomId)
       );
 
-      // 1. Pisos, paredes superiores, contornos e portas dos cômodos
+      // 1. Pisos dos cômodos, paredes reais com vãos de porta + batentes, e placas
+      for (const r of ROOM_RECTS) {
+        drawRoomFloor(r);
+      }
+      drawWallsAndDoors();
       for (const r of ROOM_RECTS) {
         const isActive = Boolean(ui.officeOpen && der && der.activeRooms.has(r.id));
         const lit = ui.officeOpen && (!ui.nightMode || isActive);
-        drawRoomFloor(r);
         drawRoomShell(r, lit);
-
-        // Contorno da parede + porta
-        ctx.strokeStyle = ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id ? '#34d399' : '#0f172a';
-        ctx.lineWidth = ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id ? 3 : 2.5;
-        ctx.strokeRect(r.x, r.y, r.w, r.h);
-
-        // Tapete de porta
-        pxRect(r.door[0] - 14, r.door[1] - 4, 28, 8, '#475569');
+        if (ui.selected && ui.selected.type === 'room' && ui.selected.id === r.id) {
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(r.x, r.y, r.w, r.h);
+        }
       }
 
       // 2. Profundidade real (Y-sort unificado de móveis + moradores por baseY):

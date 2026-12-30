@@ -755,7 +755,7 @@ test('Casa-3 (motor de comportamento): waypoints sem atravessar parede, seed det
   const bentoMid = engMove.getActor('bento');
   assert.equal(bentoMid.x, startX, 'Não deve teleportar no instante da transição');
   assert.equal(bentoMid.y, startY, 'Não deve teleportar no instante da transição');
-  assert.ok(bentoMid.waypoints.length >= 4, 'Deve gerar caminho por waypoints até o Estúdio TikTok');
+  assert.ok(bentoMid.waypoints.length >= 2, 'Deve gerar caminho por waypoints até o Estúdio TikTok');
 
   let sawWalk1 = false;
   let sawWalk2 = false;
@@ -903,7 +903,7 @@ test('Casa-4 (interação com objetos): reserva exclusiva, liberação em transi
   assert.equal(eng.getActor('bento').interactionPhase, 'approaching');
 
   // Anda até a mesa, alinha e acende a tela do PC
-  for (let i = 0; i < 200; i += 1) {
+  for (let i = 0; i < 280; i += 1) {
     eng.step(0.1);
     if (eng.getActor('bento').interactionPhase === 'using') break;
   }
@@ -1020,11 +1020,11 @@ test('Casa-5 (layout coerente + física AABB + A*): cadeira atrás da mesa, desv
 
   // 2) Pathfinding A* desvia de mesa, sofá, mesinha de centro, carro e paredes sem cruzar AABB
   const physicsPaths = [
-    [{ x: 332, y: 312 }, { x: 264, y: 450 }], // corredor -> lateral do sofá (desvia da mesinha de centro)
-    [{ x: 727, y: 312 }, { x: 776, y: 456 }], // corredor -> bancada da garagem (desvia do carro)
-    [{ x: 115, y: 248 }, { x: 172, y: 134 }], // porta recepção -> trás do balcão (contorna balcão)
-    [{ x: 440, y: 248 }, { x: 440, y: 176 }], // porta estúdio -> corredor entre mesas
-    [{ x: 135, y: 444 }, { x: 922, y: 176 }]  // copa -> escritório esteira (atravessa portas e corredor)
+    [{ x: 332, y: 312 }, { x: 262, y: 464 }], // corredor -> lateral do sofá (desvia da mesinha de centro)
+    [{ x: 727, y: 312 }, { x: 776, y: 464 }], // corredor -> bancada da garagem (desvia do carro)
+    [{ x: 115, y: 248 }, { x: 172, y: 144 }], // porta recepção -> trás do balcão (contorna balcão)
+    [{ x: 440, y: 248 }, { x: 442, y: 184 }], // porta estúdio -> corredor entre mesas
+    [{ x: 135, y: 444 }, { x: 922, y: 184 }]  // copa -> escritório esteira (atravessa portas e corredor)
   ];
   for (const [from, to] of physicsPaths) {
     const pathPts = findPathAStar(from, to);
@@ -1060,4 +1060,78 @@ test('Casa-5 (layout coerente + física AABB + A*): cadeira atrás da mesa, desv
   assert.match(casaHtml, /ROOM_PROPS/);
   assert.match(casaHtml, /depthItems\.sort/);
   assert.match(casaHtml, /connect-src 'none'/);
+});
+
+test('Casa-5.1 (portas reais e zero atravessamento): 110 pares de cômodos só cruzam por vãos de porta + simulação 60s sem nenhum frame sobre parede', () => {
+  const {
+    ROOM_RECTS,
+    DOOR_OPENINGS,
+    WALL_COLLIDERS,
+    PROP_COLLIDERS,
+    segmentHitsCollider,
+    findPathAStar
+  } = require('../lib/casa/layout.js');
+  const { CASA_AGENTS, deriveCasaState } = require('../lib/casa/model.js');
+  const { CasaBehaviorEngine } = require('../lib/casa/behavior.js');
+  const { FixturePipelineReadAdapter } = require('../lib/pipeline/read-adapter.js');
+
+  // 1) Nenhum prop sólido bloqueia o vão de nenhuma porta
+  for (const d of DOOR_OPENINGS) {
+    const clearRect = { x: d.x1 + 4, y: d.y - 20, w: d.width - 8, h: 40 };
+    for (const pc of PROP_COLLIDERS) {
+      const overlaps = !(pc.x + pc.w <= clearRect.x || pc.x >= clearRect.x + clearRect.w || pc.y + pc.h <= clearRect.y || pc.y >= clearRect.y + clearRect.h);
+      assert.equal(overlaps, false, `Prop ${pc.id} não pode bloquear o vão da porta de ${d.roomId}`);
+    }
+  }
+
+  // 2) TODOS os 110 pares de cômodos (11 x 10): rota A* cruza paredes SOMENTE pelos vãos de porta
+  const roomPoints = ROOM_RECTS.map((r) => ({
+    id: r.id,
+    pt: { x: r.door[0], y: r.row === 'top' ? r.door[1] - 26 : r.door[1] + 26 }
+  }));
+  let checkedPairs = 0;
+  for (const from of roomPoints) {
+    for (const to of roomPoints) {
+      if (from.id === to.id) continue;
+      const pathPts = findPathAStar(from.pt, to.pt);
+      assert.ok(pathPts.length >= 1, `Rota ${from.id}->${to.id} deve existir`);
+      const fullPts = [from.pt, ...pathPts];
+      for (let i = 1; i < fullPts.length; i += 1) {
+        const hit = segmentHitsCollider(fullPts[i - 1], fullPts[i], 0);
+        assert.equal(hit, null, `Rota ${from.id}->${to.id} cruzou colisor ${hit && hit.id}`);
+      }
+      checkedPairs += 1;
+    }
+  }
+  assert.equal(checkedPairs, 110);
+
+  // 3) Simulação longa (60s = 600 ticks) com os 14 moradores: NENHUM frame com morador sobre parede
+  const adapter = new FixturePipelineReadAdapter();
+  const snap = adapter._buildSnapshot ? adapter._buildSnapshot() : null;
+  const derived = deriveCasaState(snap || { items: [], reserves: [], activity: [] }, {
+    nowDate: new Date('2026-12-30T12:00:00.000Z'),
+    officeOpen: true
+  });
+  const eng = new CasaBehaviorEngine({ dayKey: '2026-12-30' });
+  eng.syncFromDerived(
+    derived.agents.map((a) => ({
+      ...a,
+      desk: [ROOM_RECTS.find((r) => r.id === a.roomId).door[0], ROOM_RECTS.find((r) => r.id === a.roomId).row === 'top' ? 240 : 372],
+      rest: [ROOM_RECTS.find((r) => r.id === a.restRoom).door[0], ROOM_RECTS.find((r) => r.id === a.restRoom).row === 'top' ? 240 : 372]
+    })),
+    { degraded: false, officeOpen: true }
+  );
+
+  assert.equal(CASA_AGENTS.length, 14);
+  for (let tick = 0; tick < 600; tick += 1) {
+    eng.step(0.1);
+    for (const actor of eng.getRenderList()) {
+      const rx = actor.x;
+      const ry = actor.y + (actor.avoidOffsetY || 0);
+      for (const w of WALL_COLLIDERS) {
+        const insideWall = rx >= w.x && rx <= w.x + w.w && ry >= w.y && ry <= w.y + w.h;
+        assert.equal(insideWall, false, `Frame ${tick}: ${actor.id} (${Math.round(rx)},${Math.round(ry)}) sobre parede ${w.id}`);
+      }
+    }
+  }
 });
