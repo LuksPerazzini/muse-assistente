@@ -707,7 +707,9 @@ test('Casa-3 (motor de comportamento): waypoints sem atravessar parede, seed det
     CasaBehaviorEngine
   } = require('../lib/casa/behavior.js');
 
-  // 1) Waypoints entre cômodos sempre passam pelas portas e corredor central (nunca atravessam parede)
+  // 1) Caminhos entre cômodos sempre passam pelas portas e corredor central (nunca atravessam parede nem móvel)
+  const { isInHallway } = require('../lib/casa/behavior.js');
+  const { segmentHitsCollider } = require('../lib/casa/layout.js');
   const pairs = [
     ['estudio_tiktok', 'copa'],
     ['copa', 'quarto_instagram'],
@@ -717,13 +719,12 @@ test('Casa-3 (motor de comportamento): waypoints sem atravessar parede, seed det
   for (const [fromId, toId] of pairs) {
     const fromGeo = ROOM_GEOMETRY[fromId];
     const toGeo = ROOM_GEOMETRY[toId];
-    const pts = buildRoomPath(fromId, { x: fromGeo.spots[0][0], y: fromGeo.spots[0][1] }, toId, toGeo.spots[0]);
-    assert.ok(pts.length >= 4, `Caminho ${fromId}->${toId} deve ter waypoints de porta e corredor`);
-    // Verifica que existe segmento horizontal exatamente no corredor central
-    const hallPts = pts.filter((p) => p.y === HALLWAY_Y);
-    assert.equal(hallPts.length, 2, `Caminho ${fromId}->${toId} deve entrar e sair pelo corredor central y=${HALLWAY_Y}`);
-    assert.equal(hallPts[0].x, fromGeo.door[0]);
-    assert.equal(hallPts[1].x, toGeo.door[0]);
+    const pts = buildRoomPath(fromId, { x: fromGeo.insideDoor[0], y: fromGeo.insideDoor[1] }, toId, toGeo.insideDoor);
+    assert.ok(pts.length >= 3, `Caminho ${fromId}->${toId} deve ter múltiplos waypoints pelo corredor`);
+    assert.ok(pts.some((p) => isInHallway(p.y)), `Caminho ${fromId}->${toId} deve passar pelo corredor central`);
+    for (let i = 1; i < pts.length; i += 1) {
+      assert.equal(segmentHitsCollider(pts[i - 1], pts[i], 0), null, `Segmento ${i} de ${fromId}->${toId} não pode cruzar parede/móvel`);
+    }
   }
 
   // 2) Seed determinística por morador/dia
@@ -981,4 +982,82 @@ test('Casa-4.1 (polimento): âncoras dentro dos cômodos sem sobrepor móveis, c
   a2.x = 412; a2.y = 307; a2.waypoints = [{ x: 200, y: 307 }];
   engCross.step(0.1);
   assert.ok(a1.avoidOffsetY * a2.avoidOffsetY < 0, 'Moradores cruzando perto devem aplicar desvio lateral oposto');
+});
+
+test('Casa-5 (layout coerente + física AABB + A*): cadeira atrás da mesa, desvio de móveis, destino bloqueado e alcance das 24 interações', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {
+    ROOM_PROPS,
+    PROP_COLLIDERS,
+    WALL_COLLIDERS,
+    isPointBlocked,
+    segmentHitsCollider,
+    findPathAStar
+  } = require('../lib/casa/layout.js');
+  const { INTERACTION_POINTS } = require('../lib/casa/interactions.js');
+
+  assert.ok(PROP_COLLIDERS.length >= 25, 'Todos os móveis grandes devem possuir AABB física');
+  assert.ok(WALL_COLLIDERS.length >= 30, 'Paredes dos cômodos devem possuir colisão com abertura apenas nas portas');
+
+  // 1) Em TODOS os conjuntos mesa+cadeira, a cadeira fica ATRÁS da mesa (chair.y < desk.y) e alinhada horizontalmente
+  const desksBySet = new Map();
+  const chairsBySet = new Map();
+  for (const p of ROOM_PROPS) {
+    if (!p.deskSet) continue;
+    if (p.deskSet.role === 'desk') desksBySet.set(p.deskSet.setId, p);
+    if (p.deskSet.role === 'chair') chairsBySet.set(p.deskSet.setId, p);
+  }
+  assert.ok(desksBySet.size >= 10, 'Deve haver pelo menos 10 conjuntos mesa+cadeira declarados');
+  for (const [setId, desk] of desksBySet.entries()) {
+    const chair = chairsBySet.get(setId);
+    assert.ok(chair, `Conjunto ${setId} sem cadeira pareada`);
+    assert.ok(chair.y < desk.y, `Cadeira ${chair.id} deve ficar ATRÁS da mesa ${desk.id} (chair.y=${chair.y} < desk.y=${desk.y})`);
+    assert.ok(chair.baseY < desk.baseY, `Profundidade: cadeira ${chair.id} deve desenhar atrás da mesa ${desk.id}`);
+    const chairCenterX = chair.x + chair.w / 2;
+    assert.ok(chairCenterX >= desk.x && chairCenterX <= desk.x + desk.w, `Cadeira ${chair.id} deve estar alinhada horizontalmente com ${desk.id}`);
+  }
+
+  // 2) Pathfinding A* desvia de mesa, sofá, mesinha de centro, carro e paredes sem cruzar AABB
+  const physicsPaths = [
+    [{ x: 332, y: 312 }, { x: 264, y: 450 }], // corredor -> lateral do sofá (desvia da mesinha de centro)
+    [{ x: 727, y: 312 }, { x: 776, y: 456 }], // corredor -> bancada da garagem (desvia do carro)
+    [{ x: 115, y: 248 }, { x: 172, y: 134 }], // porta recepção -> trás do balcão (contorna balcão)
+    [{ x: 440, y: 248 }, { x: 440, y: 176 }], // porta estúdio -> corredor entre mesas
+    [{ x: 135, y: 444 }, { x: 922, y: 176 }]  // copa -> escritório esteira (atravessa portas e corredor)
+  ];
+  for (const [from, to] of physicsPaths) {
+    const pathPts = findPathAStar(from, to);
+    assert.ok(pathPts.length >= 1, 'A* deve retornar caminho válido');
+    for (let i = 1; i < pathPts.length; i += 1) {
+      const hit = segmentHitsCollider(pathPts[i - 1], pathPts[i], 0);
+      assert.equal(hit, null, `Caminho A* não pode cruzar colisor (${hit && hit.id}) no segmento ${i}`);
+    }
+  }
+
+  // 3) Destino bloqueado (dentro do carro / cofre) não trava: cai para célula livre próxima
+  const blockedGoal = { x: 690, y: 486 }; // centro do carro da garagem
+  assert.equal(isPointBlocked(blockedGoal.x, blockedGoal.y, 0), true);
+  const fallbackPath = findPathAStar({ x: 727, y: 312 }, blockedGoal);
+  assert.ok(fallbackPath.length >= 1);
+  const lastFallback = fallbackPath[fallbackPath.length - 1];
+  assert.equal(isPointBlocked(lastFallback.x, lastFallback.y, 0), false, 'Destino bloqueado deve cair em ponto livre');
+
+  // 4) Todos os 24 pontos de interação são alcançáveis a partir do corredor central sem atravessar colisor
+  const hallOrigin = { x: 520, y: 312 };
+  for (const pt of INTERACTION_POINTS) {
+    const p = findPathAStar(hallOrigin, pt.approach);
+    assert.ok(p.length >= 1, `Ponto ${pt.id} deve ser alcançável via A*`);
+    for (let i = 1; i < p.length; i += 1) {
+      const hit = segmentHitsCollider(p[i - 1], p[i], 0);
+      assert.equal(hit, null, `Caminho até ${pt.id}.approach não pode cruzar ${hit && hit.id}`);
+    }
+  }
+
+  // 5) Contrato de integração em casa.html
+  const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
+  assert.match(casaHtml, /lib\/casa\/layout\.js/);
+  assert.match(casaHtml, /ROOM_PROPS/);
+  assert.match(casaHtml, /depthItems\.sort/);
+  assert.match(casaHtml, /connect-src 'none'/);
 });
