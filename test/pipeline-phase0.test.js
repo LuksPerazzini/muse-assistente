@@ -967,9 +967,10 @@ test('Casa-4.1 (polimento): âncoras dentro dos cômodos sem sobrepor móveis, c
   sActor.interactionPhase = 'aligning';
   engSit.step(0.05); // entra em using com targetSeatOffsetY=4
   engSit.step(0.05); // interpola gradualmente
-  assert.ok(sActor.seatOffsetY > 0 && sActor.seatOffsetY < 4, `Sentar deve interpolar suavemente (seatOffsetY=${sActor.seatOffsetY})`);
+  const expectedSeatY = POINTS_BY_ID.lounge_sofa_1.seatOffsetY;
+  assert.ok(sActor.seatOffsetY > 0 && sActor.seatOffsetY < expectedSeatY, `Sentar deve interpolar suavemente (seatOffsetY=${sActor.seatOffsetY})`);
   for (let i = 0; i < 10; i += 1) engSit.step(0.05);
-  assert.equal(sActor.seatOffsetY, 4, 'Deve atingir o seatOffsetY final após transição curta');
+  assert.equal(sActor.seatOffsetY, expectedSeatY, 'Deve atingir o seatOffsetY final após transição curta');
 
   // 4) Velocidade individual variada e desvio lateral suave ao cruzar
   const helenaDef = { ...sofiaDef, id: 'helena', name: 'Helena' };
@@ -1133,5 +1134,40 @@ test('Casa-5.1 (portas reais e zero atravessamento): 110 pares de cômodos só c
         assert.equal(insideWall, false, `Frame ${tick}: ${actor.id} (${Math.round(rx)},${Math.round(ry)}) sobre parede ${w.id}`);
       }
     }
+  }
+});
+
+test('Casa-5.2 (orientação coerente): cadeira/mesa no mesmo sentido em todos os conjuntos e sofá com assento na frente do encosto', () => {
+  const { ROOM_PROPS } = require('../lib/casa/layout.js');
+  const { POINTS_BY_ID } = require('../lib/casa/interactions.js');
+
+  // 1) Todos os conjuntos mesa+cadeira têm orientação declarada igual (mesa, monitor, teclado e cadeira no mesmo sentido)
+  const desksBySet = new Map();
+  const chairsBySet = new Map();
+  for (const p of ROOM_PROPS) {
+    if (!p.deskSet) continue;
+    if (p.deskSet.role === 'desk') desksBySet.set(p.deskSet.setId, p);
+    if (p.deskSet.role === 'chair') chairsBySet.set(p.deskSet.setId, p);
+  }
+  for (const [setId, desk] of desksBySet.entries()) {
+    const chair = chairsBySet.get(setId);
+    assert.ok(chair, `Conjunto ${setId} sem cadeira`);
+    assert.equal(chair.orientation, desk.orientation, `Cadeira ${chair.id} e mesa ${desk.id} devem ter a mesma orientação`);
+    assert.equal(chair.deskSet.seatSide, desk.deskSet.seatSide, `seatSide divergente em ${setId}`);
+    if (desk.prop === 'desk_south') {
+      assert.equal(chair.prop, 'chair_south', `Mesa frontal ${desk.id} deve parear com chair_south`);
+    }
+  }
+
+  // 2) Sofá do Lounge: assento NA FRENTE do encosto (morador desenha sobre o assento, nunca atrás do encosto) e mesinha na frente
+  const sofa = ROOM_PROPS.find((p) => p.id === 'lng_sofa');
+  const ctable = ROOM_PROPS.find((p) => p.id === 'lng_ctable');
+  assert.ok(sofa && ctable);
+  assert.equal(sofa.seatSide, 'south');
+  assert.ok(ctable.y > sofa.y, 'Mesinha de centro deve ficar NA FRENTE do sofá');
+  for (const seatId of ['lounge_sofa_1', 'lounge_sofa_2']) {
+    const pt = POINTS_BY_ID[seatId];
+    assert.ok(pt.usePos[1] + 14 > sofa.baseY, `${seatId} deve desenhar NA FRENTE do encosto do sofá (sortY > sofa.baseY)`);
+    assert.ok(pt.usePos[1] < ctable.y, `${seatId} deve ficar entre o encosto do sofá e a mesinha de centro`);
   }
 });
