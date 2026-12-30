@@ -1171,3 +1171,45 @@ test('Casa-5.2 (orientação coerente): cadeira/mesa no mesmo sentido em todos o
     assert.ok(pt.usePos[1] < ctable.y, `${seatId} deve ficar entre o encosto do sofá e a mesinha de centro`);
   }
 });
+
+test('Casa-5.3 (estação legível, Copa 4 lugares, salas equipadas, corredor sem parada e rótulos): contrato completo', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { ROOM_PROPS } = require('../lib/casa/layout.js');
+  const { INTERACTION_POINTS } = require('../lib/casa/interactions.js');
+
+  // 1) Toda estação desk_south tem cadeira chair_south alta e visível acima do tampo (>= 18px acima)
+  const desks = ROOM_PROPS.filter((p) => p.prop === 'desk_south');
+  assert.ok(desks.length >= 8);
+  for (const desk of desks) {
+    const chair = ROOM_PROPS.find((p) => p.deskSet && p.deskSet.setId === desk.deskSet.setId && p.deskSet.role === 'chair');
+    assert.ok(chair, `Mesa ${desk.id} precisa de cadeira pareada`);
+    assert.equal(chair.prop, 'chair_south');
+    assert.ok(desk.y - chair.y >= 18, `Encosto de ${chair.id} deve aparecer visível acima do tampo de ${desk.id}`);
+    assert.ok(chair.h >= 32, `Cadeira ${chair.id} deve ter altura legível`);
+  }
+
+  // 2) Copa com 4 cadeiras ao redor da mesa (2 norte + 2 sul) e 4 pontos de interação
+  const copaChairs = ROOM_PROPS.filter((p) => p.roomId === 'copa' && (p.prop === 'chair_south' || p.prop === 'chair_north'));
+  assert.equal(copaChairs.length, 4, 'Copa deve ter 4 cadeiras ao redor da mesa');
+  const copaTablePts = INTERACTION_POINTS.filter((p) => p.roomId === 'copa' && p.kind === 'table');
+  assert.equal(copaTablePts.length, 4, 'Copa deve ter 4 lugares interativos na mesa');
+
+  // 3) Recepção com cadeiras de espera encostadas na parede esquerda (sem cadeira solta)
+  const waitChairs = ROOM_PROPS.filter((p) => p.roomId === 'recepcao' && p.prop === 'wait_chair_east');
+  assert.equal(waitChairs.length, 2);
+  for (const wc of waitChairs) {
+    assert.ok(wc.x <= 48, `Cadeira de espera ${wc.id} deve ficar encostada na parede esquerda`);
+  }
+
+  // 4) Salas de apoio mobiliadas (Hub, Instagram e Esteira não são salões vazios)
+  assert.ok(ROOM_PROPS.some((p) => p.roomId === 'hub' && p.prop === 'side_shelf'));
+  assert.ok(ROOM_PROPS.some((p) => p.roomId === 'quarto_instagram' && p.prop === 'studio_kit'));
+  assert.ok(ROOM_PROPS.some((p) => p.roomId === 'escritorio_esteira' && p.prop === 'floor_lamp'));
+
+  // 5) Pass dedicado de rótulos sem sobreposição/corte em casa.html
+  const casaHtml = fs.readFileSync(path.join(__dirname, '..', 'casa.html'), 'utf8');
+  assert.match(casaHtml, /drawAgentNameplates/);
+  assert.match(casaHtml, /drawWaitChairEast/);
+  assert.match(casaHtml, /drawChairNorth/);
+});

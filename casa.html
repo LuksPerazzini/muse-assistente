@@ -913,14 +913,22 @@
           pxRect(x + 56, y + 48, 12, 42, '#dc2626', '#450a0a');
           pxRect(x + 58, y + 54, 6, 26, '#e0f2fe');
         }
-        // Xícaras na mesa da Copa quando moradores sentam com café
+        // Xícaras na mesa da Copa quando moradores sentam com café (4 lugares)
         if (effects.copa_table_1) {
-          pxRect(x + 58, y + 148, 6, 6, '#f8fafc', '#475569');
-          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 59, y + 149, 4, 2);
+          pxRect(x + 54, y + 134, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 55, y + 135, 4, 2);
         }
         if (effects.copa_table_2) {
-          pxRect(x + 124, y + 148, 6, 6, '#f8fafc', '#475569');
-          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 125, y + 149, 4, 2);
+          pxRect(x + 124, y + 134, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 125, y + 135, 4, 2);
+        }
+        if (effects.copa_table_3) {
+          pxRect(x + 54, y + 144, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 55, y + 145, 4, 2);
+        }
+        if (effects.copa_table_4) {
+          pxRect(x + 124, y + 144, 6, 6, '#f8fafc', '#475569');
+          ctx.fillStyle = '#78350f'; ctx.fillRect(x + 125, y + 145, 4, 2);
         }
       }
 
@@ -1004,15 +1012,11 @@
           ctx.lineWidth = 1.5;
           ctx.strokeRect(kx - 16, ky - 56, 32, 18);
         } else if (eff.effect === 'pc_screen' && lit) {
-          // Tela de PC acesa na mesa à frente do morador sentado na cadeira atrás da mesa
+          // Brilho suave da tela projetado SOMENTE para o lado do morador (norte, sobre o teclado)
           const [dx, dy] = eff.usePos;
-          const glowAlpha = (0.22 + 0.10 * Math.sin(t * 4.5 + dx)).toFixed(2);
+          const glowAlpha = (0.20 + 0.08 * Math.sin(t * 4.5 + dx)).toFixed(2);
           ctx.fillStyle = `rgba(56, 189, 248, ${glowAlpha})`;
-          ctx.fillRect(dx - 16, dy + 8, 32, 16);
-          ctx.fillStyle = 'rgba(224, 242, 254, 0.80)';
-          const barW = 10 + Math.round((Math.sin(t * 5 + dx) + 1) * 6);
-          ctx.fillRect(dx - 12, dy + 12, barW, 2);
-          ctx.fillRect(dx - 12, dy + 17, 18, 2);
+          ctx.fillRect(dx - 13, dy + 6, 26, 9);
         }
       }
     }
@@ -1077,48 +1081,102 @@
     }
 
     function drawChairSouth(x, y, w, h) {
-      // Cadeira ergonômica frontal pixel-art (encosto atrás, assento e braços virados pro sul/mesa)
-      pxRect(x + 4, y + 1, w - 8, 12, '#334155', '#0f172a');
-      pxRect(x + 6, y + 3, w - 12, 8, '#475569');
+      // Cadeira ergonômica frontal alta e legível (encosto + apoio de cabeça visíveis acima do tampo!)
+      pxRect(x + 7, y, w - 14, 6, '#475569', '#0f172a');          // apoio de cabeça
+      pxRect(x + 4, y + 5, w - 8, 13, '#334155', '#0f172a');      // encosto principal
+      pxRect(x + 6, y + 7, w - 12, 8, '#64748b');                 // brilho do estofado
       // Assento + braços laterais
-      pxRect(x + 3, y + 12, w - 6, 9, '#1e293b', '#0f172a');
-      pxRect(x + 1, y + 11, 4, 8, '#334155', '#0f172a');
-      pxRect(x + w - 5, y + 11, 4, 8, '#334155', '#0f172a');
+      pxRect(x + 3, y + 17, w - 6, 9, '#1e293b', '#0f172a');
+      pxRect(x + 1, y + 15, 4, 9, '#475569', '#0f172a');
+      pxRect(x + w - 5, y + 15, 4, 9, '#475569', '#0f172a');
       // Base com rodinhas
-      pxRect(x + w / 2 - 2, y + 21, 4, 4, '#475569');
-      pxRect(x + 5, y + 24, w - 10, 3, '#1e293b');
+      pxRect(x + Math.round(w / 2) - 2, y + 26, 4, 4, '#475569');
+      pxRect(x + 5, y + 29, w - 10, 3, '#1e293b');
+    }
+
+    function drawChairNorth(x, y, w, h) {
+      // Cadeira virada para o norte (lado sul da mesa da copa — costas voltadas para a câmera)
+      pxRect(x + 3, y + 2, w - 6, 12, '#334155', '#0f172a');
+      pxRect(x + 5, y + 4, w - 10, 7, '#64748b');
+      pxRect(x + 5, y + 14, 3, 5, '#1e293b');
+      pxRect(x + w - 8, y + 14, 3, 5, '#1e293b');
+    }
+
+    function drawWaitChairEast(x, y, w, h) {
+      // Poltrona de espera encostada na parede esquerda virada para o leste
+      pxRect(x + 1, y + 2, 7, h - 4, '#475569', '#0f172a');       // encosto na parede
+      pxRect(x + 7, y + 4, w - 9, h - 8, '#334155', '#0f172a');   // assento
+      pxRect(x + 6, y + 2, w - 8, 4, '#64748b', '#0f172a');       // braço superior
+      pxRect(x + 6, y + h - 6, w - 8, 4, '#64748b', '#0f172a');   // braço inferior
+    }
+
+    function drawFloorLamp(x, y, w, h, lit) {
+      pxRect(x + Math.round(w / 2) - 4, y + h - 5, 8, 4, '#334155', '#0f172a');
+      pxRect(x + Math.round(w / 2) - 1, y + 8, 2, h - 12, '#64748b');
+      pxRect(x + 2, y + 2, w - 4, 8, lit ? '#fef08a' : '#cbd5e1', '#451a03');
+    }
+
+    function drawSideShelf(x, y, w, h) {
+      pxRect(x, y, w, h, '#8f592c', '#26170b');
+      pxRect(x + 2, y + 4, w - 4, 9, '#5c3518');
+      pxRect(x + 4, y + 6, 4, 7, '#38bdf8');
+      pxRect(x + 9, y + 6, 4, 7, '#34d399');
+      pxRect(x + 14, y + 6, 4, 7, '#fbbf24');
+      pxRect(x + 2, y + 18, w - 4, 9, '#5c3518');
+      pxRect(x + 4, y + 20, 5, 7, '#f472b6');
+      pxRect(x + 11, y + 20, 5, 7, '#e2e8f0');
+      pxRect(x + 2, y + 32, w - 4, 10, '#5c3518');
     }
 
     function drawDeskSouth(x, y, w, h) {
-      // Mesa de escritório frontal pixel-art (mesmo sentido da cadeira atrás dela!)
-      // Tampo de madeira quente com contorno 1px escuro
+      // Mesa de escritório frontal: cadeira atrás (norte), teclado entre cadeira e monitor,
+      // monitor com COSTAS escuras voltadas para a câmera e TELA voltada para quem senta!
       pxRect(x, y, w, 24, '#b57945', '#26170b');
-      pxRect(x + 2, y + 2, w - 4, 18, '#c88d55');
+      pxRect(x + 2, y + 2, w - 4, 19, '#c88d55');
       // Painel frontal (modesty panel) + gaveteiro lateral
       pxRect(x + 2, y + 24, w - 4, h - 24, '#8f592c', '#26170b');
       pxRect(x + w - 18, y + 24, 16, h - 24, '#7a4921', '#26170b');
       pxRect(x + w - 14, y + 28, 8, 2, '#d4a373');
       pxRect(x + w - 14, y + 33, 8, 2, '#d4a373');
-      // Teclado + mouse no lado norte do tampo (virados para o morador sentado atrás da mesa!)
+      // Teclado + mouse no lado norte do tampo (entre a cadeira e o monitor)
       const kbX = Math.round(x + w / 2 - 11);
-      pxRect(kbX, y + 5, 22, 6, '#e2e8f0', '#334155');
+      pxRect(kbX, y + 3, 22, 6, '#e2e8f0', '#334155');
       ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(kbX + 2, y + 7, 18, 2);
-      pxRect(kbX + 24, y + 6, 4, 5, '#cbd5e1', '#334155');
+      ctx.fillRect(kbX + 2, y + 5, 18, 2);
+      pxRect(kbX + 24, y + 4, 4, 5, '#cbd5e1', '#334155');
       // Caderno pequeno à esquerda
-      pxRect(x + 5, y + 7, 9, 10, '#fef3c7', '#78350f');
-      // Monitor fino na borda frontal-direita virado para o morador (costas escuras voltadas para a câmera)
-      const monW = Math.min(28, Math.round(w * 0.42));
+      pxRect(x + 5, y + 6, 8, 9, '#fef3c7', '#78350f');
+      // Monitor com COSTAS escuras voltadas para a câmera (borda sul do tampo)
+      const monW = Math.min(28, Math.round(w * 0.44));
       const monX = Math.round(x + w / 2 - monW / 2);
-      pxRect(monX + Math.round(monW / 2) - 3, y + 18, 6, 4, '#334155', '#0f172a');
-      pxRect(monX, y + 12, monW, 8, '#1e293b', '#0f172a');
-      pxRect(monX + 2, y + 13, monW - 4, 2, '#475569');
+      pxRect(monX + Math.round(monW / 2) - 3, y + 18, 6, 4, '#334155', '#0f172a'); // base
+      pxRect(monX, y + 11, monW, 9, '#1e293b', '#0f172a');                         // carcaça traseira
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(monX + 3, y + 13, monW - 6, 2);                                 // fresta de ventilação
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(monX + Math.round(monW / 2) - 1, y + 16, 2, 2);                 // emblema traseiro
     }
 
-    function drawSingleProp(p) {
+    function drawSingleProp(p, lit) {
       if (!p || p.prop === 'none') return;
       if (p.prop === 'chair_south') {
         drawChairSouth(p.x, p.y, p.w, p.h);
+        return;
+      }
+      if (p.prop === 'chair_north') {
+        drawChairNorth(p.x, p.y, p.w, p.h);
+        return;
+      }
+      if (p.prop === 'wait_chair_east') {
+        drawWaitChairEast(p.x, p.y, p.w, p.h);
+        return;
+      }
+      if (p.prop === 'floor_lamp') {
+        drawFloorLamp(p.x, p.y, p.w, p.h, lit);
+        return;
+      }
+      if (p.prop === 'side_shelf') {
+        drawSideShelf(p.x, p.y, p.w, p.h);
         return;
       }
       if (p.prop === 'desk_south') {
@@ -1267,18 +1325,44 @@
         ctx.fillStyle = '#92400e';
         ctx.fillRect(cx, cy - 1, 1, 5);
       }
+    }
 
-      // Nameplate escura abaixo do personagem
+    function drawAgentNameplates(allAgents) {
+      // Pass dedicado de rótulos: nunca cortado na borda e sem sobrepor outro rótulo/rosto
+      const prio = (s) => (s === 'awaiting-approval' ? 5 : s === 'working' ? 4 : s === 'queued' ? 3 : s === 'done' ? 2 : 1);
+      const sorted = allAgents.slice().sort((a, b) => (prio(b.status) - prio(a.status)) || (a.y - b.y));
+      const placed = [];
       ctx.font = 'bold 9px "Segoe UI", sans-serif';
-      const nw = ctx.measureText(ag.name).width + 14;
-      const nameBorder = ag.status === 'awaiting-approval'
-        ? '#fbbf24'
-        : (ag.status === 'blocked' ? '#f87171' : (ag.status === 'queued' ? '#38bdf8' : 'rgba(255,255,255,0.22)'));
-      pxRect(cx - nw / 2, Math.round(baseY) + 16, nw, 14, 'rgba(10, 15, 26, 0.90)', nameBorder);
-      ctx.fillStyle = ag.outfit;
-      ctx.fillRect(cx - nw / 2 + 3, Math.round(baseY) + 20, 5, 5);
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillText(ag.name, cx - nw / 2 + 10, Math.round(baseY) + 26);
+
+      for (const ag of sorted) {
+        if (!ag || !ag.visible || ag.status === 'off-duty') continue;
+        const nw = Math.ceil(ctx.measureText(ag.name).width) + 14;
+        const nh = 14;
+        const baseY = ag.y + (ag.avoidOffsetY || 0);
+        // Clamp dentro da planta para nunca cortar o texto na borda
+        let nx = Math.round(ag.x - nw / 2);
+        nx = Math.max(44, Math.min(996 - nw, nx));
+        let ny = Math.round(baseY) + 16;
+
+        const collides = (rx, ry) => placed.some(
+          (b) => !(rx + nw + 2 <= b.x || rx >= b.x + b.w + 2 || ry + nh + 1 <= b.y || ry >= b.y + b.h + 1)
+        );
+        if (collides(nx, ny)) {
+          if (!collides(nx, ny + 14)) ny += 14;
+          else if (!collides(nx, ny - 14)) ny -= 14;
+          else if (prio(ag.status) <= 1) continue; // esconde rótulo idle de menor prioridade se colidir
+        }
+
+        placed.push({ x: nx, y: ny, w: nw, h: nh });
+        const nameBorder = ag.status === 'awaiting-approval'
+          ? '#fbbf24'
+          : (ag.status === 'blocked' ? '#f87171' : (ag.status === 'queued' ? '#38bdf8' : 'rgba(255,255,255,0.22)'));
+        pxRect(nx, ny, nw, nh, 'rgba(10, 15, 26, 0.90)', nameBorder);
+        ctx.fillStyle = ag.outfit;
+        ctx.fillRect(nx + 3, ny + 4, 5, 5);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(ag.name, nx + 10, ny + 10);
+      }
     }
 
     function drawAgentBubble(ag, allAgents) {
@@ -1443,8 +1527,13 @@
       }
       depthItems.sort((a, b) => a.sortY - b.sortY);
       for (const item of depthItems) {
-        if (item.kind === 'prop') drawSingleProp(item.data);
-        else drawAgent(item.data);
+        if (item.kind === 'prop') {
+          const rm = ROOM_BY_ID[item.data.roomId];
+          const lit = ui.officeOpen && (!ui.nightMode || (der && rm && der.activeRooms.has(rm.id)));
+          drawSingleProp(item.data, lit);
+        } else {
+          drawAgent(item.data);
+        }
       }
 
       // 3. Efeitos ao vivo dos props + iluminação dia/noite e expediente fechado
@@ -1470,7 +1559,8 @@
         ctx.fillRect(40, 272, 960, 70);
       }
 
-      // 4. Pass 2: balões calibrados sempre legíveis acima da cena
+      // 4. Pass 2: rótulos sem sobreposição/corte + balões calibrados acima da cena
+      drawAgentNameplates(renderAgents);
       for (const ag of renderAgents) drawAgentBubble(ag, renderAgents);
 
       ctx.restore();
